@@ -109,12 +109,46 @@ const moreViews = [
     panels.forEach((panel) => { const active = panel.dataset.panel === id; panel.hidden = !active; panel.classList.toggle('active', active); });
   };
 
+  // Auto-scroll driver: moves the strip by scrollLeft so it works regardless of
+  // CSS animation support, reduced-motion settings or viewport width.
+  const viewport = carousel?.querySelector<HTMLElement>('.tabs-viewport') ?? null;
+  const track = carousel?.querySelector<HTMLElement>('.tabs-track') ?? null;
+  const SPEED = 24; // pixels per second
+  const state = { offset: 0, last: 0, hovering: false, clicking: false, touching: false, keyboard: false, locked: false };
+  let span = 0;
+
+  const measure = () => { span = track ? track.scrollWidth / 2 : 0; };
+  measure();
+  if (track && 'ResizeObserver' in window) new ResizeObserver(measure).observe(track);
+  window.addEventListener('resize', measure);
+
+  const isPaused = () => state.locked || state.hovering || state.clicking || state.touching || state.keyboard || document.hidden;
+
+  const step = (now: number) => {
+    const delta = state.last ? Math.min(now - state.last, 100) : 0;
+    state.last = now;
+    if (viewport && span > 0) {
+      if (!isPaused()) {
+        state.offset += (SPEED * delta) / 1000;
+        if (state.offset >= span) state.offset -= span;
+      }
+      viewport.scrollLeft = state.offset;
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+
   // Selecting a tab pauses the auto-scroll until the pointer leaves the strip.
   allTabs.forEach((tab) => tab.addEventListener('click', () => {
     selectTab(tab.dataset.tab);
-    carousel?.classList.add('is-paused');
+    state.clicking = true;
   }));
-  carousel?.addEventListener('pointerleave', () => carousel.classList.remove('is-paused'));
+  carousel?.addEventListener('pointerenter', () => { state.hovering = true; });
+  carousel?.addEventListener('pointerleave', () => { state.hovering = false; state.clicking = false; });
+  viewport?.addEventListener('touchstart', () => { state.touching = true; }, { passive: true });
+  viewport?.addEventListener('touchend', () => { window.setTimeout(() => { state.touching = false; measure(); }, 1600); }, { passive: true });
+  carousel?.addEventListener('focusin', (event) => { if ((event.target as Element | null)?.matches(':focus-visible')) state.keyboard = true; });
+  carousel?.addEventListener('focusout', () => { state.keyboard = false; });
 
   realTabs.forEach((tab, index) => {
     tab.addEventListener('keydown', (event) => {
@@ -129,10 +163,11 @@ const moreViews = [
   const toggle = carousel?.querySelector<HTMLButtonElement>('[data-tabs-toggle]') ?? null;
   const toggleLabel = toggle?.querySelector<HTMLElement>('.toggle-label') ?? null;
   toggle?.addEventListener('click', () => {
-    const locked = carousel?.classList.toggle('is-locked') ?? false;
-    toggle.setAttribute('aria-pressed', String(locked));
-    toggle.setAttribute('aria-label', locked ? 'Resume tab auto-scroll' : 'Pause tab auto-scroll');
-    if (toggleLabel) toggleLabel.textContent = locked ? 'Play' : 'Pause';
+    state.locked = !state.locked;
+    carousel?.classList.toggle('is-locked', state.locked);
+    toggle.setAttribute('aria-pressed', String(state.locked));
+    toggle.setAttribute('aria-label', state.locked ? 'Resume tab auto-scroll' : 'Pause tab auto-scroll');
+    if (toggleLabel) toggleLabel.textContent = state.locked ? 'Play' : 'Pause';
   });
 
   const dialog = document.querySelector<HTMLDialogElement>('[data-lightbox]');
@@ -151,12 +186,10 @@ const moreViews = [
 <style>
   .gallery { margin-top: 3rem; }
   .tabs-carousel { position: relative; display: flex; align-items: center; gap: .75rem; }
-  .tabs-viewport { min-width: 0; flex: 1; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent); mask-image: linear-gradient(90deg, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent); }
-  .tabs-track { display: flex; width: max-content; animation: tabs-marquee 70s linear infinite; will-change: transform; }
+  .tabs-viewport { min-width: 0; flex: 1; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -ms-overflow-style: none; -webkit-mask-image: linear-gradient(90deg, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent); mask-image: linear-gradient(90deg, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent); }
+  .tabs-viewport::-webkit-scrollbar { display: none; }
+  .tabs-track { display: flex; width: max-content; will-change: transform; }
   .tabs { display: flex; flex: none; gap: .35rem; padding: .25rem .35rem .95rem 0; }
-  .tabs-carousel:hover .tabs-track,
-  .tabs-carousel.is-paused .tabs-track,
-  .tabs-carousel.is-locked .tabs-track { animation-play-state: paused; }
   .tabs button { flex: 0 0 auto; padding: .72rem .9rem; color: #8d8d8d; background: transparent; border: 1px solid transparent; border-radius: .55rem; font-size: .76rem; cursor: pointer; white-space: nowrap; }
   .tabs button:hover { color: #e4e4e4; }
   .tabs button[aria-selected="true"] { color: #0a0a0a; background: var(--yellow); border-color: var(--yellow); }
@@ -165,7 +198,6 @@ const moreViews = [
   .tabs-toggle .play-icon { display: none; color: var(--yellow); font-size: .55rem; }
   .is-locked .tabs-toggle .pause-icon { display: none; }
   .is-locked .tabs-toggle .play-icon { display: inline; }
-  @keyframes tabs-marquee { to { transform: translateX(-50%); } }
   .gallery-panel { display: grid; grid-template-columns: 270px 1fr; gap: 1rem; margin-top: .5rem; }
   .gallery-panel[hidden] { display: none; }
   .gallery-copy { padding: 1.5rem; background: #111; border: 1px solid var(--border); border-radius: .9rem; }
@@ -199,16 +231,5 @@ const moreViews = [
     .screenshot-button > span { opacity: 1; transform: none; }
     .more-grid { grid-template-columns: repeat(2, 1fr); }
     .more-views-head { flex-direction: column; gap: .4rem; }
-    .tabs-viewport { overflow-x: auto; scrollbar-width: none; -webkit-mask-image: none; mask-image: none; }
-    .tabs-viewport::-webkit-scrollbar { display: none; }
-    .tabs-track { animation: none; }
-    .tabs[data-tabs-clone] { display: none; }
-    .tabs-toggle { display: none; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .tabs-viewport { overflow-x: auto; scrollbar-width: none; -webkit-mask-image: none; mask-image: none; }
-    .tabs-track { animation: none; }
-    .tabs[data-tabs-clone] { display: none; }
-    .tabs-toggle { display: none; }
   }
 </style>
