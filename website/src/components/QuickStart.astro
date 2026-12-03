@@ -7,7 +7,7 @@ import { Check, Copy, ExternalLink, Terminal } from '@lucide/astro';
     <div>
       <span class="section-label">Quick start</span>
       <h2 class="section-title">Get Started with MANTIS.</h2>
-      <p class="section-copy">MANTIS recommends Python 3.10 or newer and a modern browser. Optional analysis and monitoring features may require their own native tools or credentials.</p>
+      <p class="section-copy">MANTIS recommends Python 3.10 or newer and a modern browser. Workstation mode runs locally on one machine; Team Server mode adds authenticated multi-user access with per-analyst encrypted key vaults. Optional analysis and monitoring features may require their own native tools or credentials.</p>
       <a class="docs-link" href="https://github.com/fareedfauzi/MANTIS#setup" target="_blank" rel="noreferrer">Read complete installation documentation <ExternalLink size={14} /></a>
     </div>
     <div class="terminal-card" data-terminal>
@@ -21,7 +21,7 @@ import { Check, Copy, ExternalLink, Terminal } from '@lucide/astro';
         <div class="command-label">Shell</div>
         <pre><code>chmod +x start_linux.sh
 ./start_linux.sh</code></pre>
-        <p>Starts the backend on port 8000 and frontend on port 8080.</p>
+        <p>Prompts for deployment mode on first run, then starts MANTIS on port 9999. Add <code>--server</code> for Team Server mode; <code>MANTIS_PORT</code> overrides the port.</p>
       </div>
       <button class="copy-button" type="button" data-copy><Copy class="copy-icon" size={15} /><Check class="check-icon" size={15} /> <span>Copy command</span></button>
     </div>

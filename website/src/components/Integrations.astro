@@ -11,20 +11,26 @@ const sources = [
   ['crt.sh', 'crtsh.ico'],
   ['CTI Articles', 'mantis.png'],
   ['CyberBriefing', 'source-fallback.svg'],
+  ['DataBreach.watch', 'source-fallback.svg'],
   ['DNSDumpster', 'dnsdumpster.png'],
   ['Driftnet', 'driftnet.png'],
+  ['Elastic YARA', 'source-fallback.svg'],
   ['Etugen', 'etugen.png'],
   ['FOFA', 'fofa.png'],
   ['GitHub', 'github.png'],
   ['GitHub Code', 'github.png'],
   ['GitHub Threat Intel Repos', 'github.png'],
   ['GreyNoise', 'greynoise.png'],
+  ['Have I Been Pwned', 'source-fallback.svg'],
   ['Hybrid Analysis', 'hybrid-analysis.png'],
+  ['Infostealers Stats', 'source-fallback.svg'],
   ['Internet Archive', 'internet-archive.png'],
   ['Kaspersky TIP', 'kaspersky-tip.ico'],
+  ['Leak-Lookup', 'source-fallback.svg'],
   ['LeakIX', 'leakix.png'],
   ['Local RSS', 'mantis.png'],
   ['Local YARA Rules', 'mantis.png'],
+  ['Malpedia', 'source-fallback.svg'],
   ['MalShare', 'malshare.ico'],
   ['Malware & Tools', 'mantis.png'],
   ['Malware.News', 'malware-news.png'],
@@ -34,11 +40,13 @@ const sources = [
   ['Netlas', 'netlas.png'],
   ['OpenPhish', 'source-fallback.svg'],
   ['ORKL CTI', 'orkl.png'],
+  ['OSV', 'source-fallback.svg'],
   ['PhishStats', 'phishstats.png'],
   ['Pulsedive', 'pulsedive.png'],
   ['RansomLook.io', 'ransomlook.png'],
   ['Ransomware Monitor YARA', 'mantis.png'],
   ['Ransomware.live', 'ransomware-live.png'],
+  ['RecentBreaches', 'source-fallback.svg'],
   ['Reputation Feeds', 'mantis.png'],
   ['RIPEstat', 'ripestat.png'],
   ['SANS ISC', 'sans-isc.png'],
@@ -47,6 +55,7 @@ const sources = [
   ['Threat Actor', 'mantis.png'],
   ['ThreatBook Community', 'threatbook.png'],
   ['ThreatFox', 'threatfox.png'],
+  ['ThreatLabz Ransomware Notes', 'source-fallback.svg'],
   ['ThreatMiner', 'source-fallback.svg'],
   ['Triage Sandbox', 'source-fallback.svg'],
   ['TweetFeed', 'x.png'],
@@ -58,6 +67,7 @@ const sources = [
   ['VirusTotal', 'virustotal.png'],
   ['Vulnerability Intelligence', 'mantis.png'],
   ['X Monitor', 'x.png'],
+  ['YARA Forge', 'source-fallback.svg'],
   ['YARAify', 'yaraify.png'],
   ['ZoomEye', 'zoomeye.png'],
 ] as const;
@@ -82,7 +92,7 @@ const sources = [
     <div class="source-catalog__header">
       <div>
         <span class="source-catalog__eyebrow">Complete source catalog</span>
-        <h3>56 sources. One investigation workspace.</h3>
+        <h3>{sources.length} sources. One investigation workspace.</h3>
       </div>
       <button class="carousel-toggle" type="button" aria-pressed="false" aria-label="Pause source carousel">
         <span class="pause-icon" aria-hidden="true">Ⅱ</span>

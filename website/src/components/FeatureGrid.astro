@@ -1,57 +1,84 @@
 ---
-import { BookOpen, Bot, Bug, CalendarDays, Crosshair, GitCompareArrows, Newspaper, Radio, ScanSearch, Send, ShieldAlert, ShieldCheck } from '@lucide/astro';
-const features = [
-  { icon: BookOpen, index: '01', title: 'Threat Knowledge Base', text: 'Research known threat actors, activity clusters, malware families, and security tooling using MISP Galaxy, Malpedia, Microsoft, Tidal, and Kaspersky TIP context.' },
-  { icon: ShieldAlert, index: '02', title: 'Ransomware Monitor', text: 'Track recent victims, groups, trends, affected sectors, ransom notes, cryptocurrency addresses, IOCs, and watchlist matches.' },
-  { icon: Crosshair, index: '03', title: 'YARA Toolkit', text: 'Search local and synchronized rules, scan samples, and move into a dedicated workbench for rule authoring and testing.' },
-  { icon: GitCompareArrows, index: '04', title: 'Malware Similarity', text: 'Compare samples using strings, imports, functions, basic blocks, and optional IDA or Hex-Rays features to support manual clustering.' },
-  { icon: ScanSearch, index: '05', title: 'AI Binary Analysis & Reporting', text: 'Analyze PE, ELF, Mach-O, and .NET samples with supported IDA Pro or Ghidra workflows, then create Markdown, HTML, and PDF reports or portable AI workspace bundles.' },
-  { icon: Bug, index: '06', title: 'YARA Rule Workbench', text: 'Write, validate, test, explain, and safely refine YARA rules against files, paths, uploaded samples, or local corpora.' },
+import { BookOpen, Bot, Bug, CalendarDays, Crosshair, FileCode, FolderKanban, GitCompareArrows, Globe, KeyRound, MapPin, Newspaper, PenTool, Radio, ScrollText, Send, ShieldAlert, ShieldCheck, ShieldOff } from '@lucide/astro';
+
+const groups = [
+  {
+    label: null,
+    heading: null,
+    copy: null,
+    items: [
+      { icon: BookOpen, title: 'Threat Knowledge Base', text: 'Research threat actors, activity clusters, malware families, and security tooling using MISP Galaxy, Malpedia, Microsoft, Tidal, surveillance-vendor datasets, and Kaspersky TIP context.' },
+      { icon: Globe, title: 'IOC and Infrastructure Research', text: 'Enrich indicators across configured providers, then pivot through Infra Search, Infra Pivot, OpenDir Hunt, C2 Hunting Catalog, C2 and Tool Exposure, Data Feeds, and Infra History.' },
+      { icon: ShieldAlert, title: 'Ransomware Monitor', text: 'Track recent victims, groups, trends, affected sectors, ransom notes, cryptocurrency addresses, infrastructure, detection IOCs, and watchlist matches.' },
+      { icon: FolderKanban, title: 'TI Case Manager', text: 'Store cases with status, severity, notes, indicators, samples, MITRE ATT&CK techniques, references, and case relationships; import IOCs, attach samples, and send indicators back to IOC Search.' },
+      { icon: KeyRound, title: 'Credential Stealer', text: 'Ingest stealer-log folders, archives, or Telegram channels with overview statistics, searchable records, batch export, corporate asset watchlists, and an AI parser studio for unrecognized files.' },
+      { icon: ShieldOff, title: 'Breach Watcher', text: 'Review reported breaches and credential exposure from RecentBreaches, DataBreach.watch, Have I Been Pwned metadata, Infostealers Stats, and Leak-Lookup, searchable by domain, email, username, or IP.' },
+    ],
+  },
+  {
+    label: 'Continuous intelligence',
+    heading: 'Monitor the signal. Keep the context.',
+    copy: 'Collect daily intelligence and emerging signals from articles, vulnerability feeds, X, Telegram, and Discord, then keep the supporting evidence attached to the investigation.',
+    items: [
+      { icon: CalendarDays, title: "Today's Intelligence", text: 'Review one consolidated daily view of CTI articles, exploited vulnerabilities, new PoCs, ransomware activity, regional signals, and social intelligence, filterable by source, severity, country, group, and period.' },
+      { icon: Newspaper, title: 'CTI Articles', text: 'Build a searchable local article library from synchronized RSS feeds with preserved metadata and extracted indicators, then summarize longer reporting with MANTIS AI.' },
+      { icon: MapPin, title: 'Country & Industry Reports', text: 'Group tagged articles into country and industry report indexes, open the supporting article set, and generate a focused brief — with AI-assisted tagging for untagged articles.' },
+      { icon: ShieldCheck, title: 'Vulnerability Intelligence', text: 'Track PoC availability, trending exploit repositories, CISA KEV entries, severity and references, plus malicious-package intelligence from OSV.' },
+      { icon: Radio, title: 'X Monitor', text: 'Follow configured researchers and CTI accounts for early vulnerability, PoC, malware, campaign, infrastructure, and actor signals that surface before formal reporting.' },
+      { icon: Send, title: 'Telegram and Discord Collection', text: 'Monitor authenticated Telegram channels and bot dumps, and collect resumable Discord guild evidence for exposed C2 panels, stealer logs, and operator chatter.' },
+    ],
+  },
+  {
+    label: 'Detection engineering and reporting',
+    heading: 'Turn findings into rules, cases, and reports.',
+    copy: 'Move from collection into detection content, sample analysis, and analyst-ready output without exporting to a second toolchain.',
+    items: [
+      { icon: FileCode, title: 'SIGMA Workspace', text: 'Explore and validate synchronized rules, review rule statistics, emerging threats, and MITRE ATT&CK mappings, convert rules to queries with pySigma or an AI repair path, and manage repositories and custom rules.' },
+      { icon: ScrollText, title: 'Threat Hunting Library', text: 'Index original hunting queries from public GitHub repositories without an API token, deduplicate identical query text, keep every source reference, and convert native queries with MANTIS AI.' },
+      { icon: Crosshair, title: 'YARA Toolkit', text: 'Search local and synchronized rules, scan samples, and use a dedicated workbench to author, validate, test, and save rules against files, paths, uploads, or local corpora.' },
+      { icon: GitCompareArrows, title: 'Malware Similarity', text: 'Compare samples using strings, imports, functions, basic blocks, and optional IDA or Hex-Rays features to support manual clustering and attribution analysis.' },
+      { icon: Bug, title: 'AI Binary Analysis & Reporting', text: 'Analyze PE, ELF, Mach-O, and .NET samples with IDA Pro or Ghidra, recover Go and .NET symbols, then create Markdown, HTML, and PDF reports, YARA recommendations, or portable AI workspace bundles.' },
+      { icon: PenTool, title: 'Drawing and Report Building', text: 'Build template-backed cyber diagrams, flowcharts, mind maps, geographic map charts, CSV/TSV data charts, and Mermaid or Markdown views for investigation notes and presentation-ready output.' },
+    ],
+  },
 ];
-const intelligenceFeatures = [
-  { icon: CalendarDays, index: '07', title: "Today's Intelligence", text: 'Review a consolidated daily view of CTI articles, exploited vulnerabilities, new PoCs, ransomware activity, regional signals, and social intelligence.' },
-  { icon: Newspaper, index: '08', title: 'CTI Articles', text: 'Build a searchable local article library from synchronized RSS feeds, preserved metadata, extracted indicators, and MANTIS AI summaries.' },
-  { icon: ShieldCheck, index: '09', title: 'Vulnerability Intelligence', text: 'Track PoC availability, trending exploit repositories, CISA KEV entries, severity and references, plus malicious-package intelligence from OSV.' },
-  { icon: Radio, index: '10', title: 'X Monitor', text: 'Follow configured researchers and CTI accounts for early vulnerability, PoC, malware, campaign, infrastructure, and actor signals.' },
-  { icon: Send, index: '11', title: 'Telegram Toolkit', text: 'Monitor authenticated channels, collect messages, and surface IOCs, credentials, archives, victim mentions, and target artifacts for investigation.' },
-  { icon: Bot, index: '12', title: 'MANTIS AI', text: 'Work over collected evidence to summarize findings, connect relationships, guide passive pivots, assess attribution evidence, and draft investigation reports.' },
-];
+
+const total = groups.reduce((count, group) => count + group.items.length, 0);
+const offset = (index: number) => String(groups.slice(0, index).reduce((count, group) => count + group.items.length, 0) + 1);
 ---
 
 <section class="section" id="features">
   <div class="container">
     <span class="section-label">Capabilities</span>
     <h2 class="section-title">Purpose-Built Workbenches for Security Research.</h2>
-    <p class="section-copy">Move from threat knowledge and live monitoring into rule development, malware comparison, and structured binary analysis without leaving the investigation workspace.</p>
-    <div class="feature-grid">
-      {features.map(({ icon: Icon, index, title, text }) => (
-        <article class="card feature-card">
-          <div class="feature-top"><span class="icon-box"><Icon size={20} stroke-width={1.7} /></span><span class="feature-index">{index}</span></div>
-          <h3>{title}</h3>
-          <p>{text}</p>
-        </article>
-      ))}
-    </div>
-    <div class="capability-group-head">
-      <span>Continuous intelligence &amp; AI</span>
-      <h3>Monitor the signal. Turn evidence into reporting.</h3>
-      <p>Collect daily intelligence and emerging signals from articles, vulnerabilities, X, and Telegram—then use MANTIS AI to organize evidence and communicate findings.</p>
-    </div>
-    <div class="feature-grid intelligence-grid">
-      {intelligenceFeatures.map(({ icon: Icon, index, title, text }) => (
-        <article class="card feature-card">
-          <div class="feature-top"><span class="icon-box"><Icon size={20} stroke-width={1.7} /></span><span class="feature-index">{index}</span></div>
-          <h3>{title}</h3>
-          <p>{text}</p>
-        </article>
-      ))}
-    </div>
+    <p class="section-copy">Move from threat knowledge and live monitoring into detection engineering, case management, malware comparison, and structured binary analysis without leaving the investigation workspace.</p>
+    {groups.map((group, groupIndex) => (
+      <div class="capability-group">
+        {group.heading && (
+          <div class="capability-group-head">
+            <span>{group.label}</span>
+            <h3>{group.heading}</h3>
+            <p>{group.copy}</p>
+          </div>
+        )}
+        <div class:list={['feature-grid', { 'intelligence-grid': groupIndex > 0 }]}>
+          {group.items.map(({ icon: Icon, title, text }, itemIndex) => (
+            <article class="card feature-card">
+              <div class="feature-top"><span class="icon-box"><Icon size={20} stroke-width={1.7} /></span><span class="feature-index">{String(Number(offset(groupIndex)) + itemIndex).padStart(2, '0')} / {total}</span></div>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </article>
+          ))}
+        </div>
+      </div>
+    ))}
+    <p class="features-note">Binary and workspace AI features can run against local models or configured providers; external lookups only run for the sources you enable. <Bot size={14} /></p>
   </div>
 </section>
 
 <style>
   .feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .85rem; margin-top: 3.25rem; }
-  .feature-card { min-height: 275px; padding: 1.5rem; transition: transform .25s ease, border-color .25s ease, background .25s ease; }
+  .feature-card { min-height: 290px; padding: 1.5rem; transition: transform .25s ease, border-color .25s ease, background .25s ease; }
   .feature-card:hover { transform: translateY(-4px); border-color: #4c4a2a; background: linear-gradient(180deg, #191914, #131313); }
   .feature-top { display: flex; align-items: flex-start; justify-content: space-between; }
   .icon-box { width: 43px; height: 43px; display: grid; place-items: center; color: var(--yellow); background: rgba(255,229,0,.06); border: 1px solid rgba(255,229,0,.17); border-radius: .65rem; }
@@ -63,6 +90,8 @@ const intelligenceFeatures = [
   .capability-group-head h3 { margin: 1rem 0 .75rem; color: #f1f1f1; font-size: clamp(1.55rem, 3vw, 2.25rem); line-height: 1.12; }
   .capability-group-head p { max-width: 680px; }
   .intelligence-grid { margin-top: 2rem; }
+  .features-note { display: flex; align-items: center; gap: .5rem; margin: 2.4rem 0 0; color: #666; font: .68rem/1.6 var(--font-mono); }
+  .features-note :global(svg) { color: #777; flex: none; }
   @media (max-width: 900px) { .feature-grid { grid-template-columns: repeat(2, 1fr); } }
   @media (max-width: 580px) { .feature-grid { grid-template-columns: 1fr; } .feature-card { min-height: 240px; } }
 </style>

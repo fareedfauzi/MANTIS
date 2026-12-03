@@ -1,5 +1,5 @@
 ---
-import { BrainCircuit, Database, Laptop, Unplug } from '@lucide/astro';
+import { BrainCircuit, Database, Laptop, Server, Unplug, Users } from '@lucide/astro';
 ---
 
 <section class="section" id="local-first">
@@ -7,12 +7,14 @@ import { BrainCircuit, Database, Laptop, Unplug } from '@lucide/astro';
     <div>
       <span class="section-label">Local-first operation</span>
       <h2 class="section-title">Your Investigation. Your Environment.</h2>
-      <p class="section-copy">MANTIS runs as a locally hosted application and stores core investigation artifacts in local databases and files. When you enable external intelligence or AI providers, relevant queries and context are sent to those configured services.</p>
+      <p class="section-copy">MANTIS runs as a locally hosted application and stores core investigation artifacts in local databases and files. It runs as a single-analyst workstation or as a shared Team Server with per-user login, AES-256-GCM encrypted key vaults, and drop zones for samples and stealer logs. When you enable external intelligence or AI providers, relevant queries and context are sent to those configured services.</p>
       <ul>
         <li><Laptop size={17} /> Locally hosted web application</li>
         <li><Database size={17} /> Local investigation data and generated artifacts</li>
         <li><Unplug size={17} /> Optional external intelligence integrations</li>
         <li><BrainCircuit size={17} /> Local or external AI configurations where supported</li>
+        <li><Server size={17} /> Workstation mode or an authenticated Team Server deployment</li>
+        <li><Users size={17} /> Per-analyst encrypted API key vaults in Team Server mode</li>
       </ul>
     </div>
     <div class="architecture" aria-label="MANTIS architecture: analyst browser connects to a local MANTIS application, which stores local data and optionally communicates with configured intelligence and AI services">

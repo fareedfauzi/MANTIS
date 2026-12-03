@@ -2,15 +2,40 @@
 import { Expand, X } from '@lucide/astro';
 const base = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/`;
 const screens = [
-  { id: 'actors', label: 'Threat Actors', file: 'threat-actors.png', title: 'Threat Actor Knowledge', text: 'Search known actors and activity clusters, review aliases and references, and pivot names back into MANTIS investigations.', alt: 'MANTIS Threat Actor knowledge base with searchable actor profiles' },
-  { id: 'ransomware', label: 'Ransomware', file: 'ransomware-monitor.png', title: 'Ransomware Monitor', text: 'Monitor victims, groups, regional and sector trends, ransom notes, cryptocurrency addresses, IOCs, and watchlist activity.', alt: 'MANTIS Ransomware Monitor showing ransomware activity and investigation controls' },
-  { id: 'today', label: "Today's Intelligence", file: 'todays-intelligence.png', title: "Today's Intelligence", text: 'Bring CTI articles, vulnerability activity, PoCs, ransomware, regional events, and social signals into one daily operational view.', alt: "MANTIS Today's Intelligence dashboard with daily threat intelligence signals" },
-  { id: 'vulnerability', label: 'Vulnerability Intelligence', file: 'vulnerability-intelligence.png', title: 'Vulnerability Intelligence', text: 'Prioritize vulnerabilities using public PoCs, trending exploit repositories, CISA KEV context, severity, references, and OSV package intelligence.', alt: 'MANTIS Vulnerability Intelligence dashboard with exploit and vulnerability context' },
-  { id: 'telegram', label: 'Telegram Toolkit', file: 'telegram-toolkit.png', title: 'Telegram Toolkit', text: 'Monitor authenticated channels and review collected messages for IOCs, credentials, archives, victim mentions, target references, and investigation artifacts.', alt: 'MANTIS Telegram Toolkit channel monitoring interface' },
-  { id: 'ai', label: 'MANTIS AI', file: 'mantis-ai.png', title: 'Evidence-Aware MANTIS AI', text: 'Summarize collected evidence, examine relationships, guide passive pivots, and produce structured intelligence reporting while keeping source context visible.', alt: 'MANTIS AI investigation interface working with collected threat intelligence evidence' },
-  { id: 'yara', label: 'YARA Workbench', file: 'yara-workbench.png', title: 'YARA Rule Workbench', text: 'Write, validate, test, explain, and save YARA rules through supported local workflows.', alt: 'MANTIS YARA Rule Workbench interface' },
-  { id: 'similarity', label: 'Similarity', file: 'similarity.png', title: 'Malware Similarity', text: 'Compare new samples with defined malware or threat-actor entities and inspect shared static characteristics.', alt: 'MANTIS malware similarity dashboard for comparing samples and entities' },
-  { id: 'binary', label: 'Binary Reporting', file: 'binary-reporting.png', title: 'AI Binary Analysis & Reporting', text: 'Review AI-assisted malware findings and generate Markdown notes, interactive HTML, downloadable PDF reports, or portable AI workspace bundles.', alt: 'MANTIS AI Binary Analysis Lab showing a completed malware report with Markdown HTML and PDF output controls' },
+  { id: 'ioc', label: 'IOC Search', file: 'ioc-search.png', width: 1920, height: 945, title: 'Indicator Enrichment', text: 'Query hashes, domains, IPs, URLs, keywords, and infrastructure queries, choose which providers run, and read the answer as separate evidence cards instead of one blended verdict.', alt: 'MANTIS IOC Intelligence Search with indicator type selectors and intelligence provider choices' },
+  { id: 'infra', label: 'Infrastructure', file: 'infrastructure-hunt.png', width: 1920, height: 945, title: 'Proactive Infrastructure Research', text: 'Infra Search and Infra Pivot run passive queries over seed indicators, render the evidence graph, track investigations, and keep run history for reuse.', alt: 'MANTIS Infra Search workbench with provider-backed infrastructure queries' },
+  { id: 'today', label: "Today's Intelligence", file: 'todays-intelligence.png', width: 1920, height: 945, title: "Today's Intelligence", text: 'One daily operational view of CTI articles, exploited vulnerabilities, new PoCs, ransomware activity, regional signals, and social intelligence, filterable by source, severity, country, group, and collection period.', alt: "MANTIS Today's Intelligence dashboard with daily threat intelligence signals" },
+  { id: 'actors', label: 'Threat Actors', file: 'threat-actors.png', width: 1920, height: 945, title: 'Threat Actor Knowledge', text: 'Search known actors and activity clusters from MISP, Microsoft Activity Groups, Tidal, surveillance-vendor datasets, and Kaspersky TIP; review aliases, references, associated malware, and pivot names back into searches.', alt: 'MANTIS Threat Actor knowledge base with searchable actor profiles' },
+  { id: 'malware', label: 'Malware & Tools', file: 'malware-tools.png', width: 1920, height: 945, title: 'Malware and Tooling Reference', text: 'Browse families and tooling grouped into RATs, ransomware, botnets, Android malware, RMM tools, stalkerware, exploit kits, cryptominers, and TDS, with MISP Galaxy and Malpedia context.', alt: 'MANTIS Malware and Tools reference with categorized malware families' },
+  { id: 'ransomware', label: 'Ransomware', file: 'ransomware-monitor.png', width: 1920, height: 945, title: 'Ransomware Monitor', text: 'Track victims, groups, regional and sector trends, ransom notes, cryptocurrency addresses, infrastructure, detection IOCs, and watchlist matches from RansomLook, Ransomware.live, and ThreatLabz notes.', alt: 'MANTIS Ransomware Monitor showing ransomware activity and investigation controls' },
+  { id: 'vulnerability', label: 'Vulnerability', file: 'vulnerability-intelligence.png', width: 1920, height: 945, title: 'Vulnerability Intelligence', text: 'Answer the practical triage questions: is there public exploit code, has exploitation been observed, and what references exist — with PoCs, trending exploit repositories, CISA KEV, severity, and OSV package intelligence.', alt: 'MANTIS Vulnerability Intelligence dashboard with exploit and vulnerability context' },
+  { id: 'breach', label: 'Breach Watcher', file: 'breach-watcher.png', width: 1920, height: 945, title: 'Breach and Leak Monitoring', text: 'Review publicly reported breaches and credential exposure from RecentBreaches, DataBreach.watch, Have I Been Pwned metadata, Infostealers Stats, and Leak-Lookup, and search by domain, email, username, or IP.', alt: 'MANTIS Breach Watcher listing reported breaches and exposed data types' },
+  { id: 'credential', label: 'Credential Stealer', file: 'credential-stealer.png', width: 1355, height: 662, title: 'Stealer Log Ingestion', text: 'Ingest stealer-log folders, uploaded archives, or synchronized Telegram channels, then review indexed credentials, stealer families, top domains, source-level controls, batch export, and corporate asset watchlists.', alt: 'MANTIS Credential Stealer overview with credential statistics and top domains' },
+  { id: 'case', label: 'Case Manager', file: 'ti-case-manager.png', width: 1920, height: 945, title: 'TI Case Manager', text: 'Keep investigation cases with status, severity, notes, indicators, malware samples, MITRE ATT&CK techniques, references, and case-to-case relationships — and send indicators back to IOC Search.', alt: 'MANTIS TI Case Manager with case list, filters, and status columns' },
+  { id: 'telegram', label: 'Telegram Toolkit', file: 'telegram-toolkit.png', width: 1920, height: 945, title: 'Telegram Toolkit', text: 'Monitor authenticated MTProto channels for actor, hacktivist, ransomware, stealer-log, malware-distribution, and CTI sources; manage sessions, inspect bot information, and dump bot-visible messages.', alt: 'MANTIS Telegram Toolkit channel monitoring interface' },
+  { id: 'discord', label: 'Discord C2 Dump', file: 'discord-c2-dump.png', width: 1920, height: 945, title: 'Discord Evidence Collection', text: 'Collect a Discord guild with a bot token and guild ID, then filter and search the recovered messages for exposed C2 panels, stealer logs, and operator chatter.', alt: 'MANTIS Discord C2 Dump workspace with guild connection and message search filters' },
+  { id: 'sigma', label: 'SIGMA', file: 'sigma-explorer.png', width: 1920, height: 945, title: 'SIGMA Detection Engineering', text: 'Explore and validate synchronized rules, review rule statistics and emerging-threat mappings, map to MITRE ATT&CK, convert rules to queries with pySigma or an AI repair path, and manage repositories and custom rules.', alt: 'MANTIS SIGMA Rules Explorer with repository filters and rule cards' },
+  { id: 'hunting', label: 'Hunting Library', file: 'threat-hunting-library.png', width: 1920, height: 945, title: 'Threat Hunting Library', text: 'Index original hunting queries from public GitHub repositories using Git HEAD checks and streamed ZIP archives — no API token — with deduplicated query text, source references, facets, and AI-assisted query conversion.', alt: 'MANTIS Threat Hunting Library with searchable hunting query cards and repository panel' },
+  { id: 'yara', label: 'YARA', file: 'yara-workbench.png', width: 1920, height: 945, title: 'YARA Workflows', text: 'Three separate workflows: Rule Explorer for local and synchronized repositories, Sample Scanner for testing a sample against rule collections, and Rule Workbench for authoring, validating, and saving rules with AI-assisted repair.', alt: 'MANTIS YARA Rule Explorer with searchable local and synchronized rules' },
+  { id: 'similarity', label: 'Similarity', file: 'similarity.png', width: 1920, height: 945, title: 'Malware Similarity', text: 'Create entities, attach reference samples, extract static features, and compare new samples against the stored dataset using strings, imports, functions, basic blocks, and optional IDA or Hex-Rays data.', alt: 'MANTIS malware similarity dashboard for comparing samples and entities' },
+  { id: 'binary', label: 'Binary Lab', file: 'binary-analysis.png', width: 1920, height: 945, title: 'AI Binary Analysis Lab', text: 'Analyze PE, ELF, Mach-O, and .NET samples through headless IDA Pro or Ghidra, with GoReSym symbol recovery, ILSpy decompilation, semantic renaming, autonomous investigation passes, and Markdown, HTML, PDF, or workspace-bundle output.', alt: 'MANTIS AI Binary Analysis Lab showing an analyzed sample with function and report views' },
+  { id: 'ai', label: 'MANTIS AI', file: 'mantis-ai.png', width: 1920, height: 945, title: 'Evidence-Aware MANTIS AI', text: 'Summarize collected evidence, examine relationships, guide passive pivots, assess attribution evidence, and draft daily briefs or structured reports while keeping source context visible.', alt: 'MANTIS AI investigation interface working with collected threat intelligence evidence' },
+  { id: 'articles', label: 'CTI Articles', file: 'cti-articles.png', width: 1920, height: 945, title: 'CTI Article Library', text: 'Collect configured RSS feeds into a local archive with metadata and extracted indicators; search, filter by source or category, enable or disable feeds, sync manually, and summarize long reports with MANTIS AI.', alt: 'MANTIS CTI Articles library with collected reporting and extracted indicators' },
+  { id: 'xmonitor', label: 'X Monitor', file: 'x-monitor.png', width: 1920, height: 945, title: 'X Monitor', text: 'Follow selected researchers and threat-intelligence accounts, categorize and refresh them, and review collected posts for indicators and campaign context that surfaces before formal reporting.', alt: 'MANTIS X Monitor with monitored accounts and collected posts' },
+  { id: 'drawing', label: 'Drawing Tools', file: 'drawing-tools.png', width: 1920, height: 945, title: 'Diagram and Report Building', text: 'Template-backed cyber diagrams, flowcharts, mind maps, geographic map charts, CSV/TSV data charts, and Mermaid and Markdown viewers — all in the browser, ready for notes, reporting, and presentations.', alt: 'MANTIS drawing workspace with a network diagram canvas, asset shapes, and properties panel' },
+];
+
+const moreViews = [
+  { file: 'home.png', width: 1920, height: 945, label: 'Home', alt: 'MANTIS Home screen with click-to-enter investigation start' },
+  { file: 'ioc-results.png', width: 1920, height: 945, label: 'Lookup Results', alt: 'MANTIS IOC lookup results shown as separate provider evidence cards' },
+  { file: 'history-lookups.png', width: 1920, height: 945, label: 'History Lookups', alt: 'MANTIS History Lookups list of previous searches and AI reports' },
+  { file: 'c2-hunting-catalog.png', width: 1920, height: 945, label: 'C2 Hunting Catalog', alt: 'MANTIS C2 Hunting Catalog with reusable provider queries and playbooks' },
+  { file: 'c2-tool-exposure.png', width: 1920, height: 945, label: 'C2 & Tool Exposure', alt: 'MANTIS C2 and Tool Exposure profile grid for curated frameworks and tools' },
+  { file: 'data-feeds.png', width: 1920, height: 945, label: 'Data Feeds', alt: 'MANTIS Data Feeds catalog listing enableable and synchronizable feeds' },
+  { file: 'virustotal-bulk.png', width: 1920, height: 945, label: 'VT Bulk Download', alt: 'MANTIS VirusTotal bulk sample downloader with hash batch input and progress' },
+  { file: 'country-reports.png', width: 1920, height: 945, label: 'Country & Industry', alt: 'MANTIS Country and Industry Reports index built from collected CTI articles' },
+  { file: 'credential-parser-studio.png', width: 1920, height: 945, label: 'AI Parser Studio', alt: 'MANTIS Credential Stealer AI Parser Studio with unrecognized file queue and parser catalog' },
+  { file: 'settings.png', width: 1920, height: 945, label: 'Settings', alt: 'MANTIS Settings with API keys, repositories, AI, analysis tools, and team controls' },
 ];
 ---
 
@@ -18,7 +43,7 @@ const screens = [
   <div class="container">
     <span class="section-label">Product</span>
     <h2 class="section-title">Workbenches Built for Real Investigations.</h2>
-    <p class="section-copy">Explore the actual MANTIS knowledge, daily intelligence, CTI, vulnerability, social-monitoring, evidence-aware AI, YARA, similarity, and binary-reporting interfaces.</p>
+    <p class="section-copy">Explore the actual MANTIS interfaces: IOC and infrastructure research, daily intelligence, threat knowledge, ransomware, breach and stealer-log collection, vulnerability triage, case management, SIGMA and YARA engineering, malware analysis, and reporting.</p>
     <div class="gallery" data-gallery>
       <div class="tabs" role="tablist" aria-label="MANTIS product screenshots">
         {screens.map((screen, index) => (
@@ -29,11 +54,22 @@ const screens = [
         <article class:list={['gallery-panel', { active: index === 0 }]} id={`panel-${screen.id}`} role="tabpanel" aria-labelledby={`tab-${screen.id}`} hidden={index !== 0} data-panel={screen.id}>
           <div class="gallery-copy"><span>Workspace / {String(index + 1).padStart(2, '0')}</span><h3>{screen.title}</h3><p>{screen.text}</p></div>
           <button class="screenshot-button" type="button" aria-label={`Enlarge ${screen.title} screenshot`} data-enlarge={`${base}images/${screen.file}`} data-alt={screen.alt}>
-            <img src={`${base}images/${screen.file}`} width="1920" height="945" alt={screen.alt} loading={index === 0 ? 'eager' : 'lazy'} decoding="async" />
+            <img src={`${base}images/${screen.file}`} width={screen.width} height={screen.height} alt={screen.alt} loading={index === 0 ? 'eager' : 'lazy'} decoding="async" />
             <span><Expand size={16} /> Enlarge</span>
           </button>
         </article>
       ))}
+    </div>
+    <div class="more-views">
+      <div class="more-views-head"><span>Also in the workspace</span><p>Screens captured from the current MANTIS build.</p></div>
+      <div class="more-grid">
+        {moreViews.map((view) => (
+          <button class="more-card" type="button" aria-label={`Enlarge ${view.label} screenshot`} data-enlarge={`${base}images/${view.file}`} data-alt={view.alt}>
+            <img src={`${base}images/${view.file}`} width={view.width} height={view.height} alt={view.alt} loading="lazy" decoding="async" />
+            <span>{view.label}</span>
+          </button>
+        ))}
+      </div>
     </div>
   </div>
   <dialog class="lightbox" data-lightbox aria-label="Enlarged product screenshot">
@@ -85,9 +121,19 @@ const screens = [
   .screenshot-button img { width: 100%; height: 100%; object-fit: cover; }
   .screenshot-button > span { position: absolute; right: .75rem; bottom: .75rem; display: flex; align-items: center; gap: .4rem; padding: .6rem .7rem; color: #fff; background: rgba(9,9,9,.86); border: 1px solid #383838; border-radius: .5rem; font-size: .7rem; opacity: 0; transform: translateY(6px); transition: .2s ease; }
   .screenshot-button:hover > span, .screenshot-button:focus-visible > span { opacity: 1; transform: translateY(0); }
+  .more-views { margin-top: 2.6rem; padding-top: 2rem; border-top: 1px solid var(--border); }
+  .more-views-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 1.1rem; }
+  .more-views-head span { color: var(--yellow); font: 600 .65rem/1 var(--font-mono); letter-spacing: .11em; text-transform: uppercase; }
+  .more-views-head p { margin: 0; color: #6c6c6c; font-size: .74rem; }
+  .more-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: .6rem; }
+  .more-card { position: relative; overflow: hidden; padding: 0; background: #0c1018; border: 1px solid #2c2c2c; border-radius: .7rem; cursor: zoom-in; transition: border-color .2s ease, transform .2s ease; }
+  .more-card:hover, .more-card:focus-visible { border-color: #585532; transform: translateY(-2px); }
+  .more-card img { display: block; width: 100%; aspect-ratio: 1920 / 945; object-fit: cover; }
+  .more-card > span { display: block; padding: .55rem .6rem; color: #a5a5a5; font: .66rem/1.3 var(--font-mono); text-align: left; }
   .lightbox { width: min(94vw, 1500px); max-width: none; padding: 2.8rem .7rem .7rem; color: white; background: #090909; border: 1px solid #3a3a3a; border-radius: 1rem; box-shadow: 0 30px 100px #000; }
   .lightbox::backdrop { background: rgba(0,0,0,.87); backdrop-filter: blur(7px); }
   .lightbox > button { position: absolute; top: .5rem; right: .5rem; display: grid; place-items: center; width: 34px; height: 34px; color: #fff; background: #1b1b1b; border: 1px solid #3a3a3a; border-radius: .45rem; cursor: pointer; }
   .lightbox img { width: 100%; max-height: 84vh; object-fit: contain; }
-  @media (max-width: 760px) { .gallery-panel { grid-template-columns: 1fr; } .gallery-copy h3 { margin-top: 2rem; } .screenshot-button > span { opacity: 1; transform: none; } }
+  @media (max-width: 1080px) { .more-grid { grid-template-columns: repeat(4, 1fr); } }
+  @media (max-width: 760px) { .gallery-panel { grid-template-columns: 1fr; } .gallery-copy h3 { margin-top: 2rem; } .screenshot-button > span { opacity: 1; transform: none; } .more-grid { grid-template-columns: repeat(2, 1fr); } .more-views-head { flex-direction: column; gap: .4rem; } }
 </style>

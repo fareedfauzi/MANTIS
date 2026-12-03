@@ -28,4 +28,4 @@ In **Repository settings → Pages**, set **Source** to **GitHub Actions**. The 
 
 ## Source accuracy
 
-Copy, integrations, commands, licensing, and screenshots are based on the root MANTIS README and documentation. Product images in `public/images/` are the official screenshots embedded in the upstream repository. External integrations may require their own API keys, subscriptions, or services.
+Copy, integrations, commands, licensing, and screenshots are based on the root MANTIS README and documentation. Product images in `public/images/` are the official screenshots embedded in the upstream repository README (screenshot set synced from commit `cc0ada9`). External integrations may require their own API keys, subscriptions, or services.
