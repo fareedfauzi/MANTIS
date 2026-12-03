@@ -261,13 +261,21 @@ Search functions are also available for supported identifiers such as domains, e
 
 ## Credential Stealer
 
-
-
 Credential Stealer ingests stealer-log folders and uploaded archives, or synchronizes configured Telegram channels. It provides overview statistics, searchable credential records, source-level controls, batch deletion and export, a corporate asset watchlist, and ingestion/harvester job tracking. An unrecognized-file queue and AI-assisted parser studio let analysts test and save custom parsers without changing the built-in parser set.
+
+<img width="1355" height="662" alt="image" src="https://github.com/user-attachments/assets/ea79cb55-b14d-4e8b-8505-9a46cddf39f6" />
+
+<img width="1341" height="875" alt="image" src="https://github.com/user-attachments/assets/707b525e-82aa-4640-8447-263d3b6d6064" />
+
 
 ## TI Case Manager
 
 TI Case Manager stores investigation cases with status, severity, notes, indicators, malware samples, MITRE ATT&CK techniques, references, and relationships to other cases. Indicators are shared records with case-specific notes and can be sent back to IOC Search. Cases can import IOCs, attach local or MalwareBazaar samples, and download available samples as password-protected archives.
+
+<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/67895138-93a0-4d1e-8c26-377b41bfae0d" />
+
+<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/2c7aeaf3-da46-42d5-9216-495b10ed18e9" />
+
 
 ## Telegram Toolkit
 
@@ -285,9 +293,10 @@ Telegram Toolkit provides several utilities for collecting and reviewing threat 
 
 **Dump Messages** collects messages available to a bot and exposes the returned messages and artifacts for analysis.
 
-**Discord C2 Dump** validates a recovered bot token and guild, inventories channels (including voice and categories), active and archived threads, roles and emojis, and collects all accessible message history and paginated pins. It downloads attachments up to a configurable per-file limit (25 MB by default), hashes local copies and indexes small text files for search. Collection runs in a background job with per-channel status, cancellation and cursor-based resumption after failures. Messages, names, attachment metadata and job status reside in `backend/data/discord_c2_dump.db`; downloaded files reside in `backend/data/discord_c2_attachments/`. Bot tokens are held only in memory for an active request and must be entered again for resumption. Coverage depends on the bot's permissions and Message Content Intent. The interface reports inaccessible scopes and download errors.
+## Discord C2 Dump
 
-Where applicable, collected content can be parsed for **IOCs, credentials, archives, victim or target references, and other Telegram artifacts**.
+<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/b600aac3-84dd-4596-bfb1-6b208c63a706" />
+
 
 ## Threat Hunting Library
 
@@ -295,38 +304,35 @@ The **Threat Hunting Library** collects original queries from configured public 
 
 The five initial repositories synchronize automatically on startup and daily; manual sync is available from the UI. Synchronization uses Git's public HEAD check and streamed repository ZIP archives, without the GitHub API or a token. Unchanged revisions skip the archive download; changed files are identified and indexed by local hashes. Download and indexing stages appear in the shared progress view. Previous indexed data remains available if an archive fails. Repository license information is read from license files when recognizable; original source URLs are preserved. AI conversion requires a configured MANTIS AI provider.
 
+<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/52d778f5-c159-42cd-a4c5-9095e240b02c" />
+
+<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/11b0b16a-de45-4e71-a12c-a674d1d62bea" />
+
+
 ## SIGMA
 
 The SIGMA workspace includes **Rules Explorer**, **Rules Stats**, **Emerging Threats**, **MITRE ATT&CK**, **Convert to Query**, and **Manager**. It searches and validates synchronized rules, maps rules to ATT&CK and emerging CVE context, converts rules through pySigma or an optional AI repair/conversion path, synchronizes repositories, manages custom sources and rules, clones rules, and exports custom content.
+
+<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/d8686a42-953b-47e3-b6e1-95b88e4ee60b" />
+
+<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/27396835-29ba-4f8a-b7b6-c29ff465d0f9" />
+
 
 ## Drawing and report-building tools
 
 The drawing area contains a template-backed cyber diagram editor, flowchart and mind-map editors, a geographic map chart, a data chart creator with CSV/TSV import, and Mermaid and Markdown viewers. These tools run in the browser and are intended for investigation notes, reporting, and presentation-ready visual output.
 
-## MANTIS AI
+<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/537ecb8a-817e-43ec-b955-a62457ea3ff3" />
 
-<img width="1920" height="945" alt="659169086-0a017494-4629-4b68-8050-9812a6d7930e (1)" src="https://github.com/user-attachments/assets/540d7f2c-b30c-4a28-9c7c-4d105cee756c" />
+<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/7e038f97-6d38-4d31-a7c0-59ce7b8ef967" />
 
-<img width="1053" height="911" alt="659319873-6c1e7c4b-2485-49e5-bf77-5e5d291eb99c" src="https://github.com/user-attachments/assets/138a061a-5004-4f63-9e1e-34d5253c8485" />
-
-
-MANTIS AI works on top of the intelligence already collected during an investigation.
-
-Instead of treating the AI panel as a standalone chatbot, MANTIS passes the current investigation context and available source evidence to the model. It can summarize findings, identify relationships, suggest useful passive pivots, review attribution evidence, and generate investigation reports.
-
-For agent-based investigations, the model can also decide which available passive sources are worth querying next and continue the investigation within defined limits.
-
-The analyst still gets the underlying provider results, so AI output can be checked against the evidence it was derived from.
-
-<img width="1231" height="894" alt="image" src="https://github.com/user-attachments/assets/229322ea-ef96-424b-b95a-6accec541cf6" />
-
-<img width="1055" height="926" alt="image" src="https://github.com/user-attachments/assets/0c8eb04d-945d-4df1-b2eb-8a4e0eaaccdb" />
 
 ## Settings
 
 Settings centralizes operational configuration. **API Keys** manages provider credentials, **GitHub Repos** stores repositories used by GitHub threat-intelligence searches, and **MANTIS AI** configures provider/model/timeout and connectivity. **Analysis Tools** manages supported reverse-engineering dependencies. Team Server administrators also receive **Deployment Mode** and **Users & Team** controls. Feed catalog controls live in the separate **Data Feeds** workbench.
 
-<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/b5c1d752-0ec9-46af-8755-eaac33befc2b" />
+<img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/70de24f5-3715-4f4a-9bbd-df095a1ca05e" />
+
 
 
 ## Backend Modules
@@ -630,77 +636,3 @@ The full user guide is in [`docs/`](docs/README.md). Start with [Getting Started
 - [Monitoring](docs/monitoring.md), [Telegram Toolkit](docs/telegram-toolkit.md), [Drawing Tools](docs/drawing-tools.md)
 - [AI Binary Analysis Lab](docs/ai_binary_lab.md), [VT Samples Downloader](docs/vt_bulk_downloader.md)
 - Reference: [API Reference](docs/api-reference.md), [Data and Storage](docs/data-and-storage.md)
-
-
-## Project Layout
-
-```text
-.
-|-- backend/
-|   |-- main.py
-|   |-- deployment_config.py
-|   |-- auth_service.py
-|   |-- threat_assessment.py
-|   |-- infra_pivoting_service.py
-|   |-- infra_hunt_service.py
-|   |-- opendir_hunt.py
-|   |-- opendir_routes.py
-|   |-- exposure_monitor.py
-|   |-- c2_hunting_catalog.py
-|   |-- intel_query.py
-|   |-- ai_service.py
-|   |-- ai_case_service.py
-|   |-- ai_case_agent.py
-|   |-- ai_pivot_registry.py
-|   |-- ai_pivot_policy.py
-|   |-- ai_source_router.py
-|   |-- yara_*.py
-|   |-- sigma_*.py
-|   |-- sample_similarity/
-|   |-- binary_lab.py
-|   |-- binary_reversing.py
-|   |-- malware_db.py
-|   |-- ti_cases.py
-|   |-- ti_cases_routes.py
-|   |-- credential_stealer.py
-|   |-- discord_c2_dump.py
-|   |-- discord_c2_routes.py
-|   |-- threat_hunting_library.py
-|   |-- threat_hunting_library_routes.py
-|   |-- omni_idb/
-|   |-- omni_runtime/scripts/
-|   |-- cti_*.py
-|   |-- ransomware_monitor.py
-|   |-- tg_*.py
-|   |-- x_monitor.py
-|   |-- breach_watcher.py
-|   `-- data/
-|       |-- tools/                # Auto-discovered RE tools (IDA, Ghidra, GoReSym, ILSpy)
-|       |-- staging/              # Shared drop zones (samples, stealer_logs)
-|       `-- workspace/            # Server-side analysis workspaces
-|-- frontend/
-|   |-- index.html
-|   |-- app.js
-|   |-- deployment-mode.js
-|   |-- ai.js
-|   |-- similarity.js
-|   |-- binary-lab.js
-|   |-- binary-reversing.js
-|   |-- malware-db.js
-|   |-- credential-stealer.js
-|   |-- infra-pivoting.js
-|   |-- opendir.js
-|   |-- exposure-monitor.js
-|   |-- sigma-rules.js
-|   |-- ti-cases.js
-|   |-- discord-c2-dump.js
-|   |-- diagram-draw.js
-|   |-- chart-creator.js
-|   |-- ktip-ta.js
-|   `-- styles.css
-|-- docs/
-|-- website/                      # Separate Astro project landing page
-|-- requirements.txt
-|-- run.bat
-`-- start_linux.sh
-``` type.
