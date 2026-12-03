@@ -45,10 +45,24 @@ const moreViews = [
     <h2 class="section-title">Workbenches Built for Real Investigations.</h2>
     <p class="section-copy">Explore the actual MANTIS interfaces: IOC and infrastructure research, daily intelligence, threat knowledge, ransomware, breach and stealer-log collection, vulnerability triage, case management, SIGMA and YARA engineering, malware analysis, and reporting.</p>
     <div class="gallery" data-gallery>
-      <div class="tabs" role="tablist" aria-label="MANTIS product screenshots">
-        {screens.map((screen, index) => (
-          <button type="button" role="tab" id={`tab-${screen.id}`} aria-controls={`panel-${screen.id}`} aria-selected={index === 0 ? 'true' : 'false'} tabindex={index === 0 ? 0 : -1} data-tab={screen.id}>{screen.label}</button>
-        ))}
+      <div class="tabs-carousel" data-tabs-carousel>
+        <div class="tabs-viewport">
+          <div class="tabs-track">
+            <div class="tabs" role="tablist" aria-label="MANTIS product screenshots">
+              {screens.map((screen, index) => (
+                <button type="button" role="tab" id={`tab-${screen.id}`} aria-controls={`panel-${screen.id}`} aria-selected={index === 0 ? 'true' : 'false'} tabindex={index === 0 ? 0 : -1} data-tab={screen.id}>{screen.label}</button>
+              ))}
+            </div>
+            <div class="tabs" aria-hidden="true" data-tabs-clone>
+              {screens.map((screen) => (
+                <button type="button" tabindex="-1" data-tab={screen.id} data-clone>{screen.label}</button>
+              ))}
+            </div>
+          </div>
+        </div>
+        <button class="tabs-toggle" type="button" aria-pressed="false" aria-label="Pause tab auto-scroll" data-tabs-toggle>
+          <span class="pause-icon" aria-hidden="true">Ⅱ</span><span class="play-icon" aria-hidden="true">▶</span><span class="toggle-label">Pause</span>
+        </button>
       </div>
       {screens.map((screen, index) => (
         <article class:list={['gallery-panel', { active: index === 0 }]} id={`panel-${screen.id}`} role="tabpanel" aria-labelledby={`tab-${screen.id}`} hidden={index !== 0} data-panel={screen.id}>
@@ -74,43 +88,84 @@ const moreViews = [
   </div>
   <dialog class="lightbox" data-lightbox aria-label="Enlarged product screenshot">
     <button type="button" aria-label="Close enlarged screenshot" data-close><X size={20} /></button>
-    <img src="" alt="" data-lightbox-image />
+    <div class="lightbox-frame" data-lightbox-frame>
+      <img src="" alt="" data-lightbox-image />
+    </div>
   </dialog>
 </section>
 
 <script>
   const gallery = document.querySelector('[data-gallery]');
-  const tabs = Array.from(gallery?.querySelectorAll<HTMLButtonElement>('[data-tab]') ?? []);
+  const carousel = gallery?.querySelector<HTMLElement>('[data-tabs-carousel]') ?? null;
+  const tablist = carousel?.querySelector<HTMLElement>('[role="tablist"]') ?? null;
+  const allTabs = Array.from(carousel?.querySelectorAll<HTMLButtonElement>('[data-tab]') ?? []);
+  const realTabs = Array.from(tablist?.querySelectorAll<HTMLButtonElement>('[data-tab]') ?? []);
   const panels = Array.from(gallery?.querySelectorAll<HTMLElement>('[data-panel]') ?? []);
-  const selectTab = (tab: HTMLButtonElement) => {
-    const id = tab.dataset.tab;
-    tabs.forEach((item) => { const active = item === tab; item.setAttribute('aria-selected', String(active)); item.tabIndex = active ? 0 : -1; });
+
+  const selectTab = (id: string | undefined) => {
+    if (!id) return;
+    allTabs.forEach((tab) => tab.setAttribute('aria-selected', String(tab.dataset.tab === id)));
+    realTabs.forEach((tab) => { tab.tabIndex = tab.dataset.tab === id ? 0 : -1; });
     panels.forEach((panel) => { const active = panel.dataset.panel === id; panel.hidden = !active; panel.classList.toggle('active', active); });
   };
-  tabs.forEach((tab, index) => {
-    tab.addEventListener('click', () => selectTab(tab));
+
+  // Selecting a tab pauses the auto-scroll until the pointer leaves the strip.
+  allTabs.forEach((tab) => tab.addEventListener('click', () => {
+    selectTab(tab.dataset.tab);
+    carousel?.classList.add('is-paused');
+  }));
+  carousel?.addEventListener('pointerleave', () => carousel.classList.remove('is-paused'));
+
+  realTabs.forEach((tab, index) => {
     tab.addEventListener('keydown', (event) => {
       if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       event.preventDefault();
-      const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : (index - 1 + tabs.length) % tabs.length;
-      selectTab(tabs[next]); tabs[next].focus();
+      const next = event.key === 'ArrowRight' ? (index + 1) % realTabs.length : (index - 1 + realTabs.length) % realTabs.length;
+      selectTab(realTabs[next].dataset.tab);
+      realTabs[next].focus();
     });
   });
+
+  const toggle = carousel?.querySelector<HTMLButtonElement>('[data-tabs-toggle]') ?? null;
+  const toggleLabel = toggle?.querySelector<HTMLElement>('.toggle-label') ?? null;
+  toggle?.addEventListener('click', () => {
+    const locked = carousel?.classList.toggle('is-locked') ?? false;
+    toggle.setAttribute('aria-pressed', String(locked));
+    toggle.setAttribute('aria-label', locked ? 'Resume tab auto-scroll' : 'Pause tab auto-scroll');
+    if (toggleLabel) toggleLabel.textContent = locked ? 'Play' : 'Pause';
+  });
+
   const dialog = document.querySelector<HTMLDialogElement>('[data-lightbox]');
   const dialogImage = dialog?.querySelector<HTMLImageElement>('[data-lightbox-image]');
+  const dialogFrame = dialog?.querySelector<HTMLElement>('[data-lightbox-frame]');
   document.querySelectorAll<HTMLButtonElement>('[data-enlarge]').forEach((button) => button.addEventListener('click', () => {
     if (dialogImage) { dialogImage.src = button.dataset.enlarge ?? ''; dialogImage.alt = button.dataset.alt ?? ''; }
     dialog?.showModal();
   }));
   dialog?.querySelector('[data-close]')?.addEventListener('click', () => dialog.close());
   dialog?.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+  dialogFrame?.addEventListener('click', (event) => { if (event.target === dialogFrame) dialog?.close(); });
+  dialog?.addEventListener('close', () => { if (dialogImage) { dialogImage.removeAttribute('src'); dialogImage.alt = ''; } });
 </script>
 
 <style>
   .gallery { margin-top: 3rem; }
-  .tabs { display: flex; gap: .35rem; overflow-x: auto; padding-bottom: .75rem; scrollbar-width: thin; }
-  .tabs button { flex: 0 0 auto; padding: .72rem .9rem; color: #8d8d8d; background: transparent; border: 1px solid transparent; border-radius: .55rem; font-size: .76rem; cursor: pointer; }
+  .tabs-carousel { position: relative; display: flex; align-items: center; gap: .75rem; }
+  .tabs-viewport { min-width: 0; flex: 1; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent); mask-image: linear-gradient(90deg, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent); }
+  .tabs-track { display: flex; width: max-content; animation: tabs-marquee 70s linear infinite; will-change: transform; }
+  .tabs { display: flex; flex: none; gap: .35rem; padding: .25rem .35rem .95rem 0; }
+  .tabs-carousel:hover .tabs-track,
+  .tabs-carousel.is-paused .tabs-track,
+  .tabs-carousel.is-locked .tabs-track { animation-play-state: paused; }
+  .tabs button { flex: 0 0 auto; padding: .72rem .9rem; color: #8d8d8d; background: transparent; border: 1px solid transparent; border-radius: .55rem; font-size: .76rem; cursor: pointer; white-space: nowrap; }
+  .tabs button:hover { color: #e4e4e4; }
   .tabs button[aria-selected="true"] { color: #0a0a0a; background: var(--yellow); border-color: var(--yellow); }
+  .tabs-toggle { flex: none; display: inline-flex; align-items: center; gap: .4rem; min-height: 33px; padding: 0 .6rem; color: #8a8a8a; background: #121212; border: 1px solid #2c2c2c; border-radius: 999px; font: 600 .6rem/1 var(--font-mono); cursor: pointer; transition: color .2s ease, border-color .2s ease, background .2s ease; }
+  .tabs-toggle:hover, .tabs-toggle:focus-visible { color: #fff; background: #191919; border-color: #555; outline: none; }
+  .tabs-toggle .play-icon { display: none; color: var(--yellow); font-size: .55rem; }
+  .is-locked .tabs-toggle .pause-icon { display: none; }
+  .is-locked .tabs-toggle .play-icon { display: inline; }
+  @keyframes tabs-marquee { to { transform: translateX(-50%); } }
   .gallery-panel { display: grid; grid-template-columns: 270px 1fr; gap: 1rem; margin-top: .5rem; }
   .gallery-panel[hidden] { display: none; }
   .gallery-copy { padding: 1.5rem; background: #111; border: 1px solid var(--border); border-radius: .9rem; }
@@ -130,10 +185,30 @@ const moreViews = [
   .more-card:hover, .more-card:focus-visible { border-color: #585532; transform: translateY(-2px); }
   .more-card img { display: block; width: 100%; aspect-ratio: 1920 / 945; object-fit: cover; }
   .more-card > span { display: block; padding: .55rem .6rem; color: #a5a5a5; font: .66rem/1.3 var(--font-mono); text-align: left; }
-  .lightbox { width: min(94vw, 1500px); max-width: none; padding: 2.8rem .7rem .7rem; color: white; background: #090909; border: 1px solid #3a3a3a; border-radius: 1rem; box-shadow: 0 30px 100px #000; }
-  .lightbox::backdrop { background: rgba(0,0,0,.87); backdrop-filter: blur(7px); }
-  .lightbox > button { position: absolute; top: .5rem; right: .5rem; display: grid; place-items: center; width: 34px; height: 34px; color: #fff; background: #1b1b1b; border: 1px solid #3a3a3a; border-radius: .45rem; cursor: pointer; }
-  .lightbox img { width: 100%; max-height: 84vh; object-fit: contain; }
+  .lightbox { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0; color: #fff; background: transparent; border: 0; overflow: hidden; }
+  .lightbox:not([open]) { display: none; }
+  .lightbox::backdrop { background: rgba(0,0,0,.93); backdrop-filter: blur(8px); }
+  .lightbox-frame { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; padding: clamp(1rem, 3vw, 2.5rem); cursor: zoom-out; }
+  .lightbox img { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; background: #0b0b0b; border: 1px solid #3a3a3a; border-radius: .55rem; box-shadow: 0 30px 100px #000; }
+  .lightbox > button { position: fixed; top: clamp(.7rem, 2vw, 1.4rem); right: clamp(.7rem, 2vw, 1.4rem); z-index: 2; display: grid; place-items: center; width: 36px; height: 36px; color: #fff; background: #1b1b1b; border: 1px solid #3a3a3a; border-radius: .45rem; cursor: pointer; }
+  .lightbox > button:hover { background: #262626; border-color: #5c5c5c; }
   @media (max-width: 1080px) { .more-grid { grid-template-columns: repeat(4, 1fr); } }
-  @media (max-width: 760px) { .gallery-panel { grid-template-columns: 1fr; } .gallery-copy h3 { margin-top: 2rem; } .screenshot-button > span { opacity: 1; transform: none; } .more-grid { grid-template-columns: repeat(2, 1fr); } .more-views-head { flex-direction: column; gap: .4rem; } }
+  @media (max-width: 760px) {
+    .gallery-panel { grid-template-columns: 1fr; }
+    .gallery-copy h3 { margin-top: 2rem; }
+    .screenshot-button > span { opacity: 1; transform: none; }
+    .more-grid { grid-template-columns: repeat(2, 1fr); }
+    .more-views-head { flex-direction: column; gap: .4rem; }
+    .tabs-viewport { overflow-x: auto; scrollbar-width: none; -webkit-mask-image: none; mask-image: none; }
+    .tabs-viewport::-webkit-scrollbar { display: none; }
+    .tabs-track { animation: none; }
+    .tabs[data-tabs-clone] { display: none; }
+    .tabs-toggle { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tabs-viewport { overflow-x: auto; scrollbar-width: none; -webkit-mask-image: none; mask-image: none; }
+    .tabs-track { animation: none; }
+    .tabs[data-tabs-clone] { display: none; }
+    .tabs-toggle { display: none; }
+  }
 </style>
