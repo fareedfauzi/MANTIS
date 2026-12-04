@@ -11,6 +11,7 @@ A single view of recent intelligence across the local CTI corpus and feeds.
 - **Period:** Today, Past 24H, Past 7D.
 - **Source type:** Analyst CTI, Media / news, Vendor research, Government / CERT, Community.
 - **Severity:** Critical, High, Medium, Low.
+- **Exposed AI Agents** lane: offensive-AI agent consoles that answer on public addresses, plus an **Exposed Agent Hosts** counter. Tracker data by ONYPHE via offensive.agency, updated once a day.
 - **Refresh** reloads the view. **Clear** resets the filters.
 
 ### Tutorial: morning brief
@@ -19,6 +20,7 @@ A single view of recent intelligence across the local CTI corpus and feeds.
 2. Keep source type to **Analyst CTI** and **Government / CERT** for a short list.
 3. Click **AI Daily Brief** for a short summary of the period.
 4. For a structured write-up, click **Create Report (AI)**. The report is stored in **IOC Lookup History** under AI Reports.
+5. Check the **Exposed AI Agents** lane for consoles on or near your own ranges, then search their addresses in **IOC Search**. An exposed console is exposure, not attribution.
 
 ## Ransomware Intelligence
 

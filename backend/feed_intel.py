@@ -134,6 +134,7 @@ INTERVALS = {
     "stevenblack": 24 * 3600,
     "threatbook_artex": 6 * 3600,
     "threatbook_csai": 6 * 3600,
+    "offensive_agency": 6 * 3600,
 }
 
 # Display names for built-in sources. Applied to existing rows on every startup
@@ -153,6 +154,7 @@ BUILTIN_NAMES = {
     "kaspersky_malicious_domains": "Kaspersky – Malicious Domains",
     "kaspersky_phishing_domains": "Kaspersky – Phishing Domains",
     "kaspersky_botnet_domains": "Kaspersky – Botnet C2 Domains",
+    "offensive_agency": "offensive.agency — Exposed AI Agents",
 }
 
 DEFAULT_BUILTIN_SOURCES = [
@@ -166,6 +168,7 @@ DEFAULT_BUILTIN_SOURCES = [
     ("c2intel", "C2 Intel Feeds", "https://raw.githubusercontent.com/drb-ra/C2IntelFeeds/master/feeds/", 1, 0, "ip,domain", "Active Command & Control (C2) IPs and domains tracker"),
     ("threatbook_artex", "ThreatBook ARTEX", "https://threatbook.io/hubfs/Feeds/ARTEX.txt", 1, 0, "ip", "ThreatBook ARTEX high-confidence malicious and C2 IP feed"),
     ("threatbook_csai", "ThreatBook CyberStrikeAI", "http://threatbook.io/hubfs/Feeds/CSAI.txt", 1, 0, "ip", "ThreatBook CyberStrikeAI ip:port infrastructure feed"),
+    ("offensive_agency", "offensive.agency — Exposed AI Agents", "https://www.offensive.agency/api", 1, 0, "ip,domain", "Internet-exposed offensive AI agent consoles (ARTEX, CyberStrikeAI, PentAGI, HexStrike, Hermes Agent, ...) tracked by offensive.agency, data by ONYPHE"),
 ]
 DEFAULT_BUILTIN_SOURCES += [
     (source, BUILTIN_NAMES[source], _kaspersky_url(endpoint), 1, 0, kind, "Requires TIP token with feed access")
@@ -1229,6 +1232,14 @@ def refresh_threatbook_csai(force: bool = False) -> dict:
     return _refresh_threatbook_ip("threatbook_csai", "ThreatBook CyberStrikeAI",
                                   "http://threatbook.io/hubfs/Feeds/CSAI.txt", force)
 
+
+def refresh_offensive_agency(force: bool = False) -> dict:
+    """Exposed-AI-agent tracker: client, normalisation and state live in
+    offensive_agency.py; the dataset lands in this store like any other feed."""
+    import offensive_agency
+    return offensive_agency.refresh(force=force)
+
+
 _HASH_LEN = {"md5": 32, "sha1": 40, "sha256": 64}
 _FEED_SPLIT = {
     "url": re.compile(r'[\s,;|\t"\'<>]+'),
@@ -1407,6 +1418,7 @@ def refresh_due(force: bool = False) -> dict:
         ("c2intel", lambda: refresh_c2intel(force=force)),
         ("threatbook_artex", lambda: refresh_threatbook_artex(force=force)),
         ("threatbook_csai", lambda: refresh_threatbook_csai(force=force)),
+        ("offensive_agency", lambda: refresh_offensive_agency(force=force)),
     ]
     for name, fn in jobs:
         # Check if enabled in DB

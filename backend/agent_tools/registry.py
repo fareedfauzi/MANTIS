@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List
 import ai_case_service
 import breach_watcher
 import cti_query
+import offensive_agency
 from sample_similarity import service as sample_similarity_service
 from agent_auth import configured_permissions
 from agent_policy import bridge_policy
@@ -501,6 +502,20 @@ def tool_permission_policy(args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 COMMON_OBJECT_SCHEMA = {"type": "object", "additionalProperties": False, "properties": {}}
+EXPOSED_AGENT_LOOKUP_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "indicators": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {"type": "string", "minLength": 1, "maxLength": 253},
+            "description": "IPs, CIDR networks or domain names to match against the exposed-AI-agent tracker.",
+        },
+    },
+    "required": ["indicators"],
+}
 PROVIDER_KEYS_SCHEMA = {
     "type": "object",
     "description": "Optional provider API keys by provider id. Secrets are redacted from logs.",
@@ -649,6 +664,63 @@ CASE_ID_SCHEMA = {
     "anyOf": [{"required": ["case_id"]}, {"required": ["id"]}],
 }
 
+
+def tool_exposed_agent_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Match indicators against offensive.agency (exposed offensive-AI agents)."""
+    values = [str(v).strip() for v in _as_list(args.get("indicators"), limit=500) if str(v).strip()]
+    if not values:
+        return _err("mantis.v1.exposed_agent_lookup", "indicators must contain at least one value")
+    try:
+        result = offensive_agency.lookup(values)
+    except offensive_agency.OffensiveAgencyError as exc:
+        return _err("mantis.v1.exposed_agent_lookup", str(exc))
+    matches = []
+    evidence: List[Dict[str, Any]] = []
+    for match in result.get("matches") or []:
+        hosts = match.get("hosts") or []
+        domains = match.get("domains") or []
+        html = offensive_agency.match_url(match)
+        matches.append({
+            "indicator": match.get("indicator"),
+            "type": match.get("type"),
+            "hosts": [
+                {
+                    "ip": host.get("ip"),
+                    "active": host.get("active"),
+                    "agents": [
+                        {"slug": agent.get("slug"), "name": agent.get("name"),
+                         "level": agent.get("level"), "ports": agent.get("ports") or []}
+                        for agent in (host.get("agents") or [])
+                    ],
+                    "country": (host.get("network") or {}).get("country"),
+                    "asn": (host.get("network") or {}).get("asn"),
+                    "kind": (host.get("network") or {}).get("kind"),
+                    "org": (host.get("network") or {}).get("org"),
+                    "c2": (host.get("cohosting") or {}).get("c2") or [],
+                    "first_seen": host.get("first_seen"),
+                    "last_seen": host.get("last_seen"),
+                }
+                for host in hosts[:20]
+            ],
+            "domains": [domain.get("name") for domain in domains[:20]],
+        })
+        if html:
+            evidence.append({
+                "id": f"offensive.agency:{match.get('indicator')}",
+                "source": "offensive.agency (ONYPHE)",
+                "title": f"Exposed agent host {match.get('indicator')}",
+                "url": html,
+            })
+    data = {
+        "checked": result.get("checked"),
+        "invalid": result.get("invalid") or [],
+        "matches": matches,
+        "attribution": offensive_agency.ATTRIBUTION,
+        "note": "An exposed console means an agent answers on that address; it is not an attribution.",
+    }
+    return _ok("mantis.v1.exposed_agent_lookup", data, evidence=evidence)
+
+
 TOOLS: Dict[str, ToolSpec] = {
     "mantis.v1.provider_metadata": ToolSpec(
         "mantis.v1.provider_metadata",
@@ -698,6 +770,13 @@ TOOLS: Dict[str, ToolSpec] = {
         "read_only",
         tool_extract_iocs,
         EXTRACT_IOCS_SCHEMA,
+    ),
+    "mantis.v1.exposed_agent_lookup": ToolSpec(
+        "mantis.v1.exposed_agent_lookup",
+        "Match IPs, networks and domains against the offensive.agency tracker of exposed offensive-AI agent consoles (data by ONYPHE). Read-only.",
+        "read_only",
+        tool_exposed_agent_lookup,
+        EXPOSED_AGENT_LOOKUP_SCHEMA,
     ),
     "mantis.v1.breach_feed_search": ToolSpec(
         "mantis.v1.breach_feed_search",

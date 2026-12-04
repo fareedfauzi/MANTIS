@@ -10272,6 +10272,10 @@ const KEY_STORE = {
 
 
 
+            ${renderTodaysMetric('Exposed Agent Hosts', stats.exposed_agent_hosts, 'fa-solid fa-robot', 'warning')}
+
+
+
         `;
 
 
@@ -10673,6 +10677,10 @@ const KEY_STORE = {
 
 
         addLane('telegram_monitor', 'Telegram', 'warning');
+
+
+
+        addLane('exposed_agents', 'Exposed AI', 'warning');
 
 
 

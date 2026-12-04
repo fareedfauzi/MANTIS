@@ -71,7 +71,7 @@ Infrastructure research is split into focused views rather than one overloaded s
 - **OpenDir Hunt** inventories observed open directories and files, applies scoring, stores snapshots and changes, manages collection jobs, and supports watchlists.
 - **C2 Hunting Catalog** manages reusable provider queries and C2 framework playbooks.
 - **C2 & Tool Exposure** executes editable passive queries for curated C2, phishing, malware, security-tool, and AI red-team profiles and stores observations for later IOC searches.
-- **Data Feeds** synchronizes the feed catalog, enables or disables sources, refreshes Kaspersky feeds, and exports the active catalog.
+- **Data Feeds** synchronizes the feed catalog, enables or disables sources, refreshes Kaspersky feeds, syncs the daily **exposed AI agent** tracker from offensive.agency (data by ONYPHE), and exports the active catalog.
 - **Infra History** reopens saved infrastructure investigations and run output.
 
 <img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/c3cfecad-585b-4fd2-8e5b-6bdead1f8cb1" />
@@ -103,7 +103,7 @@ Today's Intelligence provides a consolidated view of recent security activity co
 
 <img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/2feee281-b5c3-4e3f-9900-0c8197bdc382" />
 
-The page brings together **CTI articles, exploited vulnerabilities, newly published PoCs, ransomware activity, regional signals, and social intelligence**. Results can be filtered by source, severity, country, ransomware group, and collection period.
+The page brings together **CTI articles, exploited vulnerabilities, newly published PoCs, ransomware activity, regional signals, social intelligence, and exposed offensive-AI agent consoles** (tracker data by ONYPHE via offensive.agency). Results can be filtered by source, severity, country, ransomware group, and collection period.
 
 For a faster review, MANTIS AI can summarize the collected items into a daily brief or generate a more structured intelligence report.
 

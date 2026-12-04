@@ -27,6 +27,7 @@ import pocindex_mod
 import ransomware_monitor
 import tweetfeed_service
 import breach_watcher
+import offensive_agency
 import tg_channel_monitor
 from intel_query import (
     query_censys_search,
@@ -1374,6 +1375,7 @@ def source_health(cti: Dict[str, Any], kev: Dict[str, Any], pocs: Dict[str, Any]
         ("malware_activity", "Malware Names"),
         ("security_news", "Security News"),
         ("tweetfeed", "TweetFeed"),
+        ("exposed_agents", "Exposed AI Agents"),
     ):
         lane = source_lanes.get(key) or {}
         configured = lane.get("configured", True)
@@ -1558,6 +1560,22 @@ def correlations(cti: Dict[str, Any], kev: Dict[str, Any], pocs: Dict[str, Any],
     return out[:limit]
 
 
+def exposed_agent_intel(limit: int = 8) -> Dict[str, Any]:
+    """Exposed offensive-AI agent consoles from the offensive.agency snapshot.
+
+    Local state file only: the tracker is synced by the reputation-feed
+    scheduler, so the dashboard never waits on the network for it.
+    """
+    try:
+        lane = offensive_agency.lane(limit=limit)
+    except Exception as exc:  # never break the dashboard on a missing state file
+        return {"name": "Exposed AI Agents", "configured": True, "items": [],
+                "total": 0, "error": str(exc)[:300]}
+    lane["name"] = "Exposed AI Agents"
+    lane.setdefault("total", len(lane.get("items") or []))
+    return lane
+
+
 def build_dashboard(rwlive_key: str = "", limit: int = 12, filters: Dict[str, Any] | None = None, keys: Dict[str, str] | None = None) -> Dict[str, Any]:
     filters = filters or {}
     keys = keys or {}
@@ -1604,6 +1622,7 @@ def build_dashboard(rwlive_key: str = "", limit: int = 12, filters: Dict[str, An
             "tweetfeed": executor.submit(tweetfeed_social_pulse, limit, range_mode, country),
             "breaches": executor.submit(recent_breaches_intel, min(limit, 8), range_mode, country),
             "telegram_monitor": executor.submit(telegram_intel_lane, min(limit, 8), range_mode, country),
+            "exposed_agents": executor.submit(exposed_agent_intel, min(limit, 8)),
         })
         source_lanes = {}
         for name, future in futures.items():
@@ -1668,6 +1687,8 @@ def build_dashboard(rwlive_key: str = "", limit: int = 12, filters: Dict[str, An
         "recent_breaches": len(source_lanes.get("breaches", {}).get("items") or []),
         "telegram_messages": len(source_lanes.get("telegram_monitor", {}).get("items") or []),
         "telegram_exposures": len(source_lanes.get("telegram_monitor", {}).get("exposures") or []),
+        "exposed_agents": len(source_lanes.get("exposed_agents", {}).get("items") or []),
+        "exposed_agent_hosts": int(source_lanes.get("exposed_agents", {}).get("hosts_active") or 0),
     }
     focus = []
     if ransom.get("items"):
@@ -1682,6 +1703,8 @@ def build_dashboard(rwlive_key: str = "", limit: int = 12, filters: Dict[str, An
         focus.append("Check vendor security advisories against exposed products and patch ownership.")
     if pocs.get("items"):
         focus.append("Check new/trending PoCs for overlap with internet-facing assets and current patch backlog.")
+    if source_lanes.get("exposed_agents", {}).get("items"):
+        focus.append("Check newly exposed offensive-AI agent consoles against your own ranges and logs; an exposed console is not an attribution.")
     if source_lanes.get("malware_activity", {}).get("items"):
         focus.append("Review named malware and campaign activity before deeper IOC pivots.")
     if source_lanes.get("malware_urls", {}).get("items"):

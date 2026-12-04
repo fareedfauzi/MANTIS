@@ -54,6 +54,7 @@ Initial read-only tools:
 - `mantis.v1.cti_search`
 - `mantis.v1.cti_article_get`
 - `mantis.v1.extract_iocs`
+- `mantis.v1.exposed_agent_lookup`
 - `mantis.v1.breach_feed_search`
 - `mantis.v1.breach_stats`
 - `mantis.v1.yara_status`
@@ -71,6 +72,16 @@ The YARA and similarity tools exposed here are read-only. They do not upload sam
 The case tools exposed here are read-only. They do not sync new evidence, run agents, execute providers, or modify case state.
 
 Hermes can call `mantis.v1.permission_policy` to discover current permissions, rate limits, audit settings, and blocked action classes.
+
+`mantis.v1.exposed_agent_lookup`
+
+```json
+{
+  "indicators": ["98.142.247.31", "203.0.113.0/24", "example-agent-domain.com"]
+}
+```
+
+Up to 500 indicators per call, matched against the offensive.agency tracker of exposed offensive-AI agent consoles (data by ONYPHE). Read-only; no scans, no submits.
 
 ## Tool Argument Shapes
 

@@ -57,6 +57,7 @@ backend/data/temp/*
 backend/data/reports/*
 !backend/data/reports/.gitkeep
 backend/data/agent_audit.jsonl
+backend/data/offensive_agency_state.json
 backend/data/*.zip
 backend/data/ransomware_snapshots/
 backend/data/intelligence_snapshots/

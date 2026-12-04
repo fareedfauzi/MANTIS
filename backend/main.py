@@ -984,6 +984,81 @@ def feeds_kaspersky_refresh(force: bool = False, tip_key: str = Header("", alias
     return {"sources": get_feed_list(tip_key)}
 
 
+class OffensiveAgencyLookupRequest(BaseModel):
+    indicators: list[str]
+
+
+@app.get("/api/feeds/offensive-agency/overview")
+def feeds_offensive_agency_overview():
+    """Local snapshot of the offensive.agency tracker (no network call)."""
+    import offensive_agency
+
+    return offensive_agency.overview()
+
+
+@app.post("/api/feeds/offensive-agency/refresh")
+def feeds_offensive_agency_refresh(force: bool = False,
+                                   tip_key: str = Header("", alias="x-tip-key")):
+    """Sync the exposed-AI-agent tracker into the reputation-feed store."""
+    import offensive_agency
+    import feed_manager
+
+    try:
+        result = offensive_agency.refresh(force=force)
+    except Exception as exc:
+        logger.exception("offensive.agency sync failed")
+        raise HTTPException(status_code=502, detail=str(exc))
+    sources = feed_manager.get_feed_list(tip_key)
+    if not result.get("ok"):
+        return {"ok": False, "result": result, "sources": sources}
+    return {"ok": True, "result": result, "sources": sources}
+
+
+@app.post("/api/feeds/offensive-agency/lookup")
+def feeds_offensive_agency_lookup(req: OffensiveAgencyLookupRequest):
+    """Match IPs, networks and domains against the whole tracker history."""
+    import offensive_agency
+
+    indicators = [value.strip() for value in req.indicators if value.strip()]
+    if not indicators:
+        raise HTTPException(status_code=400, detail="Provide at least one indicator.")
+    if len(indicators) > offensive_agency.MAX_LOOKUP:
+        raise HTTPException(
+            status_code=400,
+            detail=f"At most {offensive_agency.MAX_LOOKUP} indicators per request.")
+    try:
+        result = offensive_agency.lookup(indicators)
+    except offensive_agency.OffensiveAgencyError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    matches = []
+    for match in result.get("matches") or []:
+        hosts = match.get("hosts") or []
+        domains = match.get("domains") or []
+        matches.append({
+            "indicator": match.get("indicator"),
+            "type": match.get("type"),
+            "hosts": len(hosts),
+            "domains": len(domains),
+            "active": any(host.get("active") for host in hosts),
+            "agents": sorted({agent.get("name") for host in hosts
+                              for agent in (host.get("agents") or [])
+                              if agent.get("name")}),
+            "countries": sorted({(host.get("network") or {}).get("country") or ""
+                                 for host in hosts} - {""}),
+            "first_seen": min((str(host.get("first_seen") or "") for host in hosts),
+                              default=""),
+            "last_seen": max((str(host.get("last_seen") or "") for host in hosts),
+                             default=""),
+            "link": offensive_agency.match_url(match),
+        })
+    return {
+        "checked": result.get("checked") or len(indicators),
+        "invalid": result.get("invalid") or [],
+        "matches": matches,
+        "attribution": offensive_agency.ATTRIBUTION,
+    }
+
+
 @app.post("/api/feeds/export")
 def feeds_export(req: FeedExportRequest, tip_key: str = Header("", alias="x-tip-key")):
     from feed_manager import export_feed_csv, get_feed_list

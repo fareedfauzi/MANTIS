@@ -69,6 +69,31 @@ A source with no key does not fail the search. It shows a "not configured" state
 - **Sync directory** to refresh the catalog.
 - **Export API Keys** / **Import API Keys** to move keys between installs. Treat the export file as a secret.
 
+### Exposed AI Agents (offensive.agency)
+
+One built-in row, **Exposed AI Agents**, tracks offensive-AI agent consoles that answer on the public internet: ARTEX, CyberStrikeAI, PentAGI and similar frameworks. The data is collected by ONYPHE and published by offensive.agency, under a free read-only API with no key.
+
+- Each host becomes one IP indicator (category `exposed-ai-agent`) with its address, country, ASN, ports, co-hosting C2 families, clusters and first/last seen dates. Its domains become domain indicators.
+- CDN fronts are dropped from blocking feeds so a shared edge address does not look like an agent host.
+- Confidence is `high` when the tracker has confirmed the fingerprint and `medium` when it is still probable.
+- The source refreshes every six hours, but the tracker publishes once a day: a sync on an unchanged data day costs one status call and no download.
+
+Search it like any other feed, or use the API:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/feeds/offensive-agency/overview` | Local snapshot counters, no network call. |
+| `POST /api/feeds/offensive-agency/refresh?force=false` | Sync the tracker into the feed store. |
+| `POST /api/feeds/offensive-agency/lookup` | Match up to 10,000 IPs, networks or domains against the whole history. |
+
+```bash
+curl -b jar.txt -H 'Content-Type: application/json' \
+  -d '{"indicators":["98.142.247.31","example-agent-domain.com"]}' \
+  http://127.0.0.1:9999/api/feeds/offensive-agency/lookup
+```
+
+Credit ONYPHE and offensive.agency when you pass this data on. A match means an agent answers on that address; it is not an attribution and not proof of malicious intent.
+
 Under **API Key Configuration**, each keyed feed shows configured or not configured. Under **GitHub Target Repositories**, set the repositories and branch to search, then click **Save Repositories**. Click **Save Settings** after changing the X source choice.
 
 ## Troubleshooting
