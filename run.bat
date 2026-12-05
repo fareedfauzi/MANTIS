@@ -15,7 +15,7 @@ REM Set MANTIS_SKIP_DEPS=1 to always skip, MANTIS_FORCE_DEPS=1 to always install
 echo [%TIME%] Checking dependencies...
 if defined MANTIS_FORCE_DEPS (
     echo [%TIME%] MANTIS_FORCE_DEPS set, installing dependencies...
-    pip install -r requirements.txt
+    python -m pip install -r requirements.txt
     if %errorlevel% neq 0 (
         echo [%TIME%] [!] Failed to install dependencies.
         pause
@@ -24,10 +24,10 @@ if defined MANTIS_FORCE_DEPS (
 ) else if defined MANTIS_SKIP_DEPS (
     echo [%TIME%] MANTIS_SKIP_DEPS set, skipping dependency check.
 ) else (
-    python -c "import fastapi, uvicorn, requests, pydantic" >nul 2>nul
+    python -c "import fastapi, uvicorn, requests, pydantic, bs4" >nul 2>nul
     if !errorlevel! neq 0 (
         echo [%TIME%] Dependencies missing, installing from requirements.txt...
-        pip install -r requirements.txt
+        python -m pip install -r requirements.txt
         if !errorlevel! neq 0 (
             echo [%TIME%] [!] Failed to install dependencies. Make sure python and pip are installed.
             pause
