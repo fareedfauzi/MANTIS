@@ -25,7 +25,8 @@
     const AI_CATEGORIES = [
         { id: 'api_key', label: 'API Key Based', icon: 'fa-solid fa-key' },
         { id: 'local', label: 'Local-Hosted LLM', icon: 'fa-solid fa-server' },
-        { id: 'cli_sso', label: 'CLI / Desktop App SSO', icon: 'fa-solid fa-terminal' }
+        { id: 'cli', label: 'CLI Tools', icon: 'fa-solid fa-terminal' },
+        { id: 'account', label: 'Account / OAuth', icon: 'fa-solid fa-user-shield' }
     ];
 
     const PROVIDER_CATEGORIES = {
@@ -38,12 +39,12 @@
         Mistral: 'api_key',
         Ollama: 'local',
         LMStudio: 'local',
-        OpenAICompatible: 'local',
-        AntigravityCLI: 'cli_sso',
-        ClaudeCode: 'cli_sso',
-        ChatGPTAccount: 'cli_sso',
-        OpenCode: 'cli_sso',
-        CopilotCLI: 'cli_sso'
+        OpenAICompatible: 'api_key',
+        AntigravityCLI: 'cli',
+        ClaudeCode: 'cli',
+        ChatGPTAccount: 'account',
+        OpenCode: 'cli',
+        CopilotCLI: 'cli'
     };
 
     const PROVIDER_LABELS = {

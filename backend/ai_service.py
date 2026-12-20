@@ -376,6 +376,30 @@ def _cli_executable_available(settings: Dict[str, Any], provider_id: str) -> boo
 DESKTOP_SSO_ADAPTERS = {"antigravity", "chatgpt_account", "claude_code", "copilot", "opencode"}
 
 
+# Single source of truth for the Settings category tabs (mirrored in the
+# frontend via the "category" field of get_settings()["providers"]).
+#   api_key  - direct API key / endpoint providers
+#   local    - self-hosted local servers (Ollama, LM Studio, LiteLLM)
+#   cli      - command-line tools started on this host (no account OAuth here)
+#   account  - ChatGPT account sign-in (Genesect OAuth, loopback PKCE)
+# Providers without a direct, officially permitted account-OAuth integration
+# (Anthropic consumer plans, Qwen, MiniMax, xAI) are deliberately absent here.
+AI_PROVIDER_CATEGORIES = {
+    "ollama": "local",
+    "lmstudio": "local",
+    "litellm": "local",
+    "antigravity": "cli",
+    "claude_desktop": "cli",
+    "copilot": "cli",
+    "opencode": "cli",
+    "chatgpt_desktop": "account",
+}
+
+
+def provider_category(provider_id: str) -> str:
+    return AI_PROVIDER_CATEGORIES.get(str(provider_id or ""), "api_key")
+
+
 def desktop_sso_unsupported_reason(settings: Dict[str, Any]) -> str:
     """Return a reason when the configured provider is a desktop/CLI SSO one that
     cannot run on this host (Linux server), otherwise an empty string."""
@@ -383,7 +407,7 @@ def desktop_sso_unsupported_reason(settings: Dict[str, Any]) -> str:
         return ""
     provider = str(settings.get("provider") or "").strip()
     meta = AI_PROVIDER_PRESETS.get(provider, {})
-    if meta.get("adapter", "") in DESKTOP_SSO_ADAPTERS or meta.get("category") == "cli_sso":
+    if meta.get("adapter", "") in DESKTOP_SSO_ADAPTERS:
         return (f"{meta.get('label', provider)} needs a desktop app sign-in and is not available "
                 "on the Linux server. Choose an API key or local-hosted provider.")
     return ""
@@ -444,7 +468,7 @@ def get_settings(mask: bool = True) -> Dict[str, Any]:
             "api_key_required": bool(meta.get("api_key_required", True)),
             "adapter": meta.get("adapter", "openai_compatible"),
             "models_url": meta.get("models_url", ""),
-            "category": "cli_sso" if pid in {"antigravity", "chatgpt_desktop", "claude_desktop", "copilot", "opencode"} else ("local" if pid in {"ollama", "lmstudio", "litellm"} else "api_key"),
+            "category": provider_category(pid),
             "executable_path": detect_cli_executable(pid) or meta.get("executable_path", ""),
             "detected_executable_path": detect_cli_executable(pid) or "",
         }

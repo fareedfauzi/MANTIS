@@ -2910,22 +2910,19 @@
 
     let activeAiCategory = 'api_key';
 
+    // Categories: api_key | local | cli | account. The backend sends "category"
+    // per provider (ai_service.AI_PROVIDER_CATEGORIES); the table is a fallback
+    // for an older backend payload.
+    const FALLBACK_PROVIDER_CATEGORIES = {
+        ollama: 'local', lmstudio: 'local', litellm: 'local',
+        antigravity: 'cli', claude_desktop: 'cli', copilot: 'cli', opencode: 'cli',
+        chatgpt_desktop: 'account'
+    };
+
     function getCategoryForProvider(providerId) {
-        if (['antigravity', 'chatgpt_desktop', 'claude_desktop', 'copilot', 'opencode'].includes(providerId)) {
-            return 'cli_sso';
-        }
-        if (['ollama', 'lmstudio', 'litellm'].includes(providerId)) {
-            return 'local';
-        }
         const meta = getProvidersList().find(p => p.id === providerId);
-        if (meta) {
-            if (['antigravity', 'claude_code', 'chatgpt_account', 'cli', 'opencode', 'copilot'].includes(meta.adapter)) {
-                return 'cli_sso';
-            }
-            if (meta.adapter === 'ollama') {
-                return 'local';
-            }
-        }
+        if (meta && meta.category) return meta.category;
+        if (FALLBACK_PROVIDER_CATEGORIES[providerId]) return FALLBACK_PROVIDER_CATEGORIES[providerId];
         return 'api_key';
     }
 
@@ -3498,8 +3495,11 @@
                             <button type="button" class="ai-category-pill" data-category="local">
                                 <i class="fa-solid fa-server"></i> Local-Hosted LLM
                             </button>
-                            <button type="button" class="ai-category-pill" data-category="cli_sso">
-                                <i class="fa-solid fa-terminal"></i> CLI / Desktop App SSO
+                            <button type="button" class="ai-category-pill" data-category="cli">
+                                <i class="fa-solid fa-terminal"></i> CLI Tools
+                            </button>
+                            <button type="button" class="ai-category-pill" data-category="account">
+                                <i class="fa-solid fa-user-shield"></i> Account / OAuth
                             </button>
                         </div>
                     </div>
