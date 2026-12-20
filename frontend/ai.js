@@ -3292,7 +3292,14 @@
 
         const exeInput = document.getElementById('ai-exe-path');
 
-        if (endpointInput) endpointInput.value = meta.endpoint || '';
+        // Endpoint is blank by default; only a value the user saved for this provider is shown.
+        // CLI providers keep their detected executable path (set below).
+        if (endpointInput && !isCli) {
+            const saved = state.settings || {};
+            endpointInput.value = saved.provider === meta.id ? (saved.endpoint || '') : '';
+        } else if (endpointInput) {
+            endpointInput.value = meta.endpoint || '';
+        }
 
         if (modelInput) modelInput.value = '';
 

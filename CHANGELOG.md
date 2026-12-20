@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Changed
+- AI settings: API Endpoint URL and API Key are blank by default. The endpoint is no longer pre-filled from a provider preset; enter it and save. A saved endpoint and key are kept as before.
 - Unconfigured AI settings now default to OpenAI (API Key Based tab, with a models-list link) instead of Custom OpenAI-compatible, which has no models page. Saved settings are not changed.
 - AI provider categories are now four: API Key Based, Local-Hosted LLM, CLI Tools and Account / OAuth (was "CLI / Desktop App SSO"). ChatGPT account sign-in moved to Account / OAuth. Single source of truth: `ai_service.AI_PROVIDER_CATEGORIES`, sent to the frontend as `providers[].category`. Binary Lab uses the same four categories; its Custom OpenAI-compatible entry is now API Key Based, as in MANTIS AI.
 - No provider settings are migrated: provider ids are unchanged, so saved settings keep working.

@@ -58,6 +58,10 @@ class ProviderCategoryTests(unittest.TestCase):
         self.assertEqual(ai.provider_category(ai.DEFAULT_SETTINGS["provider"]), "api_key")
         self.assertTrue(ai.AI_PROVIDER_PRESETS["openai"].get("models_url"))
 
+    def test_default_endpoint_and_key_are_blank(self):
+        self.assertEqual(ai.DEFAULT_SETTINGS["endpoint"], "")
+        self.assertEqual(ai.DEFAULT_SETTINGS["api_key"], "")
+
     def test_frontend_pills_match_backend_categories(self):
         with open(os.path.join(HERE, "..", "frontend", "ai.js"), encoding="utf-8") as fh:
             pills = set(re.findall(r'data-category="([a-z_]+)"', fh.read()))

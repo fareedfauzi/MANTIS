@@ -48,7 +48,7 @@ DEFAULT_SETTINGS = {
     # Unconfigured installs open on OpenAI (API Key Based tab, models link);
     # saved settings are never overwritten by these defaults.
     "provider": "openai",
-    "endpoint": "https://api.openai.com/v1/chat/completions",
+    "endpoint": "",
     "model": "",
     "api_key": "",
     "executable_path": "",
@@ -503,7 +503,9 @@ def _settings_candidate(payload: Dict[str, Any], current: Optional[Dict[str, Any
     clean = {
         "enabled": clean_enabled,
         "provider": provider,
-        "endpoint": str(payload.get("endpoint") if "endpoint" in payload else (current["endpoint"] if current.get("provider") == provider else provider_meta.get("endpoint", ""))).strip(),
+        # Endpoint is never pre-filled from a preset: blank unless the user enters and saves one
+        # (CLI providers keep their executable path, handled below).
+        "endpoint": str(payload.get("endpoint") if "endpoint" in payload else (current["endpoint"] if current.get("provider") == provider else "")).strip(),
         "model": str(payload.get("model") if "model" in payload else (current["model"] if current.get("provider") == provider else provider_meta.get("model", ""))).strip(),
         "api_key": current.get("api_key", ""),
         "executable_path": executable_path,
