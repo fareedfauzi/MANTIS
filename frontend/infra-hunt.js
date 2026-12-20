@@ -11,6 +11,7 @@
         pane: 'queries',
         seed: '',
         request: null,
+        candidateFilters: { framework: '', source: '', country: '', evidence: '' },
         playbooks: {
             q: '',
             engine: 'all',
@@ -360,15 +361,33 @@
             </div>`;
         }
 
+        const intel = item => (item.offensive_ai_intel || []).flatMap(record => {
+            const aggregated = record.aggregated || {};
+            return [{frameworks: aggregated.frameworks || [], sources: (aggregated.sources || []).map(source => source.name || source.id),
+                country: aggregated.country || '', evidence: record.evidence_classifications || [], asn: aggregated.asn || '',
+                services: aggregated.services || [], curated: (record.curated_incidents || []).length > 0,
+                published: aggregated.feed_published_at || ''}];
+        });
+        const facets = key => [...new Set(candidates.flatMap(item => intel(item).flatMap(row => key === 'framework' ? row.frameworks : key === 'source' ? row.sources : key === 'evidence' ? row.evidence : [row.country])).filter(Boolean))].sort();
+        const filters = state.candidateFilters;
+        const visible = candidates.filter(item => {
+            const rows = intel(item);
+            return (!filters.framework || rows.some(row => row.frameworks.includes(filters.framework)))
+                && (!filters.source || rows.some(row => row.sources.includes(filters.source)))
+                && (!filters.country || rows.some(row => row.country === filters.country))
+                && (!filters.evidence || rows.some(row => row.evidence.includes(filters.evidence)));
+        });
+        const select = (key, label) => `<label>${label}<select data-oai-candidate-filter="${key}"><option value="">All</option>${facets(key).map(value => `<option ${filters[key] === value ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select></label>`;
         return `
         <div class="infra-candidates-wrap">
             <div class="infra-candidates-toolbar">
-                <span class="infra-toolbar-title">Correlated infrastructure</span>
+                <span class="infra-toolbar-title">Correlated infrastructure · ${visible.length}/${candidates.length}</span>
                 <div class="infra-export-actions">
                     <button id="infra-export-json" class="infra-hunt-btn"><i class="fa-solid fa-file-code"></i> Export JSON</button>
                     <button id="infra-export-csv" class="infra-hunt-btn"><i class="fa-solid fa-file-csv"></i> Export CSV</button>
                 </div>
             </div>
+            ${candidates.some(item => intel(item).length) ? `<div class="infra-candidates-toolbar">${select('framework','Framework')}${select('source','Source')}${select('country','Country')}${select('evidence','Evidence type')}</div>` : ''}
             <div class="infra-hunt-table-wrap dark-scroll" role="region" tabindex="0" aria-label="Correlated infrastructure table">
                 <table class="infra-hunt-table">
                     <thead>
@@ -383,10 +402,11 @@
                         </tr>
                     </thead>
                     <tbody>
-                        ${candidates.map(item => `
+                        ${visible.map(item => `
                         <tr>
                             <td>
                                 <strong class="infra-hunt-code">${esc(item.value)}</strong>
+                                ${item.published_observation ? '<div class="infra-hunt-chip validation">Previously published</div>' : item.publication_status === 'no-longer-listed' ? '<div class="infra-hunt-chip validation">No longer listed</div>' : ''}
                             </td>
                             <td>
                                 <span class="infra-type-badge ${esc(item.value_type)}">${esc((item.value_type || 'node').toUpperCase())}</span>
@@ -407,6 +427,10 @@
                                         ${esc(getSignalLabel(e.kind))} ${e.weight ? (e.weight > 0 ? `+${e.weight}` : e.weight) : ''}
                                     </span>
                                 `).join('')}
+                                ${intel(item).map(row => `<div style="margin-top:6px"><span class="infra-hunt-chip">${row.frameworks.map(esc).join(' · ') || 'Published context'}</span>
+                                    ${row.country ? `<span class="infra-hunt-chip">${esc(row.country)}</span>` : ''}${row.asn ? `<span class="infra-hunt-chip">${esc(row.asn)}</span>` : ''}
+                                    ${row.curated ? '<span class="infra-hunt-chip validation">Curated incident</span>' : ''}
+                                    <small>${row.sources.map(esc).join(' · ')}${row.published ? ` · ${esc(row.published)}` : ''}</small></div>`).join('')}
                             </td>
                             <td style="text-align:right;">
                                 <button class="infra-hunt-btn pivot-btn" data-infra-pivot="${esc(item.value)}" title="Pivot and hunt infrastructure for this indicator">
@@ -911,6 +935,13 @@
             };
         });
 
+        root.querySelectorAll('[data-oai-candidate-filter]').forEach(select => {
+            select.onchange = () => {
+                state.candidateFilters[select.dataset.oaiCandidateFilter] = select.value;
+                if (state.result) renderDashboard(state.result, true);
+            };
+        });
+
         bindInteractive(root);
     }
 
@@ -1012,6 +1043,7 @@
         state.preview = null;
         state.result = null;
         state.seed = '';
+        state.candidateFilters = { framework: '', source: '', country: '', evidence: '' };
         const root = id('infra-hunt-workspace');
         root.replaceChildren(id('infra-hunt-empty').content.cloneNode(true));
         updateButtons();

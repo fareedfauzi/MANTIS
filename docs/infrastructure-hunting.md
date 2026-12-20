@@ -1,5 +1,7 @@
 # Infrastructure Hunting
 
+Correlated candidates are also checked against the locally synchronized Offensive AI Intelligence dataset. Published framework, source, ASN, country, service, and curated-incident context is displayed separately from provider discovery and can be filtered without changing candidate scores. See [Offensive AI Intelligence](offensive-ai-intelligence.md).
+
 Infrastructure Hunting starts from one seed (IP, domain, CIDR, ASN, or certificate SHA-256) and looks for other servers that share its fingerprints. It is built around the C2 playbook catalog, so results can be matched to known adversary and red-team frameworks.
 
 Sidebar tabs: **Infra Search** (`infra`), **Infra Pivot** (`infra-pivoting`), **Infra History** (`infra-history`), **OpenDir Hunt** (`opendir`), **C2 Hunting Catalog** (`c2-hunting-catalog`), **C2 & Tool Exposure** (`exposure-monitor`).

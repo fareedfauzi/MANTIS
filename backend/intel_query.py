@@ -206,6 +206,7 @@ def _keep_success(results: Dict[str, Any]) -> Dict[str, Any]:
 # selector) are both derived from this. Keep per-lookup flags in sync with
 # what each provider function actually supports.
 SOURCE_CAPABILITIES = {
+    "offensive_ai_intel": {"label": "Offensive AI Intelligence", "key": None, "icon": "fa-solid fa-robot", "category": "threat_intelligence", "hash": False, "domain": True, "ip": True, "url": True, "keyword": True, "infra": True, "passive_only": True, "submission": False, "local_cache": True},
     "virustotal": {"label": "VirusTotal", "key": "vt", "icon": "fa-solid fa-shield-virus", "category": "ioc", "aliases": ["vt"], "hash": True, "domain": True, "ip": True, "url": True, "keyword": False, "infra": True},
     "threatfox": {"label": "ThreatFox", "key": "abusech", "icon": "fa-solid fa-bug", "category": "ioc", "hash": True, "domain": True, "ip": True, "url": True, "keyword": True, "infra": False},
     "malwarebazaar": {"label": "MalwareBazaar", "key": "abusech", "icon": "fa-solid fa-database", "category": "malware", "hash": True, "domain": False, "ip": False, "url": False, "keyword": True, "infra": False},
@@ -11006,6 +11007,15 @@ def _query_c2_exposure(value: str, value_type: str) -> Dict[str, Any]:
     except Exception as exc:
         return {"error": f"Saved C2 exposure lookup failed: {str(exc)[:200]}"}
 
+
+def query_offensive_ai_intel(value: str, value_type: str = "") -> Dict[str, Any]:
+    """Targeted lookup in the synchronized Offensive AI Intelligence cache."""
+    try:
+        import offensive_ai_intel
+        return offensive_ai_intel.lookup(value, value_type)
+    except Exception as exc:
+        return {"error": f"Offensive AI Intelligence lookup failed: {str(exc)[:200]}"}
+
 def query_netapi_ip(ip: str, api_key: str = "") -> Dict[str, Any]:
     import netapi_service
     return netapi_service.enrich_ip(ip, token=api_key, include_auth=True)
@@ -11055,6 +11065,7 @@ def do_domain_intel(domain: str, vt_key: str = "", abusech_key: str = "", otx_ke
         if inc("github") and github_key: futures["github"] = executor.submit(query_github_search, domain, 'domain', github_key)
         if inc("rss_intel"): futures["rss_intel"] = executor.submit(query_local_rss, domain)
         if inc("reputation_feeds"): futures["reputation_feeds"] = executor.submit(_query_reputation_feeds_domain, domain, tip_key)
+        if inc("offensive_ai_intel"): futures["offensive_ai_intel"] = executor.submit(query_offensive_ai_intel, domain, "domain")
         if inc("c2_exposure"): futures["c2_exposure"] = executor.submit(_query_c2_exposure, domain, "domain")
         if inc("cti_articles"): futures["cti_mentions"] = executor.submit(_query_cti_mentions, "domain", domain)
         if inc("x_monitor"): futures["x_monitor"] = executor.submit(_query_x_monitor_keyword, domain)
@@ -11114,6 +11125,7 @@ def do_ip_intel(ip: str, vt_key: str = "", abusech_key: str = "", otx_key: str =
         if inc("zoomeye"): futures["zoomeye"] = executor.submit(query_zoomeye_ip, ip, zoomeye_key)
         if inc("rss_intel"): futures["rss_intel"] = executor.submit(query_local_rss, ip)
         if inc("reputation_feeds"): futures["reputation_feeds"] = executor.submit(_query_reputation_feeds_ip, ip, tip_key)
+        if inc("offensive_ai_intel"): futures["offensive_ai_intel"] = executor.submit(query_offensive_ai_intel, ip, "ip")
         if inc("c2_exposure"): futures["c2_exposure"] = executor.submit(_query_c2_exposure, ip, "ip")
         if inc("cti_articles"): futures["cti_mentions"] = executor.submit(_query_cti_mentions, "ip", ip)
         if inc("x_monitor"): futures["x_monitor"] = executor.submit(_query_x_monitor_keyword, ip)
@@ -11158,6 +11170,7 @@ def do_url_intel(url: str, vt_key: str = "", abusech_key: str = "", otx_key: str
 
     with ThreadPoolExecutor(max_workers=16) as executor:
         futures = {}
+        if inc("offensive_ai_intel"): futures["offensive_ai_intel"] = executor.submit(query_offensive_ai_intel, url, "url")
         if inc("virustotal"): futures["virustotal"] = executor.submit(query_vt, url, "url", vt_key)
         if inc("threatfox"): futures["threatfox"] = executor.submit(query_threatfox, url, abusech_key)
         if inc("alienvault"): futures["alienvault"] = executor.submit(query_otx, url, "url", otx_key)
@@ -11224,6 +11237,7 @@ def do_infra_intel(indicator: str, silentpush_key: str = "", driftnet_key: str =
 
     with ThreadPoolExecutor(max_workers=16) as executor:
         futures = {}
+        if inc("offensive_ai_intel"): futures["offensive_ai_intel"] = executor.submit(query_offensive_ai_intel, query_value, query_type)
         if query_type == "cidr":
             if inc("abuseipdb") and abuseipdb_key: futures["abuseipdb"] = executor.submit(query_abuseipdb_check_block, query_value, abuseipdb_key)
             if inc("dnsdumpster"): futures["dnsdumpster"] = executor.submit(query_dnsdumpster_banners, query_value, dnsdumpster_key)
@@ -11498,6 +11512,7 @@ def do_keyword_intel(keyword: str, query_type: str, abusech_key: str, otx_key: s
 
     with ThreadPoolExecutor(max_workers=24) as executor:
         futures = {}
+        if inc("offensive_ai_intel"): futures["offensive_ai_intel"] = executor.submit(query_offensive_ai_intel, keyword, "keyword")
         if query_type == "all":
             if inc("threatfox"): futures["threatfox"] = executor.submit(query_tf_keyword, keyword, "taginfo", abusech_key)
             if inc("malwarebazaar"): futures["malwarebazaar"] = executor.submit(query_mb_keyword, keyword, "get_taginfo", abusech_key)

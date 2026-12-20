@@ -2658,6 +2658,13 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             const description = locked ? 'Add a Kaspersky TIP token under Settings → API Keys.' : feed.description || '';
             const selected = selectedFeedDownloads.has(feed.id);
+            const isOffensiveAI = feed.id === 'offensive_ai_intel';
+            const oaiStats = isOffensiveAI ? ['type','country','framework','source'].map(group => {
+                const values = Object.entries(feed.statistics?.[group] || {}).slice(0, 5).map(([key, value]) => `${key}: ${value}`).join(', ');
+                return values ? `${group}: ${values}` : '';
+            }).filter(Boolean).join(' | ') : '';
+            const delta = isOffensiveAI && (feed.added_count || feed.updated_count || feed.expired_count)
+                ? `<small class="df-last-sync" title="${escapeHtml(oaiStats)}">Δ +${Number(feed.added_count || 0).toLocaleString()} · ~${Number(feed.updated_count || 0).toLocaleString()} · −${Number(feed.expired_count || 0).toLocaleString()}</small>` : '';
             return '<tr' + (selected ? ' class="df-selected"' : '') + '>'
                 + '<td><input type="checkbox" data-df-select="' + id + '" aria-label="Select ' + name + '"'
                 + (selected ? ' checked' : '') + (!downloadable ? ' disabled' : '') + '></td>'
@@ -2666,13 +2673,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 + '</div><div class="df-description">' + escapeHtml(description) + '</div>'
                 + '<span class="df-kind">' + escapeHtml((feed.indicator_type || '').toUpperCase().replaceAll(',', ' / ')) + '</span></td>'
                 + '<td class="df-row-count">' + (downloadable ? Number(feed.record_count).toLocaleString() : '—') + '</td>'
-                + '<td class="df-sync">' + sync + health + '</td>'
+                + '<td class="df-sync">' + sync + health + delta + '</td>'
                 + '<td><label class="toggle-switch"><input class="feed-toggle-checkbox" type="checkbox" data-feed-id="' + id
                 + '" aria-label="Enable ' + name + '"' + (feed.enabled ? ' checked' : '') + (locked || pending ? ' disabled' : '')
                 + '><span class="toggle-slider"></span></label></td>'
                 + '<td><button type="button" class="btn-secondary df-row-download" data-df-download="' + id
                 + '" aria-label="Download ' + name + ' CSV"' + (!downloadable || feedDownloadPending ? ' disabled' : '')
-                + '><i class="fa-solid fa-download" aria-hidden="true"></i> CSV</button></td></tr>';
+                + '><i class="fa-solid fa-download" aria-hidden="true"></i> CSV</button>'
+                + (isOffensiveAI ? ' <button type="button" class="btn-secondary" data-oai-json aria-label="Download full Offensive AI Intelligence JSON"' + (!downloadable ? ' disabled' : '') + '><i class="fa-solid fa-file-code"></i> JSON</button> <button type="button" class="btn-secondary" data-oai-refresh aria-label="Refresh Offensive AI Intelligence"><i class="fa-solid fa-arrows-rotate"></i></button>' : '')
+                + '</td></tr>';
         }).join('') || '<tr><td class="df-empty" colspan="6">No feeds match these filters.</td></tr>';
     }
 
@@ -2783,9 +2792,11 @@ document.addEventListener('DOMContentLoaded', () => {
         feedDownloadPending = true;
         renderFeedTable();
         try {
-            const response = await fetch(API_BASE + '/api/feeds/export', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...feedTipHeaders() },
+            const fullOffensiveAIExport = feedIds.length === 1 && feedIds[0] === 'offensive_ai_intel';
+            const response = await fetch(fullOffensiveAIExport ? API_BASE + '/api/feeds/offensive-ai-intel/export?format=csv' : API_BASE + '/api/feeds/export', fullOffensiveAIExport ? {
+                headers: feedTipHeaders()
+            } : {
+                method: 'POST', headers: { 'Content-Type': 'application/json', ...feedTipHeaders() },
                 body: JSON.stringify({ feed_ids: feedIds })
             });
             if (!response.ok) {
@@ -2829,6 +2840,21 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     feedTable?.addEventListener('click', event => {
+        const oaiRefresh = event.target.closest('[data-oai-refresh]');
+        if (oaiRefresh) {
+            oaiRefresh.disabled = true;
+            fetch(API_BASE + '/api/feeds/offensive-ai-intel/refresh?force=true', { method: 'POST', headers: feedTipHeaders() })
+                .then(response => response.json().then(data => ({ response, data })))
+                .then(({ response, data }) => { if (!response.ok || !data.ok) throw new Error(data.detail || data.result?.reason || 'Refresh failed');
+                    if (data.result?.syncing) { showNotification('Offensive AI Intelligence synchronization is already running.'); return; }
+                    setFeedSources(data.sources || cachedFeedSources); showNotification('Offensive AI Intelligence refreshed.'); })
+                .catch(error => showNotification(error.message)).finally(() => { oaiRefresh.disabled = false; });
+            return;
+        }
+        if (event.target.closest('[data-oai-json]')) {
+            const link = document.createElement('a'); link.href = API_BASE + '/api/feeds/offensive-ai-intel/export?format=json';
+            link.download = 'offensive-ai-intelligence.json'; document.body.append(link); link.click(); link.remove(); return;
+        }
         const button = event.target.closest('[data-df-download]');
         if (button) downloadFeeds([button.dataset.dfDownload]);
     });
@@ -21142,6 +21168,53 @@ const KEY_STORE = {
 
 
 
+    };
+
+
+    const renderOffensiveAIIntel = (data = {}) => {
+        if (data.error) return renderError(readableProviderError(data));
+        const matches = Array.isArray(data.matches) ? data.matches : [];
+        if (!matches.length) return `<div class="reputation-empty"><i class="fa-solid fa-robot"></i><div><strong>No published match</strong><p>${esc(data.status === 'never-synced' ? 'The local dataset has not synchronized yet.' : 'No aggregated or curated Offensive AI Intelligence record matched this query.')}</p></div></div>`;
+        const pivot = (value, type = 'keyword') => `<a href="#" class="pivot-link" data-type="${esc(type)}" data-indicator="${esc(value)}">${esc(value)}</a>`;
+        return `<div class="reputation-results">
+            <div class="reputation-results-count">${matches.length} full record${matches.length === 1 ? '' : 's'} · synced ${esc(data.synchronized_at || 'unknown')}</div>
+            <p class="ioc-c2-exposure-note">${esc(data.warning || 'Published contextual intelligence; verify independently.')}</p>
+            ${matches.map(record => {
+                const agg = record.aggregated || {};
+                const incidents = Array.isArray(record.curated_incidents) ? record.curated_incidents : [];
+                const sources = Array.isArray(agg.sources) ? agg.sources : [];
+                const frameworks = Array.isArray(agg.frameworks) ? agg.frameworks : [];
+                const services = Array.isArray(agg.services) ? agg.services : (agg.services && typeof agg.services === 'object' ? [agg.services] : []);
+                return `<article class="reputation-hit">
+                    <div class="reputation-hit-title"><i class="fa-solid fa-robot"></i><strong>${pivot(record.indicator, record.indicator_type === 'ip' ? 'ip' : record.indicator_type)}</strong>
+                    ${(record.evidence_classifications || []).map(label => `<span class="ioc-c2-exposure-category">${esc(label)}</span>`).join('')}</div>
+                    <table class="vt-table"><tbody>
+                        ${agg.asn ? `<tr><td>ASN</td><td>${pivot(agg.asn, 'infra')} ${esc(agg.asn_name || '')}</td></tr>` : ''}
+                        ${agg.country ? `<tr><td>Country</td><td>${esc(agg.country)}</td></tr>` : ''}
+                        ${frameworks.length ? `<tr><td>Frameworks</td><td>${frameworks.map(name => pivot(name, 'keyword')).join(' · ')}</td></tr>` : ''}
+                        ${sources.length ? `<tr><td>Upstream sources</td><td>${sources.map(source => source.url ? `<a href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.name || source.id)}</a>` : esc(source.name || source.id)).join(' · ')}</td></tr>` : ''}
+                        ${agg.feed_published_at ? `<tr><td>Feed published</td><td>${esc(agg.feed_published_at)}</td></tr>` : ''}
+                    </tbody></table>
+                    ${services.length ? `<details><summary>Service enrichment (${services.length})</summary>${renderGenericRecordCards(services)}</details>` : ''}
+                    ${incidents.map(incident => {
+                        const research = incident.research || {};
+                        const actors = Array.isArray(research.threat_actors) ? research.threat_actors : [];
+                        const tools = Array.isArray(research.frameworks_or_tools) ? research.frameworks_or_tools : [];
+                        const supporting = Array.isArray(incident.supporting_articles) ? incident.supporting_articles : [];
+                        return `<section style="margin-top:10px;padding:10px;border-left:3px solid var(--accent);background:rgba(255,255,255,.025)">
+                            <strong>${incident.campaign ? pivot(incident.campaign, 'keyword') : esc(research.title || 'Curated incident IOC')}</strong>
+                            ${incident.incident_context ? `<p>${esc(incident.incident_context)}</p>` : ''}
+                            ${incident.analyst_notes ? `<p><b>Analyst notes:</b> ${esc(incident.analyst_notes)}</p>` : ''}
+                            <div class="ioc-c2-exposure-meta">${[incident.first_seen && `First seen ${incident.first_seen}`, research.publisher, research.published_at].filter(Boolean).map(value => `<span>${esc(value)}</span>`).join('')}</div>
+                            ${actors.length ? `<div><b>Actors:</b> ${actors.map(actor => pivot(actor.name || actor.id, 'keyword')).join(' · ')}</div>` : ''}
+                            ${tools.length ? `<div><b>Frameworks/tools:</b> ${tools.map(tool => pivot(tool, 'keyword')).join(' · ')}</div>` : ''}
+                            ${(incident.reference || research.url) ? `<a href="${esc(incident.reference || research.url)}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-arrow-up-right-from-square"></i> Original research</a>` : ''}
+                            ${supporting.length ? `<div><b>Supporting research:</b> ${supporting.map(article => article.url ? `<a href="${esc(article.url)}" target="_blank" rel="noopener noreferrer">${esc(article.title || article.id)}</a>` : esc(article.title || article.id)).join(' · ')}</div>` : ''}
+                        </section>`;
+                    }).join('')}
+                </article>`;
+            }).join('')}
+        </div>`;
     };
 
 
@@ -50158,6 +50231,14 @@ const renderVtExtendedInfo = (data) => {
 
 
 
+
+        if (data.offensive_ai_intel) {
+            hasData = true;
+            const card = createIntelCard('Offensive AI Intelligence', 'fa-solid fa-robot', renderOffensiveAIIntel(data.offensive_ai_intel));
+            const count = Array.isArray(data.offensive_ai_intel.matches) ? data.offensive_ai_intel.matches.length : 0;
+            card.dataset.providerState = data.offensive_ai_intel.error ? 'error' : count ? 'findings' : 'no-findings';
+            wrapper.appendChild(card);
+        }
 
         if (data.reputation_feeds) {
             hasData = true;

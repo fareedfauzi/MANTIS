@@ -16,6 +16,7 @@ Start with the guide that matches your task. Each feature guide has the same lay
 | Guide | Sidebar group | Covers |
 | --- | --- | --- |
 | [IOC Search](ioc-search.md) | IOC Intelligence | Hash, domain, IP, URL, keyword lookups; source selection; pivots; history; data feeds. |
+| [Offensive AI Intelligence](offensive-ai-intelligence.md) | IOC and infrastructure intelligence | Keyless framework infrastructure, curated incidents, snapshots, case evidence, and AI retrieval. |
 | [MANTIS AI](mantis-ai.md) | Panel (all pages) | Chat, pivot recommendations, agent runs, case sync, attribution, reports, AI workspace export. |
 | [Infrastructure Hunting](infrastructure-hunting.md) | IOC Intelligence | Seed fingerprinting, C2 playbooks, multi-engine hunts, pivots, confidence tiers, scheduled runs. |
 | [Threat Intelligence](threat-intelligence.md) | Threat Intelligence | Today's Intelligence, CTI Articles, Ransomware Monitor, Intel Reports, PoC Index, OSV. |

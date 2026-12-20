@@ -67,6 +67,12 @@ class CaseIOCNoteIn(BaseModel):
     note: str = ""
 
 
+class IOCEnrichmentIn(BaseModel):
+    save: bool = False
+    add_tags: bool = False
+    add_references: bool = False
+
+
 class MWDBConfig(BaseModel):
     url: str
     api_key: str = ""
@@ -86,6 +92,23 @@ def validate_mwdb_url(url: str) -> str:
 
 
 def build_router(get_user: Callable, require_admin: Callable) -> APIRouter:
+    def apply_offensive_ai_metadata(ioc: Dict, records: list[Dict], body: IOCEnrichmentIn, actor: str):
+        if not (body.add_tags or body.add_references):
+            return
+        tags, references = set(ioc.get("tags") or []), set(ioc.get("references") or [])
+        for record in records:
+            aggregated = record.get("aggregated") or {}
+            if body.add_tags:
+                tags.update(f"framework:{name}" for name in aggregated.get("frameworks") or [])
+            for incident in record.get("curated_incidents") or []:
+                if body.add_tags and incident.get("campaign"):
+                    tags.add(f"campaign:{incident['campaign']}")
+                research = incident.get("research") or {}
+                if body.add_references:
+                    references.update(value for value in (incident.get("reference"), research.get("url")) if value)
+                    references.update(article.get("url") for article in incident.get("supporting_articles") or [] if article.get("url"))
+        store.save_ioc({**ioc, "tags": sorted(tags), "references": sorted(references)}, actor, ioc["id"])
+
     router = APIRouter(prefix="/api/ti", tags=["TI Case Manager"])
 
     def guard(fn, *args, **kwargs):
@@ -145,6 +168,23 @@ def build_router(get_user: Callable, require_admin: Callable) -> APIRouter:
     def get_ioc(ioc_id: int, user: Dict = Depends(get_user)):
         return guard(store.ioc_detail, ioc_id)
 
+    @router.post("/iocs/{ioc_id}/offensive-ai-intel")
+    def enrich_ioc_offensive_ai(ioc_id: int, body: IOCEnrichmentIn, user: Dict = Depends(get_user)):
+        import offensive_ai_intel
+        ioc = guard(store.ioc_detail, ioc_id)
+        result = offensive_ai_intel.lookup(ioc["value"], ioc["type"])
+        if body.save:
+            records = result.get("matches") or []
+            for record in records:
+                aggregated = record.get("aggregated") or {}
+                guard(store.save_ioc_enrichment, ioc_id, offensive_ai_intel.SOURCE_NAME,
+                      aggregated.get("feed_version") or result.get("synchronized_at") or "",
+                      aggregated.get("feed_published_at") or "",
+                      record, user["username"])
+            apply_offensive_ai_metadata(ioc, records, body, user["username"])
+        result["saved"] = bool(body.save and result.get("matches"))
+        return result
+
     @router.put("/iocs/{ioc_id}")
     def update_ioc(ioc_id: int, body: IOCIn, user: Dict = Depends(get_user)):
         return guard(store.save_ioc, body.model_dump(), user["username"], ioc_id)
@@ -201,6 +241,26 @@ def build_router(get_user: Callable, require_admin: Callable) -> APIRouter:
             raise HTTPException(400, "IOC ID or value required")
         guard(store.link_ioc, case_id, ioc["id"], user["username"], body.note)
         return store.ioc_detail(ioc["id"])
+
+    @router.post("/cases/{case_id}/offensive-ai-intel")
+    def enrich_case_offensive_ai(case_id: int, body: IOCEnrichmentIn, user: Dict = Depends(get_user)):
+        import offensive_ai_intel
+        case = guard(store.case_detail, case_id)
+        result = offensive_ai_intel.bulk_lookup([ioc["value"] for ioc in case.get("iocs") or []])
+        if body.save:
+            by_value = {ioc["value"]: ioc for ioc in case.get("iocs") or []}
+            for match in result.get("matches") or []:
+                ioc = by_value.get(match.get("indicator"))
+                if not ioc:
+                    continue
+                for record in match.get("records") or []:
+                    guard(store.save_ioc_enrichment, ioc["id"], offensive_ai_intel.SOURCE_NAME,
+                          match.get("feed_version") or "",
+                          (record.get("aggregated") or {}).get("feed_published_at") or "",
+                          record, user["username"])
+                apply_offensive_ai_metadata(ioc, match.get("records") or [], body, user["username"])
+        result["saved"] = bool(body.save and result.get("matches"))
+        return result
 
     @router.delete("/cases/{case_id}/iocs/{ioc_id}")
     def remove_case_ioc(case_id: int, ioc_id: int, user: Dict = Depends(get_user)):

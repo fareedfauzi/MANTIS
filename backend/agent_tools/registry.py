@@ -8,6 +8,7 @@ import ai_case_service
 import breach_watcher
 import cti_query
 import offensive_agency
+import offensive_ai_intel
 from sample_similarity import service as sample_similarity_service
 from agent_auth import configured_permissions
 from agent_policy import bridge_policy
@@ -519,6 +520,14 @@ EXPOSED_AGENT_LOOKUP_SCHEMA = {
     },
     "required": ["indicators"],
 }
+OFFENSIVE_AI_INTEL_LOOKUP_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "value": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "type": {"type": "string", "enum": ["", "ip", "domain", "url", "asn", "cidr", "keyword", "framework", "campaign", "actor", "source"]},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 200},
+    }, "required": ["value"],
+}
 PROVIDER_KEYS_SCHEMA = {
     "type": "object",
     "description": "Optional provider API keys by provider id. Secrets are redacted from logs.",
@@ -724,6 +733,36 @@ def tool_exposed_agent_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
     return _ok("mantis.v1.exposed_agent_lookup", data, evidence=evidence)
 
 
+def tool_offensive_ai_intel_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Targeted local retrieval with source URLs and observation dates."""
+    value = str(args.get("value") or "").strip()
+    if not value:
+        return _err("mantis.v1.offensive_ai_intel_lookup", "value is required")
+    result = offensive_ai_intel.lookup(value, str(args.get("type") or ""), int(args.get("limit") or 200))
+    evidence = []
+    seen = set()
+    for record in result.get("matches") or []:
+        aggregated = record.get("aggregated") or {}
+        for source in aggregated.get("sources") or []:
+            url = source.get("url") or ""
+            key = (source.get("name"), url, aggregated.get("feed_published_at"))
+            if key not in seen:
+                seen.add(key); evidence.append({"id": f"offensive-ai-intel:{source.get('id')}:{record.get('indicator')}",
+                    "source": source.get("name") or source.get("id"), "url": url,
+                    "observed_at": aggregated.get("feed_published_at") or ""})
+        for incident in record.get("curated_incidents") or []:
+            research = incident.get("research") or {}
+            url = incident.get("reference") or research.get("url") or ""
+            key = (research.get("title"), url, research.get("published_at"))
+            if url and key not in seen:
+                seen.add(key); evidence.append({"id": f"offensive-ai-intel:curated:{incident.get('id')}",
+                    "source": research.get("publisher") or "Offensive AI Intelligence",
+                    "title": research.get("title") or incident.get("campaign") or "Curated incident",
+                    "url": url, "observed_at": incident.get("first_seen") or research.get("published_at") or ""})
+    return _ok("mantis.v1.offensive_ai_intel_lookup", _limit(result),
+               warnings=[result.get("warning")] if result.get("warning") else [], evidence=evidence)
+
+
 TOOLS: Dict[str, ToolSpec] = {
     "mantis.v1.provider_metadata": ToolSpec(
         "mantis.v1.provider_metadata",
@@ -780,6 +819,11 @@ TOOLS: Dict[str, ToolSpec] = {
         "read_only",
         tool_exposed_agent_lookup,
         EXPOSED_AGENT_LOOKUP_SCHEMA,
+    ),
+    "mantis.v1.offensive_ai_intel_lookup": ToolSpec(
+        "mantis.v1.offensive_ai_intel_lookup",
+        "Search the locally synchronized Offensive AI Intelligence dataset for full records, framework associations, curated incidents, actors, research and dated evidence.",
+        "read_only", tool_offensive_ai_intel_lookup, OFFENSIVE_AI_INTEL_LOOKUP_SCHEMA,
     ),
     "mantis.v1.breach_feed_search": ToolSpec(
         "mantis.v1.breach_feed_search",

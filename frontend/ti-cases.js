@@ -172,6 +172,18 @@
           ${action('Next','next','',state.offset + 50 < data.total ? '' : 'disabled')}</div>`);
     }
 
+    function savedEnrichments(ioc) {
+        const rows = ioc.enrichments || [];
+        if (!rows.length) return '';
+        return `<details class="ti-section-hint"><summary>${rows.length} saved intelligence record${rows.length === 1 ? '' : 's'}</summary>${rows.map(row => {
+            const record = row.record_json || {}, aggregated = record.aggregated || {};
+            const campaigns = (record.curated_incidents || []).map(item => item.campaign).filter(Boolean);
+            return `<div><strong>${esc(row.provider)}</strong> · version ${esc(row.feed_version || 'unknown')} · observed ${esc(row.observed_at || 'unknown')}
+                ${(aggregated.frameworks || []).length ? `<br>Frameworks: ${esc(aggregated.frameworks.join(', '))}` : ''}
+                ${campaigns.length ? `<br>Campaigns: ${esc(campaigns.join(', '))}` : ''}</div>`;
+        }).join('')}</details>`;
+    }
+
     async function caseView(id) {
         state.caseId = Number(id);
         const c = await api('/cases/' + id);
@@ -194,10 +206,10 @@
             <section class="ti-card"><div class="ti-row"><h3>Investigation notes</h3>${state.notesEditing ? '' : action('Edit notes','edit-notes')}</div>
                 <p class="ti-description">${esc(c.description || 'Add a short description of this investigation.')}</p>${noteEditor}</section>
             <section class="ti-card"><div class="ti-row"><div><h3>Indicators <span class="ti-count">${c.iocs.length}</span></h3><p class="ti-section-hint">Shared IOC records with notes specific to this case</p></div>
-                <div>${action('Match NetAPI','match-netapi')} ${action('Bulk add','import-case')} ${action('Add IOC','add-case-ioc','','primary')}</div></div>
-                <div id="ti-netapi-match-results"></div>
+                <div>${action('Match Offensive AI Intel','match-offensive-ai')} ${action('Match NetAPI','match-netapi')} ${action('Bulk add','import-case')} ${action('Add IOC','add-case-ioc','','primary')}</div></div>
+                <div id="ti-offensive-ai-match-results"></div><div id="ti-netapi-match-results"></div>
                 <div class="ti-table-wrap"><table><thead><tr><th>Value</th><th>Type</th><th>Assessment</th><th>Confidence</th><th>Case note</th><th></th></tr></thead>
-                <tbody>${c.iocs.map(i => `<tr><td class="ti-mono ti-value">${esc(i.value)}</td><td>${esc(i.type)}</td><td>${esc(i.assessment)}</td><td>${esc(i.confidence)}</td><td>${esc(i.note || '—')}</td><td class="ti-cell-actions">${action('Case note','edit-ioc-note',i.id)} ${action('Edit IOC','edit-ioc',i.id)} ${action('Unlink','unlink-ioc',i.id)}</td></tr>`).join('') || '<tr><td colspan="6" class="ti-empty">No indicators linked. Add one or paste a list.</td></tr>'}</tbody></table></div></section>
+                <tbody>${c.iocs.map(i => `<tr><td class="ti-mono ti-value">${esc(i.value)}${savedEnrichments(i)}</td><td>${esc(i.type)}</td><td>${esc(i.assessment)}</td><td>${esc(i.confidence)}</td><td>${esc(i.note || '—')}</td><td class="ti-cell-actions">${action('Enrich & save','enrich-offensive-ai',i.id)} ${action('Case note','edit-ioc-note',i.id)} ${action('Edit IOC','edit-ioc',i.id)} ${action('Unlink','unlink-ioc',i.id)}</td></tr>`).join('') || '<tr><td colspan="6" class="ti-empty">No indicators linked. Add one or paste a list.</td></tr>'}</tbody></table></div></section>
             <section class="ti-card"><div class="ti-row"><div><h3>Malware samples <span class="ti-count">${c.samples.length}</span></h3></div>
                 <div>${action('Upload','upload-sample')} ${action('Link repository hash','link-sample')} ${action('Link MWDB sample','mwdb-settings')}</div></div>
                 <input type="file" id="ti-sample-file" hidden><div class="ti-table-wrap"><table><thead><tr><th>SHA256</th><th>File</th><th>Source</th><th>Size</th><th></th></tr></thead>
@@ -448,9 +460,37 @@
                     ${['Low','Medium','High'].map(value => `<option>${value}</option>`).join('')}</select></label></div>` +
                 field('Note for this case (optional)','note','', 'textarea'),
                 async form => { await json('POST', '/cases/' + state.caseId + '/iocs', Object.fromEntries(form.entries())); });
+            if (name === 'enrich-offensive-ai') {
+                const result = await json('POST', '/iocs/' + id + '/offensive-ai-intel', {save: true, add_tags: true, add_references: true});
+                state.flash = result.matches?.length
+                    ? `Saved ${result.matches.length} Offensive AI Intelligence record${result.matches.length === 1 ? '' : 's'}.`
+                    : 'No Offensive AI Intelligence match was found.';
+                return refresh();
+            }
+            if (name === 'match-offensive-ai' || name === 'save-offensive-ai-case') {
+                const box = pane.querySelector('#ti-offensive-ai-match-results');
+                if (box) box.innerHTML = '<p class="ti-section-hint">Matching case indicators against Offensive AI Intelligence…</p>';
+                const save = name === 'save-offensive-ai-case';
+                const result = await json('POST', '/cases/' + state.caseId + '/offensive-ai-intel', {save, add_tags: save, add_references: save});
+                const matches = result.matches || [];
+                if (!box) return;
+                if (!matches.length) {
+                    box.innerHTML = `<p class="ti-section-hint">Checked ${Number(result.checked || state.case.iocs.length)} indicator(s) — no published matches.</p>`;
+                    return;
+                }
+                box.innerHTML = `<div style="margin:8px 0;padding:10px;border-radius:8px;background:rgba(139,92,246,.07);border:1px solid rgba(139,92,246,.28);font-size:.78rem">
+                    <div class="ti-row"><strong>${matches.length} published match${matches.length === 1 ? '' : 'es'}</strong>
+                    ${save ? '<span class="ti-section-hint">Evidence saved to the matching IOC records.</span>' : action('Save matching evidence','save-offensive-ai-case','','primary')}</div>
+                    <ul style="margin:6px 0 0 16px;padding:0;display:flex;flex-direction:column;gap:5px">
+                    ${matches.map(match => { const records = match.records || []; const frameworks = [...new Set(records.flatMap(record => record.frameworks || []))];
+                        const campaigns = [...new Set(records.flatMap(record => record.curated?.campaigns || []))];
+                        return `<li><code>${esc(match.indicator)}</code>${frameworks.length ? ` · ${esc(frameworks.join(', '))}` : ''}${campaigns.length ? ` · campaigns: ${esc(campaigns.join(', '))}` : ''}</li>`; }).join('')}
+                    </ul><small>${esc(result.attribution || 'Offensive AI Intelligence')}</small></div>`;
+                return;
+            }
             if (name === 'match-netapi') {
                 const box = pane.querySelector('#ti-netapi-match-results');
-                const iocs = (state.caseData && state.caseData.iocs) || [];
+                const iocs = (state.case && state.case.iocs) || [];
                 if (!iocs.length) {
                     if (box) box.innerHTML = '<p class="ti-section-hint">No indicators in this case to match against NetAPI feeds.</p>';
                     return;

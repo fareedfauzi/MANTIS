@@ -601,10 +601,34 @@
         const q = (el('ipiv-findings-search')?.value || '').trim().toLowerCase();
         const typeFilter = el('ipiv-findings-type')?.value || 'all';
         const tierFilter = el('ipiv-findings-tier')?.value || 'all';
+        const intelRows = (asset) => (asset.offensive_ai_intel || []).map((record) => {
+            const aggregated = record.aggregated || {};
+            return {frameworks: aggregated.frameworks || [], sources: (aggregated.sources || []).map((source) => source.name || source.id),
+                country: aggregated.country || '', evidence: record.evidence_classifications || [], asn: aggregated.asn || '',
+                curated: (record.curated_incidents || []).length > 0, published: aggregated.feed_published_at || ''};
+        });
+        const definitions = {framework: 'All AI Frameworks', source: 'All Intel Sources', country: 'All Intel Countries', evidence: 'All Evidence Types'};
+        Object.entries(definitions).forEach(([key, label]) => {
+            const select = el(`ipiv-findings-${key}`);
+            if (!select) return;
+            const current = select.value || 'all';
+            const values = [...new Set((inv.assets || []).flatMap((asset) => intelRows(asset).flatMap((row) => key === 'framework' ? row.frameworks : key === 'source' ? row.sources : key === 'evidence' ? row.evidence : [row.country])).filter(Boolean))].sort();
+            select.innerHTML = `<option value="all">${label}</option>${values.map((value) => `<option value="${esc(value)}">${esc(value)}</option>`).join('')}`;
+            select.value = values.includes(current) ? current : 'all';
+        });
+        const frameworkFilter = el('ipiv-findings-framework')?.value || 'all';
+        const sourceFilter = el('ipiv-findings-source')?.value || 'all';
+        const countryFilter = el('ipiv-findings-country')?.value || 'all';
+        const evidenceFilter = el('ipiv-findings-evidence')?.value || 'all';
 
         const rows = (inv.assets || []).filter((a) => {
             if (typeFilter !== 'all' && a.asset_type !== typeFilter) return false;
             if (tierFilter !== 'all' && a.confidence_tier !== tierFilter) return false;
+            const intel = intelRows(a);
+            if (frameworkFilter !== 'all' && !intel.some((row) => row.frameworks.includes(frameworkFilter))) return false;
+            if (sourceFilter !== 'all' && !intel.some((row) => row.sources.includes(sourceFilter))) return false;
+            if (countryFilter !== 'all' && !intel.some((row) => row.country === countryFilter)) return false;
+            if (evidenceFilter !== 'all' && !intel.some((row) => row.evidence.includes(evidenceFilter))) return false;
             if (q && !a.value.toLowerCase().includes(q) && !a.providers.join(' ').toLowerCase().includes(q) && !a.pivot_methods.join(' ').toLowerCase().includes(q)) {
                 return false;
             }
@@ -627,6 +651,10 @@
             const threatHtml = malEntries.length
                 ? malEntries.map(([k, v]) => `<span class="ipiv-tag threat">${esc(k)}: ${esc(v)}</span>`).join('')
                 : `<span style="color:#64748b;font-size:0.72rem;">Unassessed / Separate</span>`;
+            const publishedHtml = intelRows(a).map((row) => `<div style="margin-top:5px"><span class="ipiv-tag">Published context</span>
+                ${row.frameworks.map((value) => `<span class="ipiv-tag">${esc(value)}</span>`).join('')}
+                ${row.country ? `<span class="ipiv-tag">${esc(row.country)}</span>` : ''}${row.asn ? `<span class="ipiv-tag">${esc(row.asn)}</span>` : ''}
+                ${row.curated ? '<span class="ipiv-tag threat">Curated incident</span>' : ''}<small>${esc(row.sources.join(', '))}${row.published ? ` · ${esc(row.published)}` : ''}</small></div>`).join('');
 
             const provHtml = (a.providers || []).map((p) => `<span class="ipiv-tag">${esc(p)}</span>`).join('');
             const methodHtml = (a.pivot_methods || []).map((m) => `<span class="ipiv-tag">${esc(m)}</span>`).join('');
@@ -652,7 +680,7 @@
                     <td>${penaltiesHtml || '<span style="color:#64748b;">None</span>'}</td>
                     <td>${provHtml}</td>
                     <td>${methodHtml}</td>
-                    <td>${threatHtml}</td>
+                    <td>${threatHtml}${publishedHtml}</td>
                     <td style="font-size:0.7rem;color:#94a3b8;white-space:nowrap;">${dates || '—'}</td>
                     <td style="white-space:nowrap;">
                         <button type="button" class="ipiv-btn-secondary ipiv-act-inspect" data-aid="${esc(a.asset_id)}" title="Inspect in Graph">
@@ -1353,8 +1381,8 @@
         el('ipiv-findings-type')?.addEventListener('change', () => {
             if (state.investigation) renderFindingsTable(state.investigation);
         });
-        el('ipiv-findings-tier')?.addEventListener('change', () => {
-            if (state.investigation) renderFindingsTable(state.investigation);
+        ['ipiv-findings-tier', 'ipiv-findings-framework', 'ipiv-findings-source', 'ipiv-findings-country', 'ipiv-findings-evidence'].forEach((filterId) => {
+            el(filterId)?.addEventListener('change', () => { if (state.investigation) renderFindingsTable(state.investigation); });
         });
         el('ipiv-evidence-search')?.addEventListener('input', () => {
             if (state.investigation) renderEvidenceTables(state.investigation);

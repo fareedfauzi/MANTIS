@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Native Offensive AI Intelligence integration**: keyless daily structured and curated feed ingestion with full metadata, source resolution, atomic last-known-good caching, snapshots and deltas, statistics, CSV/JSON export, complete IOC Search records and pivots, Infra Search/Pivot correlation and filters, AI Red Team exposure summaries, targeted MANTIS AI retrieval with citations, and versioned TI case evidence.
 - **Comprehensive NetAPI Integration** (`backend/netapi_service.py`, CC BY 4.0):
   - Centralized NetAPI provider supporting all free keyless endpoints (`ip`, `ip-all`, `url`, `url-all`, `compromised-check`, `search-new`, `compromised-zone`, `netapi_top1mln.csv`) and optional Bearer-authenticated endpoints (`lookup-domain`, `lookup-ip`, `me`) with shared rate limiting, `Retry-After` handling, bounded streaming, single-flight caching, and atomic SQLite synchronization inside `reputation_feeds.db`.
   - Registered 5 logical Data Feeds (`netapi_ip_active`, `netapi_ip_historical`, `netapi_domains_active`, `netapi_domains_historical`, and optional contextual `netapi_top1m`) with deduplicated active/historical IP storage and last-known-good protection.
@@ -31,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Not added as account-OAuth providers (no officially permitted direct integration): Anthropic consumer plans (Anthropic prohibits third-party use of Claude.ai OAuth tokens), Qwen (the Qwen OAuth free tier was discontinued 2026-04-15), MiniMax and xAI (no third-party OAuth documented). Use their API keys instead.
 
 ### Tests
+- `backend/test_offensive_ai_intel.py`: merge fidelity, JSON-safe YAML dates, exact/ASN/CIDR/campaign/bulk lookup, snapshots and removals, full export, last-known-good failure behavior, AI relationships, and versioned TI case evidence.
 - `backend/test_ai_provider_categories.py`: category assignment, payload shape, frontend/backend category parity.
 
 ### Changed

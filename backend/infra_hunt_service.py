@@ -1829,6 +1829,19 @@ def run_hunt(seed: str, keys: Dict[str, str] | None = None, providers: List[str]
         expansions = _execute_expansion(query_specs, keys, providers)
 
         candidates = score_candidates(seed, expansions, query_specs, features=features)
+        try:
+            import offensive_ai_intel
+            correlation = offensive_ai_intel.bulk_lookup([item.get("value", "") for item in candidates])
+            by_value = {item["indicator"]: item for item in correlation.get("matches", [])}
+            historical_by_value = {item["indicator"]: item for item in correlation.get("historical_matches", [])}
+            for candidate in candidates:
+                match = by_value.get(candidate.get("value"))
+                candidate["offensive_ai_intel"] = (match or {}).get("records", [])
+                candidate["published_observation"] = bool(candidate["offensive_ai_intel"])
+                candidate["offensive_ai_intel_history"] = (historical_by_value.get(candidate.get("value")) or {}).get("records", [])
+                candidate["publication_status"] = "previously-known" if candidate["published_observation"] else ("no-longer-listed" if candidate["offensive_ai_intel_history"] else "not-published")
+        except Exception:
+            correlation = {"provider": "Offensive AI Intelligence", "checked": 0, "matched": 0, "matches": []}
 
         validation_results = _validate_candidates(candidates, keys, providers)
 
@@ -1893,6 +1906,7 @@ def run_hunt(seed: str, keys: Dict[str, str] | None = None, providers: List[str]
             "queries": query_specs,
 
             "candidates": candidates,
+            "offensive_ai_intel": correlation,
 
             "graph": graph,
 

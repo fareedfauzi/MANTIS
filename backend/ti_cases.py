@@ -74,9 +74,17 @@ def init():
             action TEXT NOT NULL, details TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS ioc_enrichments (
+            id INTEGER PRIMARY KEY, ioc_id INTEGER NOT NULL REFERENCES iocs(id) ON DELETE CASCADE,
+            provider TEXT NOT NULL, feed_version TEXT NOT NULL DEFAULT '',
+            observed_at TEXT NOT NULL DEFAULT '', record_json TEXT NOT NULL,
+            saved_by TEXT NOT NULL, saved_at TEXT NOT NULL,
+            UNIQUE(ioc_id, provider, feed_version, record_json)
+        );
         CREATE INDEX IF NOT EXISTS idx_cases_updated ON cases(updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_iocs_updated ON iocs(updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_case_iocs_ioc ON case_iocs(ioc_id);
+        CREATE INDEX IF NOT EXISTS idx_ioc_enrichments_ioc ON ioc_enrichments(ioc_id, saved_at DESC);
         """)
 
 
@@ -164,6 +172,10 @@ def case_detail(case_id):
         result["case_id"] = f"TI-{case_id:06d}"
         result["iocs"] = [row_json(r) for r in db.execute(
             "SELECT i.*, ci.note FROM iocs i JOIN case_iocs ci ON ci.ioc_id=i.id WHERE ci.case_id=? ORDER BY i.updated_at DESC", (case_id,))]
+        for ioc in result["iocs"]:
+            ioc["enrichments"] = [row_json(row, fields=("record_json",)) for row in db.execute(
+                "SELECT id,provider,feed_version,observed_at,record_json,saved_by,saved_at "
+                "FROM ioc_enrichments WHERE ioc_id=? ORDER BY saved_at DESC", (ioc["id"],))]
         result["samples"] = [row_json(r) for r in db.execute(
             "SELECT * FROM case_samples WHERE case_id=? ORDER BY created_at DESC", (case_id,))]
         result["related_cases"] = [dict(r) for r in db.execute(
@@ -236,7 +248,29 @@ def ioc_detail(ioc_id):
         result = row_json(row)
         result["related_cases"] = [dict(r) for r in db.execute(
             "SELECT c.id,c.name,ci.note FROM cases c JOIN case_iocs ci ON ci.case_id=c.id WHERE ci.ioc_id=? ORDER BY c.updated_at DESC", (ioc_id,))]
+        result["enrichments"] = [row_json(r, fields=("record_json",)) for r in db.execute(
+            "SELECT id,provider,feed_version,observed_at,record_json,saved_by,saved_at "
+            "FROM ioc_enrichments WHERE ioc_id=? ORDER BY saved_at DESC", (ioc_id,))]
         return result
+
+
+def save_ioc_enrichment(ioc_id, provider, feed_version, observed_at, record, actor):
+    """Preserve a versioned external record without importing its whole feed."""
+    if not isinstance(record, dict):
+        raise ValueError("Enrichment record must be an object")
+    payload = json.dumps(record, sort_keys=True, ensure_ascii=False)
+    if len(payload) > 1_000_000:
+        raise ValueError("Enrichment record is too large")
+    with connect() as db:
+        if not db.execute("SELECT 1 FROM iocs WHERE id=?", (ioc_id,)).fetchone():
+            raise KeyError("IOC not found")
+        db.execute("INSERT OR IGNORE INTO ioc_enrichments "
+                   "(ioc_id,provider,feed_version,observed_at,record_json,saved_by,saved_at) "
+                   "VALUES (?,?,?,?,?,?,?)",
+                   (ioc_id, str(provider)[:120], str(feed_version)[:80], str(observed_at)[:80], payload, actor, now()))
+        for linked in db.execute("SELECT case_id FROM case_iocs WHERE ioc_id=?", (ioc_id,)):
+            activity(db, linked["case_id"], actor, "saved IOC enrichment", f"{provider}:{ioc_id}:{feed_version}")
+    return ioc_detail(ioc_id)
 
 
 def save_ioc(data, actor, ioc_id=None):

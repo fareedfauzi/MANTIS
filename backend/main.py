@@ -989,6 +989,16 @@ class OffensiveAgencyLookupRequest(BaseModel):
     indicators: list[str]
 
 
+class OffensiveAIIntelLookupRequest(BaseModel):
+    value: str = ""
+    type: str = ""
+    limit: int = Field(default=200, ge=1, le=1000)
+
+
+class OffensiveAIIntelBulkRequest(BaseModel):
+    indicators: list[str] = Field(default_factory=list)
+
+
 @app.get("/api/feeds/offensive-agency/overview")
 def feeds_offensive_agency_overview():
     """Local snapshot of the offensive.agency tracker (no network call)."""
@@ -1058,6 +1068,70 @@ def feeds_offensive_agency_lookup(req: OffensiveAgencyLookupRequest):
         "matches": matches,
         "attribution": offensive_agency.ATTRIBUTION,
     }
+
+
+@app.get("/api/feeds/offensive-ai-intel/overview")
+def feeds_offensive_ai_intel_overview():
+    """Cached freshness, deltas and statistics; never performs network I/O."""
+    import offensive_ai_intel
+    return offensive_ai_intel.overview()
+
+
+@app.post("/api/feeds/offensive-ai-intel/refresh")
+def feeds_offensive_ai_intel_refresh(force: bool = True,
+                                     tip_key: str = Header("", alias="x-tip-key")):
+    """Manually synchronize aggregated infrastructure and curated incidents."""
+    import offensive_ai_intel
+    import feed_manager
+    result = offensive_ai_intel.refresh(force=force)
+    if result.get("syncing"):
+        return {"ok": True, "result": result, "overview": {"status": "syncing"}, "sources": []}
+    return {"ok": bool(result.get("ok")), "result": result,
+            "overview": offensive_ai_intel.overview(),
+            "sources": feed_manager.get_feed_list(tip_key)}
+
+
+@app.post("/api/feeds/offensive-ai-intel/lookup")
+def feeds_offensive_ai_intel_lookup(req: OffensiveAIIntelLookupRequest):
+    import offensive_ai_intel
+    if not req.value.strip():
+        raise HTTPException(status_code=400, detail="Provide an indicator, ASN, CIDR, framework, campaign or actor.")
+    return offensive_ai_intel.lookup(req.value, req.type, req.limit)
+
+
+@app.post("/api/feeds/offensive-ai-intel/bulk-match")
+def feeds_offensive_ai_intel_bulk(req: OffensiveAIIntelBulkRequest):
+    import offensive_ai_intel
+    if len(req.indicators) > 5000:
+        raise HTTPException(status_code=400, detail="At most 5,000 indicators per request.")
+    return offensive_ai_intel.bulk_lookup(req.indicators)
+
+
+@app.get("/api/feeds/offensive-ai-intel/snapshots")
+def feeds_offensive_ai_intel_snapshots(limit: int = Query(30, ge=1, le=90)):
+    import offensive_ai_intel
+    return offensive_ai_intel.snapshots(limit)
+
+
+@app.get("/api/feeds/offensive-ai-intel/changes")
+def feeds_offensive_ai_intel_changes(change_type: str = "", snapshot_id: int = 0,
+                                     limit: int = Query(200, ge=1, le=1000)):
+    import offensive_ai_intel
+    if change_type and change_type not in {"added", "updated", "removed"}:
+        raise HTTPException(status_code=400, detail="change_type must be added, updated or removed.")
+    return offensive_ai_intel.changes(change_type, limit, snapshot_id)
+
+
+@app.get("/api/feeds/offensive-ai-intel/export")
+def feeds_offensive_ai_intel_export(format: str = "json"):
+    import offensive_ai_intel
+    format = format.lower()
+    if format not in {"json", "csv"}:
+        raise HTTPException(status_code=400, detail="format must be json or csv.")
+    media = "application/json" if format == "json" else "text/csv"
+    return StreamingResponse(offensive_ai_intel.export_rows(format), media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="offensive-ai-intelligence.{format}"',
+                 "Cache-Control": "no-store"})
 
 
 class NetApiStatusRequest(BaseModel):

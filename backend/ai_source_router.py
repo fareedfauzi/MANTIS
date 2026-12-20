@@ -19,31 +19,32 @@ SOURCE_PRIORITY = {
         "alienvault", "malshare", "tip", "urlscan", "github_repos", "malware_news", "rss_intel",
     ],
     "domain": [
-        "virustotal", "threatfox", "urlhaus", "urlscan", "alienvault", "pulsedive",
+        "offensive_ai_intel", "virustotal", "threatfox", "urlhaus", "urlscan", "alienvault", "pulsedive",
         "netapi", "reputation_feeds", "greynoise", "silentpush", "validin", "crtsh", "dnsdumpster",
         "shodan", "censys", "fofa", "malware_news", "rss_intel",
     ],
     "ip": [
-        "virustotal", "threatfox", "urlhaus", "urlscan", "alienvault", "abuseipdb",
+        "offensive_ai_intel", "virustotal", "threatfox", "urlhaus", "urlscan", "alienvault", "abuseipdb",
         "greynoise", "netapi", "pulsedive", "reputation_feeds", "shodan", "censys", "ripe",
         "sans", "validin", "silentpush", "fofa",
     ],
     "url": [
-        "urlhaus", "urlscan", "virustotal", "threatfox", "alienvault", "pulsedive",
+        "offensive_ai_intel", "urlhaus", "urlscan", "virustotal", "threatfox", "alienvault", "pulsedive",
         "netapi", "phishstats", "openphish", "triage", "hybrid-analysis", "malware_news", "rss_intel",
     ],
     "keyword": [
-        "cti_articles", "threat_actor_knowledge", "malware_tools_knowledge", "misp_galaxy",
+        "offensive_ai_intel", "cti_articles", "threat_actor_knowledge", "malware_tools_knowledge", "misp_galaxy",
         "orkl", "cb", "malware_news", "rss_intel", "github_repos", "github", "tweetfeed",
         "x_monitor", "twitter", "vulnerability_intel", "ransomlook", "rwlive", "netapi",
     ],
     "infra": [
-        "silentpush", "validin", "shodan", "censys", "fofa", "driftnet", "urlscan",
+        "offensive_ai_intel", "silentpush", "validin", "shodan", "censys", "fofa", "driftnet", "urlscan",
         "dnsdumpster", "crtsh", "greynoise", "netapi", "ripe", "sans",
     ],
 }
 
 SOURCE_ROLE = {
+    "offensive_ai_intel": "local published framework associations, curated incidents, research references, and observation history",
     "virustotal": "broad reputation, relationships, and metadata",
     "malwarebazaar": "sample/family corroboration",
     "threatfox": "curated IOC and malware-tag corroboration",
@@ -68,6 +69,7 @@ SOURCE_ROLE = {
 }
 
 SOURCE_SAFETY_CLASS = {
+    "offensive_ai_intel": "PASSIVE_LOCAL",
     "cti_articles": "PASSIVE_LOCAL",
     "threat_actor_knowledge": "PASSIVE_LOCAL",
     "malware_tools_knowledge": "PASSIVE_LOCAL",

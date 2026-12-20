@@ -67,6 +67,8 @@ def normalize_provider(source: str, data: Any, root: Optional[Dict[str, str]] = 
         _normalize_greynoise(source, data, root, out)
     elif lowered in {"netapi"}:
         _normalize_netapi(source, data, root, out)
+    elif lowered in {"offensive_ai_intel", "offensive ai intelligence"}:
+        _normalize_offensive_ai_intel(source, data, root, out)
     elif lowered in {"shodan", "censys", "fofa", "validin", "silentpush", "driftnet"}:
         _normalize_infra(source, data, root, out)
     elif lowered in {"pulsedive"}:
@@ -78,6 +80,45 @@ def normalize_provider(source: str, data: Any, root: Optional[Dict[str, str]] = 
     _normalize_generic_claims(source, data, root, out)
     _normalize_embedded_relationships(source, data, root, out)
     return _dedupe(out)
+
+
+def _normalize_offensive_ai_intel(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:
+    """Preserve local framework, source, research, actor and timestamp evidence."""
+    if not isinstance(data, dict):
+        return
+    for record in (data.get("matches") or [])[:200]:
+        if not isinstance(record, dict):
+            continue
+        value = str(record.get("indicator") or root.get("value") or "")
+        kind = str(record.get("indicator_type") or root.get("type") or "indicator")
+        aggregated = record.get("aggregated") if isinstance(record.get("aggregated"), dict) else {}
+        for framework in aggregated.get("frameworks") or []:
+            _add_relation(out, {"type": kind, "value": value}, "associated_ai_framework",
+                          {"type": "framework", "value": str(framework)}, source, record)
+        if aggregated.get("asn"):
+            _add_relation(out, {"type": kind, "value": value}, "published_asn",
+                          {"type": "asn", "value": str(aggregated["asn"])}, source, aggregated)
+        for upstream in aggregated.get("sources") or []:
+            name = (upstream.get("name") or upstream.get("id")) if isinstance(upstream, dict) else str(upstream)
+            if name:
+                _add_observation(out, "upstream_source", str(name), source,
+                    f"Offensive AI Intelligence records {name} as an upstream source for {value}; duplicate upstream records are not independent corroboration.",
+                    "published_context", upstream)
+        for incident in record.get("curated_incidents") or []:
+            campaign = str(incident.get("campaign") or "")
+            if campaign:
+                _add_relation(out, {"type": kind, "value": value}, "research_linked_campaign",
+                              {"type": "campaign", "value": campaign}, source, incident)
+            research = incident.get("research") if isinstance(incident.get("research"), dict) else {}
+            for actor in research.get("threat_actors") or []:
+                if isinstance(actor, dict) and actor.get("name"):
+                    _add_relation(out, {"type": kind, "value": value}, "documented_threat_actor_context",
+                                  {"type": "actor", "value": str(actor["name"])}, source, incident)
+            reference = incident.get("reference") or research.get("url")
+            if reference:
+                _add_observation(out, "research_reference", str(reference), source,
+                    f"Curated research reference for {value}: {reference}", "curated_incident",
+                    {"url": reference, "published_at": research.get("published_at"), "title": research.get("title")})
 
 
 def _normalize_netapi(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:

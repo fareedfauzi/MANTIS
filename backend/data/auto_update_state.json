@@ -1,11 +1,11 @@
 {
-  "last_run_timestamp": 1795588528.3024325,
-  "last_run_iso": "2026-11-25T06:35:28.302433Z",
-  "next_scheduled_iso": "2026-12-02T06:35:28.302433Z",
+  "last_run_timestamp": 1797740565.1141458,
+  "last_run_iso": "2026-12-20T04:22:45.114146Z",
+  "next_scheduled_iso": "2026-12-27T04:22:45.114146Z",
   "interval_days": 7,
   "status": "completed",
-  "caller": "weekly_schedule",
-  "duration_seconds": 880.01,
+  "caller": "startup",
+  "duration_seconds": 512.37,
   "last_result": {
     "sigma_rules": {
       "status": "success",
@@ -19,8 +19,8 @@
         "hayabusa": {
           "success": true,
           "repo": "hayabusa",
-          "imported": 5020,
-          "message": "Successfully synced 5,020 rules from Hayabusa Rules"
+          "imported": 5035,
+          "message": "Successfully synced 5,035 rules from Hayabusa Rules"
         },
         "mdecrevoisier": {
           "success": true,
@@ -47,15 +47,15 @@
           "message": "Successfully synced 52 rules from tsale Detection Rules"
         }
       },
-      "total_indexed": 9569
+      "total_indexed": 9603
     },
     "yara_rules": {
       "status": "success",
       "details": {
-        "yara-forge": "downloaded",
+        "yara-forge": "skipped-fresh",
         "yara-elastic": "downloaded",
-        "yaraify": "downloaded",
-        "malpedia": "downloaded"
+        "yaraify": "skipped-fresh",
+        "malpedia": "skipped-fresh"
       }
     },
     "poc_index": {

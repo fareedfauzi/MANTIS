@@ -29,7 +29,7 @@ logger = logging.getLogger("mantis.feeds")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
-FEED_DB_PATH = os.path.join(DATA_DIR, "reputation_feeds.db")
+FEED_DB_PATH = os.environ.get("MANTIS_REPUTATION_FEEDS_DB", os.path.join(DATA_DIR, "reputation_feeds.db"))
 
 UA = "MANTIS-Threat-Intel/1.0"
 KASPERSKY_FEEDS = {
@@ -135,6 +135,7 @@ INTERVALS = {
     "threatbook_artex": 6 * 3600,
     "threatbook_csai": 6 * 3600,
     "offensive_agency": 6 * 3600,
+    "offensive_ai_intel": 24 * 3600,
     "netapi_ip_active": 3600,
     "netapi_ip_historical": 3600,
     "netapi_domains_active": 24 * 3600,
@@ -145,6 +146,7 @@ INTERVALS = {
 # Display names for built-in sources. Applied to existing rows on every startup
 # (the seed is INSERT OR IGNORE, so a code-only rename would not reach them).
 BUILTIN_NAMES = {
+    "offensive_ai_intel": "Offensive AI Intelligence",
     "et_open": "Emerging Threats Open (Suricata)",
     "spamhaus": "Spamhaus DROP / EDROP",
     "cins": "CINS Army Bad Guys",
@@ -168,6 +170,7 @@ BUILTIN_NAMES = {
 }
 
 DEFAULT_BUILTIN_SOURCES = [
+    ("offensive_ai_intel", "Offensive AI Intelligence", "https://fareedfauzi.github.io/offensive-ai-intel/detections/ioc/feed.json", 1, 0, "ip,domain,url", "Keyless aggregated offensive-AI framework infrastructure and curated incident IOCs; contextual intelligence, not a maliciousness verdict"),
     ("et_open", "Emerging Threats Open Rules", "https://rules.emergingthreats.net/open/", 1, 0, "ip,domain", "Daily Emerging Threats Suricata ruleset and threat indicators"),
     ("spamhaus", "Spamhaus DROP / EDROP", "https://www.spamhaus.org/drop/", 1, 0, "ip", "Spamhaus Don't Route Or Peer IP and network ranges"),
     ("cins", "CINS Army BadGuys", "http://cinsscore.com/list/ci-badguys.txt", 1, 0, "ip", "CINS Army Score reputation IP blacklist"),
@@ -1260,6 +1263,12 @@ def refresh_offensive_agency(force: bool = False) -> dict:
     return offensive_agency.refresh(force=force)
 
 
+def refresh_offensive_ai_intel(force: bool = False) -> dict:
+    """Synchronize aggregated and curated Offensive AI Intelligence."""
+    import offensive_ai_intel
+    return offensive_ai_intel.refresh(force=force)
+
+
 def refresh_netapi_feed(feed_id: str, force: bool = False) -> dict:
     """Synchronize a logical NetAPI feed via the centralized netapi_service provider."""
     import netapi_service
@@ -1445,6 +1454,7 @@ def refresh_due(force: bool = False) -> dict:
         ("threatbook_artex", lambda: refresh_threatbook_artex(force=force)),
         ("threatbook_csai", lambda: refresh_threatbook_csai(force=force)),
         ("offensive_agency", lambda: refresh_offensive_agency(force=force)),
+        ("offensive_ai_intel", lambda: refresh_offensive_ai_intel(force=force)),
         ("netapi_ip_active", lambda: refresh_netapi_feed("netapi_ip_active", force=force)),
         ("netapi_ip_historical", lambda: refresh_netapi_feed("netapi_ip_historical", force=force)),
         ("netapi_domains_active", lambda: refresh_netapi_feed("netapi_domains_active", force=force)),

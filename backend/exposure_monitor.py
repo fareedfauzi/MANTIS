@@ -335,9 +335,16 @@ def delete_query(tool_id, query_id):
 
 
 def catalog():
+    try:
+        import offensive_ai_intel
+        published = offensive_ai_intel.framework_summaries()
+        published_status = offensive_ai_intel.overview()
+    except Exception:
+        published, published_status = {}, {}
     output = []
     for tool_id, spec in TOOLS.items():
         saved = _latest(tool_id)
+        framework_key = "".join(ch for ch in tool_id.casefold() if ch.isalnum())
         output.append({"id": tool_id, "name": spec["name"], "category": spec["category"],
                        "description": spec["description"], "providers": sorted({q["provider"] for q in queries_for(tool_id)}),
                        "queries": queries_for(tool_id),
@@ -345,15 +352,26 @@ def catalog():
                        "count": len(saved.get("hosts", [])) if saved else None,
                        "new_count": saved.get("new_count") if saved else None,
                        "countries": sorted({h.get("country", "") for h in saved.get("hosts", []) if h.get("country")}) if saved else [],
-                       "provider_status": saved.get("provider_status", {}) if saved else {}})
+                       "provider_status": saved.get("provider_status", {}) if saved else {},
+                       "offensive_ai_intel": published.get(framework_key),
+                       "offensive_ai_intel_status": {"status": published_status.get("status", "never-synced"),
+                           "synchronized_at": published_status.get("synchronized_at", ""),
+                           "feed_published_at": published_status.get("feed_published_at", "")}})
     return {"tools": output, "method": "passive indexed observations; not a live C2 verdict"}
 
 
 def detail(tool_id):
     if tool_id not in TOOLS:
         raise ValueError("Unknown exposure tool")
-    return _latest(tool_id) or {"tool_id": tool_id, "hosts": [], "observed_at": None,
-                                "provider_status": {}, "new_count": 0}
+    result = _latest(tool_id) or {"tool_id": tool_id, "hosts": [], "observed_at": None,
+                                  "provider_status": {}, "new_count": 0}
+    try:
+        import offensive_ai_intel
+        key = "".join(ch for ch in tool_id.casefold() if ch.isalnum())
+        result["offensive_ai_intel"] = offensive_ai_intel.framework_summaries().get(key)
+    except Exception:
+        result["offensive_ai_intel"] = None
+    return result
 
 
 def _canonical_value(value, value_type):
@@ -553,9 +571,20 @@ def refresh(tool_id, keys):
     comparable = (previous is not None and previous_ok == current_ok
                   and previous.get("query_set") == query_set
                   and previous.get("shodan_pages", 1) == shodan_pages)
+    try:
+        import offensive_ai_intel
+        published_result = offensive_ai_intel.bulk_lookup([host["value"] for host in hosts])
+        published_by_value = {item["indicator"]: item.get("records", []) for item in published_result.get("matches", [])}
+        historical_by_value = {item["indicator"]: item.get("records", []) for item in published_result.get("historical_matches", [])}
+    except Exception:
+        published_by_value, historical_by_value = {}, {}
     for host in hosts:
         host["new"] = comparable and (host["value"], host["port"]) not in previous_keys
         host["confidence"] = "corroborated" if len({e["provider"] for e in host["evidence"]}) > 1 else "single source"
+        host["offensive_ai_intel"] = published_by_value.get(host["value"], [])
+        host["published_before_collection"] = bool(host["offensive_ai_intel"])
+        host["offensive_ai_intel_history"] = historical_by_value.get(host["value"], [])
+        host["publication_status"] = "previously-known" if host["published_before_collection"] else ("no-longer-listed" if host["offensive_ai_intel_history"] else "not-published")
     snapshot = {"tool_id": tool_id, "name": spec["name"], "category": spec["category"],
                 "observed_at": datetime.now(timezone.utc).isoformat(), "hosts": hosts,
                 "new_count": sum(h["new"] for h in hosts) if comparable else None, "provider_status": status,

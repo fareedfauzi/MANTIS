@@ -71,7 +71,7 @@ Infrastructure research is split into focused views rather than one overloaded s
 - **OpenDir Hunt** inventories observed open directories and files, applies scoring, stores snapshots and changes, manages collection jobs, and supports watchlists.
 - **C2 Hunting Catalog** manages reusable provider queries and C2 framework playbooks.
 - **C2 & Tool Exposure** executes editable passive queries for curated C2, phishing, malware, security-tool, and AI red-team profiles and stores observations for later IOC searches.
-- **Data Feeds** synchronizes the feed catalog, enables or disables sources, refreshes Kaspersky feeds, syncs the daily **exposed AI agent** tracker from offensive.agency (data by ONYPHE), synchronizes **NetAPI / NetAPI Nightwatch** honeypot IP, compromised domain, and optional Top 1M feeds (CC BY 4.0), and exports the active catalog.
+- **Data Feeds** synchronizes the feed catalog, enables or disables sources, refreshes Kaspersky feeds, syncs the daily **exposed AI agent** tracker from offensive.agency (data by ONYPHE), synchronizes **NetAPI / NetAPI Nightwatch** feeds (CC BY 4.0), and maintains the keyless **Offensive AI Intelligence** aggregated and curated datasets with snapshots, changes, statistics, and full-record exports.
 - **Infra History** reopens saved infrastructure investigations and run output.
 
 <img width="1920" height="945" alt="image" src="https://github.com/user-attachments/assets/c3cfecad-585b-4fd2-8e5b-6bdead1f8cb1" />
@@ -632,7 +632,7 @@ Do not commit runtime databases or downloaded/generated feeds unless you intenti
 
 The full user guide is in [`docs/`](docs/README.md). Start with [Getting Started](docs/getting-started.md) and the [Interface Tour](docs/interface-tour.md), then the guide for the feature you need:
 
-- [IOC Search](docs/ioc-search.md), [MANTIS AI](docs/mantis-ai.md), [Infrastructure Hunting](docs/infrastructure-hunting.md)
+- [IOC Search](docs/ioc-search.md), [MANTIS AI](docs/mantis-ai.md), [Infrastructure Hunting](docs/infrastructure-hunting.md), [Offensive AI Intelligence](docs/offensive-ai-intelligence.md)
 - [Threat Intelligence](docs/threat-intelligence.md), [Threat Knowledge](docs/threat-knowledge.md), [Sigma Rules](docs/sigma-rules.md), [YARA](docs/yara.md), [Similarity](docs/similarity.md)
 - [Monitoring](docs/monitoring.md), [Telegram Toolkit](docs/telegram-toolkit.md), [Drawing Tools](docs/drawing-tools.md)
 - [AI Binary Analysis Lab](docs/ai_binary_lab.md), [VT Samples Downloader](docs/vt_bulk_downloader.md)

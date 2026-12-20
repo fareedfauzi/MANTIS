@@ -35,7 +35,8 @@
         return `<article class="exposure-card">
             <div class="exposure-card-top"><span class="exposure-type">${escape(tool.category)}</span><span class="exposure-date">${escape(date(tool.observed_at))}</span></div>
             <h3>${escape(tool.name)}</h3><p>${escape(tool.description)}</p>
-            <div class="exposure-metrics"><div><strong>${count}</strong><span>Saved host leads</span></div><div><strong>${tool.new_count == null ? '-' : tool.new_count}</strong><span>New since comparable check</span></div></div>
+            <div class="exposure-metrics"><div><strong>${count}</strong><span>Saved host leads</span></div><div><strong>${tool.new_count == null ? '-' : tool.new_count}</strong><span>New since comparable check</span></div>${tool.offensive_ai_intel ? `<div><strong>${Number(tool.offensive_ai_intel.unique_ip_count || 0).toLocaleString()}</strong><span>Published records</span></div>` : ''}</div>
+            ${tool.offensive_ai_intel ? `<div class="exposure-total-note"><i class="fa-solid fa-database"></i> Offensive AI Intelligence · ${escape(tool.offensive_ai_intel.feed_published_at || 'cached')} · contextual, not live exposure</div>` : ''}
             ${shodan?.total > shodan?.returned ? `<div class="exposure-total-note" title="Shodan total match count across all queries vs downloaded rows in this sample"><i class="fa-solid fa-circle-info"></i> Shodan reports ${Number(shodan.total).toLocaleString()} total matches worldwide across ${shodan.queries_run || 1} queries. Retrieved ${Number(shodan.returned).toLocaleString()} rows (${shodan.pages_fetched || 1} page${(shodan.pages_fetched || 1) === 1 ? '' : 's'}); deduped into ${Number(tool.count || 0).toLocaleString()} unique host leads.</div>` : ''}
             <div class="exposure-card-footer">
                 <div class="exposure-providers">${tool.providers.map(provider => `<span class="${configured.includes(provider) ? 'ready' : 'missing'}">${escape(provider)}</span>`).join('')}</div>
@@ -121,6 +122,8 @@
         const shodan = data.provider_status?.shodan;
         const canFetchMore = shodan?.status === 'ok' && shodan.total > shodan.returned && localStorage.getItem('ioc_shodan_key')?.trim();
         body.innerHTML = `<div class="exposure-modal-summary"><p>${escape(data.note || 'No provider check has been saved yet.')}</p>
+            ${data.offensive_ai_intel ? `<p><strong>Published intelligence:</strong> ${Number(data.offensive_ai_intel.unique_ip_count || 0).toLocaleString()} unique associated IPs · +${Number(data.offensive_ai_intel.recent_additions || 0).toLocaleString()} / −${Number(data.offensive_ai_intel.recent_removals || 0).toLocaleString()} in the latest snapshot · feed ${escape(data.offensive_ai_intel.feed_published_at || 'cached')}. This is distinct from independently collected observations.</p>
+            <p><strong>Coverage:</strong> sources ${escape(Object.entries(data.offensive_ai_intel.sources || {}).slice(0,5).map(([key,value]) => `${key} (${value})`).join(', ') || 'not available')} · countries ${escape(Object.entries(data.offensive_ai_intel.countries || {}).slice(0,5).map(([key,value]) => `${key} (${value})`).join(', ') || 'not available')} · ASNs ${escape(Object.entries(data.offensive_ai_intel.asns || {}).slice(0,5).map(([key,value]) => `${key} (${value})`).join(', ') || 'not available')}</p>` : ''}
             ${statuses ? `<div class="exposure-provider-states">${statuses}</div>` : ''}
             ${canFetchMore ? `
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
@@ -130,9 +133,10 @@
             ` : ''}</div>
             <div class="exposure-hosts">${(data.hosts || []).map(host => `<article class="exposure-host">
                 <div class="exposure-host-main"><strong>${escape(host.value)}${host.port ? `:${host.port}` : ''}</strong>
-                ${host.new ? '<span class="exposure-new">New</span>' : ''}<span class="exposure-confidence">${escape(host.confidence)}</span></div>
+                ${host.new ? '<span class="exposure-new">New</span>' : ''}${host.published_before_collection ? '<span class="exposure-new">Previously published</span>' : ''}${host.publication_status === 'no-longer-listed' ? '<span class="exposure-confidence">No longer listed</span>' : ''}<span class="exposure-confidence">${escape(host.confidence)}</span></div>
                 <div class="exposure-host-meta">${[host.country, host.service, host.title, host.last_seen ? `Seen ${host.last_seen}` : ''].filter(Boolean).map(value => `<span>${escape(value)}</span>`).join('')}</div>
                 <div class="exposure-host-sources">${[...new Set((host.evidence || []).map(e => e.provider))].map(provider => `<span>${escape(provider)}</span>`).join('')}</div>
+                ${host.offensive_ai_intel?.length ? `<div class="exposure-total-note">Offensive AI Intelligence: ${[...new Set(host.offensive_ai_intel.flatMap(record => record.aggregated?.frameworks || []))].map(escape).join(', ') || 'curated incident'} · <a href="#" class="pivot-link" data-type="${host.value_type}" data-indicator="${escape(host.value)}">Open in IOC Search</a></div>` : ''}
             </article>`).join('') || '<div class="exposure-empty">No host observations returned by the configured providers.</div>'}</div>
         `;
     }

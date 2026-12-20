@@ -114,6 +114,20 @@ def get_feed_list(tip_key: str = ""):
             source["coverage_note"] = nm.get("coverage_note") or ""
             source["attribution"] = nm.get("attribution") or ""
             source["is_contextual"] = (source["id"] == "netapi_top1m")
+        if source["id"] == "offensive_ai_intel":
+            try:
+                import offensive_ai_intel
+                meta = offensive_ai_intel.overview()
+                source["feed_updated_at"] = meta.get("feed_published_at") or ""
+                source["synchronized_at"] = meta.get("synchronized_at") or ""
+                source["added_count"] = meta.get("added") or 0
+                source["updated_count"] = meta.get("updated") or 0
+                source["expired_count"] = meta.get("removed") or 0
+                source["statistics"] = meta.get("statistics") or {}
+                source["attribution"] = meta.get("attribution") or ""
+                source["is_contextual"] = True
+            except Exception:
+                logger.exception("Failed to attach Offensive AI Intelligence status")
         if source["enabled"]:
             source["sync_stage"] = stages.get(source["id"], "")
     return sources

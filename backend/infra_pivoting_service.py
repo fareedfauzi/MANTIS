@@ -4070,6 +4070,31 @@ def get_investigation(investigation_id: str) -> Optional[Dict[str, Any]]:
     api_audit = [dict(a) for a in audit_rows]
     frontier = _loads(inv_row["frontier_json"], [])
 
+    offensive_ai_relationships = []
+    try:
+        import offensive_ai_intel
+        correlation = offensive_ai_intel.bulk_lookup([a["value"] for a in assets])
+        by_value = {item["indicator"]: item.get("records", []) for item in correlation.get("matches", [])}
+        for asset in assets:
+            asset["offensive_ai_intel"] = by_value.get(asset["value"], [])
+            for record in asset["offensive_ai_intel"]:
+                aggregated = record.get("aggregated") or {}
+                for framework in aggregated.get("frameworks") or []:
+                    offensive_ai_relationships.append({"source": asset["asset_id"], "target_type": "framework",
+                        "target": framework, "relationship_type": "associated_ai_framework", "evidence_type": "published-context"})
+                if aggregated.get("asn"):
+                    offensive_ai_relationships.append({"source": asset["asset_id"], "target_type": "asn",
+                        "target": aggregated["asn"], "relationship_type": "published_asn", "evidence_type": "routing-context"})
+                for source in aggregated.get("sources") or []:
+                    offensive_ai_relationships.append({"source": asset["asset_id"], "target_type": "intelligence-source",
+                        "target": source.get("name") or source.get("id"), "relationship_type": "reported_by", "evidence_type": "published-context"})
+                for incident in record.get("curated_incidents") or []:
+                    if incident.get("campaign"):
+                        offensive_ai_relationships.append({"source": asset["asset_id"], "target_type": "campaign",
+                            "target": incident["campaign"], "relationship_type": "research_linked_campaign", "evidence_type": "curated-incident"})
+    except Exception:
+        correlation = {"provider": "Offensive AI Intelligence", "checked": 0, "matched": 0, "matches": []}
+
     # Assess the investigation graph and collected evidence.
     # 1. Node role hypotheses (`c2-candidate`, `payload-host`, `shared-infrastructure`, `fast-flux-dns`, `shared-certificate`)
     # 2. Rarity-weighted APT attribution with commodity-tool caps & multi-dimension guard rails
@@ -4097,6 +4122,19 @@ def get_investigation(investigation_id: str) -> Optional[Dict[str, Any]]:
         ],
         "edges": relationships,
     }
+    contextual_nodes = {}
+    for edge in offensive_ai_relationships:
+        node_id = "oai:" + hashlib.sha256((edge["target_type"] + ":" + str(edge["target"])).encode()).hexdigest()[:20]
+        contextual_nodes[node_id] = {"id": node_id, "label": edge["target"], "type": edge["target_type"],
+                                     "confidence": 0, "tier": "contextual", "providers": ["Offensive AI Intelligence"],
+                                     "shared_flags": [], "maliciousness": {"contextual_only": True}, "roles": []}
+        graph["edges"].append({"edge_id": "oai:" + hashlib.sha256((edge["source"] + node_id + edge["relationship_type"]).encode()).hexdigest()[:20],
+            "source": edge["source"], "target": node_id, "relationship_type": edge["relationship_type"],
+            "pivot_method": "offensive-ai-intel-local-correlation", "confidence_score": 0, "base_weight": 0,
+            "penalties": [], "providers": ["Offensive AI Intelligence"],
+            "explanation": "Published contextual association; not proof of ownership or malicious activity.",
+            "first_seen": "", "last_seen": "", "evidence_ids": []})
+    graph["nodes"].extend(contextual_nodes.values())
 
     return {
         "id": inv_row["id"],
@@ -4121,6 +4159,8 @@ def get_investigation(investigation_id: str) -> Optional[Dict[str, Any]]:
         "observations": observations,
         "api_audit": api_audit,
         "graph": graph,
+        "offensive_ai_intel": correlation,
+        "offensive_ai_relationships": offensive_ai_relationships,
         "threat_assessment": assessment,
     }
 

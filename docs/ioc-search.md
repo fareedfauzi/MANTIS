@@ -61,6 +61,8 @@ A source with no key does not fail the search. It shows a "not configured" state
 
 ## Data Feeds
 
+The built-in **Offensive AI Intelligence** source synchronizes aggregated AI-framework infrastructure and curated incident IOCs without an API key. IOC cards retain all framework/source associations, ASN and service context, campaigns, actors, research, and distinct publication/synchronization dates. Data Feeds provides manual refresh, enable/disable, snapshot deltas, statistics, and full CSV/JSON export. See [Offensive AI Intelligence](offensive-ai-intelligence.md).
+
 **Data Feeds** is the catalog of built-in threat sources (31 at last count, by type: hash, domain, IP, URL, infra, keyword). For each feed you can:
 
 - Enable or disable it. **Enable visible feeds**, **Disable visible feeds** and **Clear selection** act on the current filter.

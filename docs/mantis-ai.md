@@ -1,5 +1,7 @@
 # MANTIS AI
 
+Offensive AI Intelligence is available as a targeted local source for framework, ASN, campaign, actor, source, and research questions. Its normalizer preserves URLs and observation dates and labels aggregate overlap as contextual rather than independent corroboration. See [Offensive AI Intelligence](offensive-ai-intelligence.md).
+
 MANTIS AI is the analyst assistant built into the workbench. It reads what is on screen (indicator, visible results, provider cards), the current case, and evidence you select. It can explain, rank pivots, compare entities, score attribution hypotheses, and draft reports. It works inside passive, read-only guardrails: it proposes actions, and every lookup it runs goes through the same source policy as a manual search.
 
 ## What it can do
