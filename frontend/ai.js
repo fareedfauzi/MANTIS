@@ -2866,7 +2866,10 @@
 
     function getModelsUrlForProvider(providerId) {
         const meta = getProvidersList().find(p => p.id === providerId);
-        return (meta && meta.models_url) || '';
+        if (meta && meta.models_url) return meta.models_url;
+        // Fallback to the bundled defaults when an older backend payload has no models_url yet.
+        const builtin = DEFAULT_PROVIDERS.find(p => p.id === providerId);
+        return (builtin && builtin.models_url) || '';
     }
 
     function updateModelSuggestions(providerId) {
@@ -3294,7 +3297,7 @@
 
         if (endpointInput) endpointInput.value = meta.endpoint || '';
 
-        if (modelInput) modelInput.value = meta.model || '';
+        if (modelInput) modelInput.value = '';
 
         if (isChatGPT) {
             if (exeInput) exeInput.value = '';
@@ -3513,7 +3516,7 @@
                                 <input type="text" id="ai-model" placeholder="Paste a model ID from the provider's models list" class="ai-mono-input" autocomplete="off">
                                 <div class="ai-model-list-hint">
                                     <a id="ai-model-models-link" href="#" target="_blank" rel="noopener noreferrer">
-                                        <i class="fa-solid fa-arrow-up-right-from-square" style="font-size: 10px; margin-right: 4px;"></i>Open this provider's models list
+                                        <i class="fa-solid fa-arrow-up-right-from-square" style="font-size: 11px; margin-right: 5px;"></i>See available models for this provider
                                     </a>
                                     <span id="ai-model-no-link" style="display: none;">Check your provider's documentation for the list of available model IDs.</span>
                                 </div>
