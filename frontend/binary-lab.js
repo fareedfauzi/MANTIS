@@ -83,6 +83,12 @@
         CopilotCLI: 'Executes GitHub Copilot CLI via local gh / copilot authenticated session.'
     };
 
+    // ChatGPT Desktop appears in both CLI Tools and Account / OAuth.
+    const EXTRA_PROVIDER_CATEGORIES = { ChatGPTAccount: ['cli'] };
+    function getCategoriesForProvider(providerId) {
+        return [getCategoryForProvider(providerId), ...(EXTRA_PROVIDER_CATEGORIES[providerId] || [])];
+    }
+
     function getCategoryForProvider(providerId) {
         return PROVIDER_CATEGORIES[providerId] || 'api_key';
     }
@@ -3744,7 +3750,7 @@
             const renderCategoryProviders = (selectedProviderId = null) => {
                 const currentCat = state.activeAiCategories[prefix];
                 const allProviders = state.settings.providers || [];
-                const matching = allProviders.filter(p => getCategoryForProvider(p.id) === currentCat);
+                const matching = allProviders.filter(p => getCategoriesForProvider(p.id).includes(currentCat));
 
                 providerSelect.innerHTML = matching.map(p => {
                     const label = PROVIDER_LABELS[p.id] || p.id;

@@ -2919,6 +2919,13 @@
         chatgpt_desktop: 'account'
     };
 
+    // All tabs a provider appears in (ChatGPT Desktop is in both CLI Tools and Account).
+    function getCategoriesForProvider(providerId) {
+        const meta = getProvidersList().find(p => p.id === providerId);
+        if (meta && Array.isArray(meta.categories) && meta.categories.length) return meta.categories;
+        return [getCategoryForProvider(providerId)];
+    }
+
     function getCategoryForProvider(providerId) {
         const meta = getProvidersList().find(p => p.id === providerId);
         if (meta && meta.category) return meta.category;
@@ -2957,7 +2964,7 @@
         }
 
         // Filter providers by activeAiCategory
-        const filteredProviders = allProviders.filter(p => getCategoryForProvider(p.id) === activeAiCategory);
+        const filteredProviders = allProviders.filter(p => getCategoriesForProvider(p.id).includes(activeAiCategory));
 
         select.innerHTML = filteredProviders.map(p => {
             return `<option value="${aiEsc(p.id)}">${aiEsc(p.label)}</option>`;
@@ -3667,7 +3674,7 @@
                     // Keep the saved provider when it belongs to this tab; otherwise the first
                     // provider in the tab is selected. A tab switch does not wipe the form.
                     const saved = state.settings?.provider;
-                    renderProviderOptions(saved && getCategoryForProvider(saved) === cat ? saved : undefined);
+                    renderProviderOptions(saved && getCategoriesForProvider(saved).includes(cat) ? saved : undefined);
                     applyProviderPreset({ fromTab: true });
                 });
             });

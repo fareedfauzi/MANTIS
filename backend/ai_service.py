@@ -415,8 +415,21 @@ ACCOUNT_OAUTH_UNAVAILABLE = [
 ]
 
 
+# Providers that also appear in a second tab. ChatGPT Desktop is listed in both
+# Account / OAuth (its sign-in) and CLI Tools (the desktop app).
+AI_PROVIDER_EXTRA_CATEGORIES = {
+    "chatgpt_desktop": ["cli"],
+}
+
+
 def provider_category(provider_id: str) -> str:
     return AI_PROVIDER_CATEGORIES.get(str(provider_id or ""), "api_key")
+
+
+def provider_categories(provider_id: str) -> list:
+    """All tabs a provider appears in; the first is its primary category."""
+    pid = str(provider_id or "")
+    return [provider_category(pid)] + list(AI_PROVIDER_EXTRA_CATEGORIES.get(pid, []))
 
 
 def desktop_sso_unsupported_reason(settings: Dict[str, Any]) -> str:
@@ -489,6 +502,7 @@ def get_settings(mask: bool = True) -> Dict[str, Any]:
             "adapter": meta.get("adapter", "openai_compatible"),
             "models_url": meta.get("models_url", ""),
             "category": provider_category(pid),
+            "categories": provider_categories(pid),
             "executable_path": detect_cli_executable(pid) or meta.get("executable_path", ""),
             "detected_executable_path": detect_cli_executable(pid) or "",
         }

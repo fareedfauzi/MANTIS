@@ -86,5 +86,14 @@ class ProviderCategoryTests(unittest.TestCase):
         self.assertEqual(ai.AI_PROVIDER_PRESETS["chatgpt_desktop"]["label"], "ChatGPT / Codex (Sign-in)")
 
 
+    def test_chatgpt_desktop_is_in_cli_and_account_tabs(self):
+        self.assertEqual(ai.provider_categories("chatgpt_desktop"), ["account", "cli"])
+        self.assertEqual(ai.provider_categories("antigravity"), ["cli"])
+        payload = ai.get_settings()
+        row = next(p for p in payload["providers"] if p["id"] == "chatgpt_desktop")
+        self.assertEqual(row["category"], "account")
+        self.assertEqual(row["categories"], ["account", "cli"])
+
+
 if __name__ == "__main__":
     unittest.main()
