@@ -165,6 +165,7 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             misp_key=misp.get("key", ""),
             misp_verify_ssl=misp.get("verify_ssl", True),
             sources=sources,
+            netapi_key=keys.get("netapi", ""),
         )
     elif ioc_type == "ip":
         value = normalize_ip(indicator)
@@ -199,6 +200,7 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             misp_key=misp.get("key", ""),
             misp_verify_ssl=misp.get("verify_ssl", True),
             sources=sources,
+            netapi_key=keys.get("netapi", ""),
         )
     elif ioc_type == "url":
         value = normalize_url(indicator)
@@ -222,6 +224,7 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             misp_key=misp.get("key", ""),
             misp_verify_ssl=misp.get("verify_ssl", True),
             sources=sources,
+            netapi_key=keys.get("netapi", ""),
         )
     elif ioc_type == "hash":
         value = indicator.strip()

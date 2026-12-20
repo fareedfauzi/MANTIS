@@ -20,26 +20,26 @@ SOURCE_PRIORITY = {
     ],
     "domain": [
         "virustotal", "threatfox", "urlhaus", "urlscan", "alienvault", "pulsedive",
-        "reputation_feeds", "greynoise", "silentpush", "validin", "crtsh", "dnsdumpster",
+        "netapi", "reputation_feeds", "greynoise", "silentpush", "validin", "crtsh", "dnsdumpster",
         "shodan", "censys", "fofa", "malware_news", "rss_intel",
     ],
     "ip": [
         "virustotal", "threatfox", "urlhaus", "urlscan", "alienvault", "abuseipdb",
-        "greynoise", "pulsedive", "reputation_feeds", "shodan", "censys", "ripe",
+        "greynoise", "netapi", "pulsedive", "reputation_feeds", "shodan", "censys", "ripe",
         "sans", "validin", "silentpush", "fofa",
     ],
     "url": [
         "urlhaus", "urlscan", "virustotal", "threatfox", "alienvault", "pulsedive",
-        "phishstats", "openphish", "triage", "hybrid-analysis", "malware_news", "rss_intel",
+        "netapi", "phishstats", "openphish", "triage", "hybrid-analysis", "malware_news", "rss_intel",
     ],
     "keyword": [
         "cti_articles", "threat_actor_knowledge", "malware_tools_knowledge", "misp_galaxy",
         "orkl", "cb", "malware_news", "rss_intel", "github_repos", "github", "tweetfeed",
-        "x_monitor", "twitter", "vulnerability_intel", "ransomlook", "rwlive",
+        "x_monitor", "twitter", "vulnerability_intel", "ransomlook", "rwlive", "netapi",
     ],
     "infra": [
         "silentpush", "validin", "shodan", "censys", "fofa", "driftnet", "urlscan",
-        "dnsdumpster", "crtsh", "greynoise", "ripe", "sans",
+        "dnsdumpster", "crtsh", "greynoise", "netapi", "ripe", "sans",
     ],
 }
 
@@ -55,6 +55,7 @@ SOURCE_ROLE = {
     "urlscan": "passive web/page request evidence",
     "abuseipdb": "IP abuse reporting context",
     "greynoise": "internet-noise and scanner suppression context",
+    "netapi": "honeypot attack telemetry (Nightwatch), compromised domain reputation, newly registered domain leads, and passive domain/reverse-IP hosting context",
     "shodan": "passive host/service context",
     "censys": "host and certificate context",
     "fofa": "internet asset correlation",
@@ -80,6 +81,7 @@ SOURCE_SAFETY_CLASS = {
     "pulsedive": "PASSIVE_REMOTE",
     "abuseipdb": "PASSIVE_REMOTE",
     "greynoise": "PASSIVE_REMOTE",
+    "netapi": "PASSIVE_INFRA",
     "shodan": "PASSIVE_INFRA",
     "censys": "PASSIVE_INFRA",
     "fofa": "PASSIVE_INFRA",

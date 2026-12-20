@@ -92,11 +92,28 @@ def get_feed_list(tip_key: str = ""):
         conn.close()
     sources = [dict(row) for row in rows]
     stages = feed_sync_stages()
+    netapi_meta = {}
+    try:
+        import netapi_service
+        netapi_meta = netapi_service.get_sync_status().get("feeds") or {}
+    except Exception:
+        netapi_meta = {}
     for source in sources:
         if source["id"] in KASPERSKY_FEEDS:
             source["requires_tip_key"] = True
             if not kaspersky_token(tip_key):
                 source.update(enabled=0, status="not-configured", record_count=0, last_success="", error="")
+        if source["id"] in netapi_meta:
+            nm = netapi_meta[source["id"]]
+            source["feed_updated_at"] = nm.get("feed_updated_at") or ""
+            source["last_attempted"] = nm.get("last_attempted") or ""
+            source["added_count"] = nm.get("added_count") or 0
+            source["updated_count"] = nm.get("updated_count") or 0
+            source["expired_count"] = nm.get("expired_count") or 0
+            source["partial"] = bool(nm.get("partial"))
+            source["coverage_note"] = nm.get("coverage_note") or ""
+            source["attribution"] = nm.get("attribution") or ""
+            source["is_contextual"] = (source["id"] == "netapi_top1m")
         if source["enabled"]:
             source["sync_stage"] = stages.get(source["id"], "")
     return sources

@@ -1716,7 +1716,11 @@
 
                         <option value="24h">Past 24H</option>
 
+                        <option value="48h">Past 48H</option>
+
                         <option value="7d">Past 7D</option>
+
+                        <option value="30d">Past 30D</option>
 
                     </select>
 
@@ -2553,6 +2557,34 @@
                 <span class="api-cap-badge">Domain</span>
                 <span class="api-cap-badge">Hash</span>
                 <span class="api-cap-badge">Email</span>
+            </div>
+        </div>
+        <div class="form-group api-key-card" data-provider="netapi" data-types="ip domain url keyword infra">
+            <div class="api-card-header">
+                <div class="api-card-title">
+                    <span class="api-card-status-dot" title="Free tier active (optional token)"></span>
+                    <label for="netapi-key">NetAPI <small style="font-weight:400;color:var(--text-muted);">(Optional Token)</small></label>
+                </div>
+                <a href="https://netapi.com/help/api/" target="_blank" rel="noopener" class="api-doc-link" title="NetAPI API Documentation & Token">
+                    <span>API Docs</span>
+                    <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                </a>
+            </div>
+            <div style="font-size:0.74rem;color:var(--text-muted);margin:0 0 6px;line-height:1.35;">
+                Free without token: Nightwatch honeypot IPs, compromised domains, reputation checks, newly registered domains. Optional token enables domain enrichment &amp; reverse IP (free account: 50 lookups/day).
+            </div>
+            <div class="api-input-wrapper">
+                <input type="password" id="netapi-key" placeholder="Optional NetAPI Bearer Token (for lookup-domain &amp; lookup-ip)" autocomplete="off" spellcheck="false">
+                <button type="button" class="btn-toggle-key-mask" title="Show/hide key" tabindex="-1"><i class="fa-regular fa-eye"></i></button>
+                <button type="button" id="btn-test-netapi" class="btn-secondary" style="margin-left:6px;padding:4px 10px;font-size:0.74rem;" title="Test NetAPI connection &amp; check account tier/limits">Test</button>
+            </div>
+            <div id="netapi-status-badge" style="font-size:0.73rem;color:var(--text-muted);margin-top:6px;"></div>
+            <div class="api-caps-list">
+                <span class="api-cap-badge is-ip">IP</span>
+                <span class="api-cap-badge">Domain</span>
+                <span class="api-cap-badge">URL</span>
+                <span class="api-cap-badge">Keyword</span>
+                <span class="api-cap-badge">Infra</span>
             </div>
         </div>
         <div class="form-group api-key-card" data-provider="abuse.ch threatfox" data-types="ip domain hash url keyword">

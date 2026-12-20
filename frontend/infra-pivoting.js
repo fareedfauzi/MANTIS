@@ -10,7 +10,7 @@
     const BASE = location.protocol === 'file:' ? 'http://127.0.0.1:9999' : location.origin;
     const KEY_MAP = [
         'vt', 'shodan', 'censys', 'fofa', 'urlscan', 'silentpush',
-        'validin', 'netlas', 'greynoise', 'abusech', 'otx'
+        'validin', 'netlas', 'greynoise', 'abusech', 'otx', 'netapi'
     ];
 
     const TYPE_COLORS = {

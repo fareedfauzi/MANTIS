@@ -263,6 +263,7 @@ SOURCE_CAPABILITIES = {
     "openphish": {"label": "OpenPhish", "key": None, "icon": "fa-solid fa-envelope-open-text", "category": "phishing", "hash": False, "domain": True, "ip": False, "url": True, "keyword": False, "threat_actor": False, "infra": False, "passive_only": True, "submission": False},
     "commoncrawl": {"label": "Common Crawl", "key": None, "icon": "fa-solid fa-box-archive", "category": "historical", "hash": False, "domain": True, "ip": False, "url": False, "keyword": False, "threat_actor": False, "infra": False, "passive_only": True, "submission": False},
     "sans": {"label": "SANS ISC", "key": None, "icon": "fa-solid fa-shield-halved", "category": "internet_intelligence", "hash": False, "domain": False, "ip": True, "url": False, "keyword": False, "threat_actor": False, "infra": False, "passive_only": True, "submission": False},
+    "netapi": {"label": "NetAPI", "key": "netapi", "requires_api_key": False, "optional_api_key": True, "icon": "fa-solid fa-radar", "category": "internet_intelligence", "hash": False, "domain": True, "ip": True, "url": True, "keyword": True, "threat_actor": False, "infra": True, "passive_only": True, "submission": False},
 }
 
 _LOOKUP_TYPES = ("hash", "domain", "ip", "url", "keyword", "infra")
@@ -305,6 +306,7 @@ SERVER_KEY_ENVS = {
     "rwlive": ("RANSOMWARE_LIVE_API_KEY",),
     "misp": ("MISP_API_KEY", "MISP_AUTH_KEY", "MANTIS_MISP_KEY", "MANTIS_MISP_API_KEY",
              "IOCINTEL_MISP_KEY", "IOCINTEL_MISP_API_KEY"),
+    "netapi": ("NETAPI_API_KEY", "MANTIS_NETAPI_KEY", "IOCINTEL_NETAPI_KEY"),
 }
 
 
@@ -11004,7 +11006,27 @@ def _query_c2_exposure(value: str, value_type: str) -> Dict[str, Any]:
     except Exception as exc:
         return {"error": f"Saved C2 exposure lookup failed: {str(exc)[:200]}"}
 
-def do_domain_intel(domain: str, vt_key: str = "", abusech_key: str = "", otx_key: str = "", tip_key: str = "", cb_key: str = "", rwlive_key: str = "", triage_key: str = "", ha_key: str = "", silentpush_key: str = "", driftnet_key: str = "", urlscan_key: str = "", shodan_key: str = "", censys_key: str = "", etugen_key: str = "", pulsedive_key: str = "", fofa_key: str = "", validin_key: str = "", netlas_key: str = "", zoomeye_key: str = "", twitter_key: str = "", github_key: str = "", dnsdumpster_key: str = "", leakix_key: str = "", phishstats_key: str = "", misp_url: str = "", misp_key: str = "", misp_verify_ssl: Any = None, sources: list = None, threatcluster_key: str = "") -> Dict[str, Any]:
+def query_netapi_ip(ip: str, api_key: str = "") -> Dict[str, Any]:
+    import netapi_service
+    return netapi_service.enrich_ip(ip, token=api_key, include_auth=True)
+
+
+def query_netapi_domain(domain: str, api_key: str = "") -> Dict[str, Any]:
+    import netapi_service
+    return netapi_service.enrich_domain(domain, token=api_key, include_auth=True)
+
+
+def query_netapi_url(url: str, api_key: str = "") -> Dict[str, Any]:
+    import netapi_service
+    return netapi_service.enrich_url(url, token=api_key, include_auth=True)
+
+
+def query_netapi_keyword(keyword: str, api_key: str = "", days: int = 7, match: str = "contains", tld: str = "", limit: int = 50) -> Dict[str, Any]:
+    import netapi_service
+    return netapi_service.search_new_domains(keyword, days=days, match=match, tld=tld, limit=limit, token=api_key)
+
+
+def do_domain_intel(domain: str, vt_key: str = "", abusech_key: str = "", otx_key: str = "", tip_key: str = "", cb_key: str = "", rwlive_key: str = "", triage_key: str = "", ha_key: str = "", silentpush_key: str = "", driftnet_key: str = "", urlscan_key: str = "", shodan_key: str = "", censys_key: str = "", etugen_key: str = "", pulsedive_key: str = "", fofa_key: str = "", validin_key: str = "", netlas_key: str = "", zoomeye_key: str = "", twitter_key: str = "", github_key: str = "", dnsdumpster_key: str = "", leakix_key: str = "", phishstats_key: str = "", misp_url: str = "", misp_key: str = "", misp_verify_ssl: Any = None, sources: list = None, threatcluster_key: str = "", netapi_key: str = "") -> Dict[str, Any]:
     sources = _allowed_sources("domain", sources)
     inc = (lambda s: s in sources)
     domain = normalize_domain(domain)
@@ -11052,6 +11074,7 @@ def do_domain_intel(domain: str, vt_key: str = "", abusech_key: str = "", otx_ke
         if inc("hybrid-analysis") or inc("hybrid_analysis"): futures["hybrid-analysis"] = executor.submit(query_ha_domain, domain, ha_key)
         if inc("rwlive"): futures["rwlive"] = executor.submit(query_ransomware_live_victims, domain, rwlive_key)
         if inc("triage"): futures["triage"] = executor.submit(query_triage_ioc, domain, "domain", triage_key)
+        if inc("netapi"): futures["netapi"] = executor.submit(query_netapi_domain, domain, netapi_key)
         res.update(_collect_futures(futures))
 
     res["sources_queried"] = [key for key in res.keys() if key not in {"indicator", "type", "sources_queried", "duration_ms"}]
@@ -11063,7 +11086,7 @@ def query_threatcluster(value: str, api_key: str, indicator_type: str = "") -> D
     from threatcluster_client import lookup_ioc, summarize
     return summarize(lookup_ioc(value, api_key, indicator_type))
 
-def do_ip_intel(ip: str, vt_key: str = "", abusech_key: str = "", otx_key: str = "", tip_key: str = "", cb_key: str = "", threatbook_key: str = "", triage_key: str = "", ha_key: str = "", silentpush_key: str = "", driftnet_key: str = "", urlscan_key: str = "", shodan_key: str = "", censys_key: str = "", etugen_key: str = "", pulsedive_key: str = "", fofa_key: str = "", validin_key: str = "", netlas_key: str = "", zoomeye_key: str = "", twitter_key: str = "", github_key: str = "", abuseipdb_key: str = "", greynoise_key: str = "", leakix_key: str = "", phishstats_key: str = "", misp_url: str = "", misp_key: str = "", misp_verify_ssl: Any = None, sources: list = None, threatcluster_key: str = "") -> Dict[str, Any]:
+def do_ip_intel(ip: str, vt_key: str = "", abusech_key: str = "", otx_key: str = "", tip_key: str = "", cb_key: str = "", threatbook_key: str = "", triage_key: str = "", ha_key: str = "", silentpush_key: str = "", driftnet_key: str = "", urlscan_key: str = "", shodan_key: str = "", censys_key: str = "", etugen_key: str = "", pulsedive_key: str = "", fofa_key: str = "", validin_key: str = "", netlas_key: str = "", zoomeye_key: str = "", twitter_key: str = "", github_key: str = "", abuseipdb_key: str = "", greynoise_key: str = "", leakix_key: str = "", phishstats_key: str = "", misp_url: str = "", misp_key: str = "", misp_verify_ssl: Any = None, sources: list = None, threatcluster_key: str = "", netapi_key: str = "") -> Dict[str, Any]:
     sources = _allowed_sources("ip", sources)
     inc = (lambda s: s in sources)
     ip = normalize_ip(ip)
@@ -11110,6 +11133,7 @@ def do_ip_intel(ip: str, vt_key: str = "", abusech_key: str = "", otx_key: str =
         if inc("cb"): futures["cb"] = executor.submit(query_cb_ioc, ip, cb_key)
         if inc("hybrid-analysis") or inc("hybrid_analysis"): futures["hybrid-analysis"] = executor.submit(query_ha_ip, ip, ha_key)
         if inc("triage"): futures["triage"] = executor.submit(query_triage_ioc, ip, "ip", triage_key)
+        if inc("netapi") and ip_version == 4: futures["netapi"] = executor.submit(query_netapi_ip, ip, netapi_key)
         res.update(_collect_futures(futures))
         # CIRCL SSL rides along with the PDNS card (one UI card per provider).
         if isinstance(res.get("circl_ssl"), dict) and "error" not in res["circl_ssl"]:
@@ -11125,7 +11149,7 @@ def do_ip_intel(ip: str, vt_key: str = "", abusech_key: str = "", otx_key: str =
     res["duration_ms"] = int((time.perf_counter() - started_at) * 1000)
     return res
 
-def do_url_intel(url: str, vt_key: str = "", abusech_key: str = "", otx_key: str = "", tip_key: str = "", cb_key: str = "", triage_key: str = "", ha_key: str = "", silentpush_key: str = "", urlscan_key: str = "", pulsedive_key: str = "", twitter_key: str = "", github_key: str = "", phishstats_key: str = "", misp_url: str = "", misp_key: str = "", misp_verify_ssl: Any = None, sources: list = None) -> Dict[str, Any]:
+def do_url_intel(url: str, vt_key: str = "", abusech_key: str = "", otx_key: str = "", tip_key: str = "", cb_key: str = "", triage_key: str = "", ha_key: str = "", silentpush_key: str = "", urlscan_key: str = "", pulsedive_key: str = "", twitter_key: str = "", github_key: str = "", phishstats_key: str = "", misp_url: str = "", misp_key: str = "", misp_verify_ssl: Any = None, sources: list = None, netapi_key: str = "") -> Dict[str, Any]:
     sources = _allowed_sources("url", sources)
     inc = (lambda s: s in sources)
     url = normalize_url(url)
@@ -11156,13 +11180,14 @@ def do_url_intel(url: str, vt_key: str = "", abusech_key: str = "", otx_key: str
         if inc("misp"): futures["misp"] = executor.submit(query_misp_ioc, url, "url", misp_url, misp_key, misp_verify_ssl)
         if inc("openphish"): futures["openphish"] = executor.submit(_query_openphish_url, url)
         if inc("tweetfeed"): futures["tweetfeed"] = executor.submit(query_tweetfeed_ioc, url)
+        if inc("netapi"): futures["netapi"] = executor.submit(query_netapi_url, url, netapi_key)
         res.update(_collect_futures(futures))
 
     res["sources_queried"] = [key for key in res.keys() if key not in {"indicator", "type", "sources_queried", "duration_ms"}]
     res["duration_ms"] = int((time.perf_counter() - started_at) * 1000)
     return res
 
-def do_infra_intel(indicator: str, silentpush_key: str = "", driftnet_key: str = "", shodan_key: str = "", censys_key: str = "", etugen_key: str = "", pulsedive_key: str = "", fofa_key: str = "", validin_key: str = "", ha_key: str = "", abuseipdb_key: str = "", urlscan_key: str = "", dnsdumpster_key: str = "", greynoise_key: str = "", netlas_key: str = "", vt_key: str = "", sources: list = None) -> Dict[str, Any]:
+def do_infra_intel(indicator: str, silentpush_key: str = "", driftnet_key: str = "", shodan_key: str = "", censys_key: str = "", etugen_key: str = "", pulsedive_key: str = "", fofa_key: str = "", validin_key: str = "", ha_key: str = "", abuseipdb_key: str = "", urlscan_key: str = "", dnsdumpster_key: str = "", greynoise_key: str = "", netlas_key: str = "", vt_key: str = "", sources: list = None, netapi_key: str = "") -> Dict[str, Any]:
     sources = _allowed_sources("infra", sources)
     inc = (lambda s: s in sources)
     raw_indicator = (indicator or "").strip()
@@ -11224,6 +11249,7 @@ def do_infra_intel(indicator: str, silentpush_key: str = "", driftnet_key: str =
             if inc("ripe"): futures["ripe"] = executor.submit(query_ripe_network, query_value)
             if inc("netlas") and netlas_key: futures["netlas"] = executor.submit(query_netlas, query_value, "ip", netlas_key)
             if (inc("virustotal") or inc("vt")) and vt_key: futures["virustotal"] = executor.submit(query_vt, query_value, "ip", vt_key)
+            if inc("netapi") and get_ip_version(query_value) == 4: futures["netapi"] = executor.submit(query_netapi_ip, query_value, netapi_key)
 
         elif query_type == "domain":
             if inc("silentpush"): futures["silentpush"] = executor.submit(query_silent_push, query_value, "domain", silentpush_key)
@@ -11241,6 +11267,7 @@ def do_infra_intel(indicator: str, silentpush_key: str = "", driftnet_key: str =
             if inc("crtsh"): futures["crtsh"] = executor.submit(query_crtsh, query_value)
             if inc("netlas") and netlas_key: futures["netlas"] = executor.submit(query_netlas, query_value, "domain", netlas_key)
             if (inc("virustotal") or inc("vt")) and vt_key: futures["virustotal"] = executor.submit(query_vt, query_value, "domain", vt_key)
+            if inc("netapi"): futures["netapi"] = executor.submit(query_netapi_domain, query_value, netapi_key)
         elif query_type == "asn":
             if inc("shodan"): futures["shodan"] = executor.submit(query_shodan_search, query_value, shodan_key, query_type="asn")
             if inc("censys"): futures["censys"] = executor.submit(query_censys, query_value, "asn", censys_key)
@@ -11458,7 +11485,7 @@ def query_threatactorusernames(keyword: str) -> Dict[str, Any]:
     except Exception as e:
         return {"error": str(e)[:300]}
 
-def do_keyword_intel(keyword: str, query_type: str, abusech_key: str, otx_key: str = "", triage_key: str = "", tip_key: str = "", malshare_key: str = "", rwlive_key: str = "", cb_key: str = "", ha_key: str = "", urlscan_key: str = "", silentpush_key: str = "", driftnet_key: str = "", shodan_key: str = "", censys_key: str = "", etugen_key: str = "", pulsedive_key: str = "", fofa_key: str = "", validin_key: str = "", twitter_key: str = "", github_key: str = "", dnsdumpster_key: str = "", sources: list = None, github_repos: list = None, selected_sources: Optional[List[str]] = None) -> Dict[str, Any]:
+def do_keyword_intel(keyword: str, query_type: str, abusech_key: str, otx_key: str = "", triage_key: str = "", tip_key: str = "", malshare_key: str = "", rwlive_key: str = "", cb_key: str = "", ha_key: str = "", urlscan_key: str = "", silentpush_key: str = "", driftnet_key: str = "", shodan_key: str = "", censys_key: str = "", etugen_key: str = "", pulsedive_key: str = "", fofa_key: str = "", validin_key: str = "", twitter_key: str = "", github_key: str = "", dnsdumpster_key: str = "", sources: list = None, github_repos: list = None, selected_sources: Optional[List[str]] = None, netapi_key: str = "") -> Dict[str, Any]:
     sources = _allowed_sources("keyword", sources)
     query_type = (query_type or "all").strip() or "all"
     inc = (lambda s: s in sources)
@@ -11509,6 +11536,7 @@ def do_keyword_intel(keyword: str, query_type: str, abusech_key: str, otx_key: s
             if inc("malware_news"): futures["malware_news"] = executor.submit(query_malware_news, keyword, "all")
             if inc("cti_articles"): futures["cti_articles"] = executor.submit(_query_cti_articles, keyword)
             if inc("threatactorusernames"): futures["threatactorusernames"] = executor.submit(query_threatactorusernames, keyword)
+            if inc("netapi"): futures["netapi"] = executor.submit(query_netapi_keyword, keyword, netapi_key)
         elif query_type == "tag":
             if inc("threatfox"): futures["threatfox"] = executor.submit(query_tf_keyword, keyword, "taginfo", abusech_key)
             if inc("malwarebazaar"): futures["malwarebazaar"] = executor.submit(query_mb_keyword, keyword, "get_taginfo", abusech_key)

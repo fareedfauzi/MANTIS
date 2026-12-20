@@ -65,6 +65,8 @@ def normalize_provider(source: str, data: Any, root: Optional[Dict[str, str]] = 
         _normalize_abuseipdb(source, data, root, out)
     elif lowered in {"greynoise"}:
         _normalize_greynoise(source, data, root, out)
+    elif lowered in {"netapi"}:
+        _normalize_netapi(source, data, root, out)
     elif lowered in {"shodan", "censys", "fofa", "validin", "silentpush", "driftnet"}:
         _normalize_infra(source, data, root, out)
     elif lowered in {"pulsedive"}:
@@ -76,6 +78,80 @@ def normalize_provider(source: str, data: Any, root: Optional[Dict[str, str]] = 
     _normalize_generic_claims(source, data, root, out)
     _normalize_embedded_relationships(source, data, root, out)
     return _dedupe(out)
+
+
+def _normalize_netapi(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:
+    """Normalize NetAPI honeypot/reputation/passive-hosting evidence with strict provenance.
+
+    Explicitly distinguishes honeypot sightings and passive co-hosting from confirmed
+    compromise, active C2, or threat-actor attribution.
+    """
+    if not isinstance(data, dict):
+        return
+    status = str(data.get("status") or "")
+    val = str(data.get("value") or root.get("value") or "")
+    itype = str(data.get("indicator_type") or root.get("type") or "")
+    if data.get("listed_now") or data.get("listed_ever"):
+        state_lbl = "active (48h)" if data.get("listed_now") else "historical (30d)"
+        detail = data.get("primary_attack_type") or data.get("classification_label") or data.get("block_reason") or status
+        _add_observation(
+            out,
+            "honeypot_reputation" if itype == "ip" else "domain_reputation",
+            f"{state_lbl}: {detail}",
+            source,
+            f"NetAPI ({state_lbl}) observed {val}: {detail}. First seen: {data.get('first_seen') or 'unknown'}, last seen: {data.get('last_seen') or 'unknown'}. (Honeypot/feed observation, not confirmed compromise or C2 attribution.)",
+            "provider_telemetry",
+            {
+                "status": status,
+                "first_seen": data.get("first_seen") or "",
+                "last_seen": data.get("last_seen") or "",
+                "sensors": data.get("sensors") or 0,
+                "threat_type": data.get("threat_type") or "",
+                "attribution": data.get("attribution") or "NetAPI Nightwatch (CC BY 4.0)",
+            },
+        )
+    for cve in (data.get("cves") or [])[:12]:
+        _add_observation(
+            out,
+            "cve_exploitation_attempt",
+            str(cve),
+            source,
+            f"NetAPI Nightwatch honeypot observed exploitation attempt associated with {cve} from {val} (attempt telemetry, not confirmed compromise).",
+            "provider_telemetry",
+            {"cve": cve, "last_seen": data.get("last_seen") or ""},
+        )
+    for fam in (data.get("malware_families") or [])[:8]:
+        _add_observation(
+            out,
+            "malware_family_label",
+            str(fam),
+            source,
+            f"NetAPI labeled attack activity from {val} under family '{fam}'.",
+            "provider_telemetry",
+            {"family": fam},
+        )
+    enr = data.get("enrichment") if isinstance(data.get("enrichment"), dict) else {}
+    if enr.get("available") and enr.get("hosting_ip"):
+        _add_observation(
+            out,
+            "hosting_ip",
+            str(enr["hosting_ip"]),
+            source,
+            f"NetAPI passive domain metadata resolved {val} to hosting IP {enr['hosting_ip']} (ASN {enr.get('asn') or 'unknown'}, co-hosted domains: {enr.get('co_hosted_domain_count')}).",
+            "passive_hosting",
+            {"hosting_ip": enr["hosting_ip"], "asn": enr.get("asn"), "co_hosted_domain_count": enr.get("co_hosted_domain_count")},
+        )
+    rip = data.get("reverse_ip") if isinstance(data.get("reverse_ip"), dict) else {}
+    if rip.get("available") and rip.get("total"):
+        _add_observation(
+            out,
+            "co_hosted_domains",
+            str(rip["total"]),
+            source,
+            f"NetAPI reverse IP reports {rip['total']} domain(s) co-hosted on {val} (passive hosting context only, not attribution).",
+            "passive_hosting",
+            {"total": rip["total"], "sample": (rip.get("domains") or [])[:10]},
+        )
 
 
 def _normalize_virustotal(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:

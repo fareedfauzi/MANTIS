@@ -1965,6 +1965,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const abuseipdbKeyInput = document.getElementById('abuseipdb-key');
     const threatclusterKeyInput = document.getElementById('threatcluster-key');
+    const netapiKeyInput = document.getElementById('netapi-key');
 
 
 
@@ -1986,7 +1987,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Keep this explicit so exports never include unrelated browser storage.
     const apiKeyFieldIds = {
-        vt: 'vt-key', abuseipdb: 'abuseipdb-key', threatcluster: 'threatcluster-key', x_official: 'x-official-key', abusech: 'abusech-key',
+        vt: 'vt-key', abuseipdb: 'abuseipdb-key', threatcluster: 'threatcluster-key', netapi: 'netapi-key', x_official: 'x-official-key', abusech: 'abusech-key',
         otx: 'otx-key', triage: 'triage-key', tip: 'tip-key',
         rwlive: 'rwlive-key', cb: 'cb-key', threatbook: 'threatbook-key',
         silentpush: 'silentpush-key', driftnet: 'driftnet-key', fofa: 'fofa-key',
@@ -2091,6 +2092,45 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (abuseipdbKeyInput) abuseipdbKeyInput.value = localStorage.getItem('ioc_abuseipdb_key') || '';
     if (threatclusterKeyInput) threatclusterKeyInput.value = localStorage.getItem('ioc_threatcluster_key') || '';
+    if (netapiKeyInput) netapiKeyInput.value = localStorage.getItem('ioc_netapi_key') || '';
+
+    const testNetApiBtn = document.getElementById('btn-test-netapi');
+    if (testNetApiBtn) {
+        testNetApiBtn.addEventListener('click', async () => {
+            const badge = document.getElementById('netapi-status-badge');
+            const tok = (netapiKeyInput ? netapiKeyInput.value.trim() : '') || '';
+            testNetApiBtn.disabled = true;
+            if (badge) badge.textContent = 'Checking NetAPI connectivity & account tier…';
+            try {
+                const resp = await fetch(`${API_BASE}/api/netapi/status`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ api_key: tok }),
+                });
+                const info = await resp.json();
+                if (!badge) return;
+                if (info.authenticated) {
+                    const planName = (info.plan && info.plan.name) || info.tier || 'free';
+                    const lookupDay = info.limits && info.limits.lookup ? `${info.limits.lookup.per_day}/day` : 'tier-defined';
+                    badge.style.color = '#4ade80';
+                    badge.textContent = `Connected (${planName}${info.email ? ` · ${info.email}` : ''}) — Lookup quota: ${lookupDay}. Authenticated domain & reverse-IP enrichment enabled.`;
+                } else if (info.ok) {
+                    badge.style.color = '#facc15';
+                    badge.textContent = 'Free keyless tier active (honeypot feeds, compromised-check, search-new). Add an optional NetAPI token for lookup-domain & lookup-ip (free account: 50 lookups/day).';
+                } else {
+                    badge.style.color = '#f87171';
+                    badge.textContent = `Token check failed: ${info.error || info.status || 'Invalid token'}`;
+                }
+            } catch (err) {
+                if (badge) {
+                    badge.style.color = '#f87171';
+                    badge.textContent = `Connection check failed: ${err.message || err}`;
+                }
+            } finally {
+                testNetApiBtn.disabled = false;
+            }
+        });
+    }
 
 
 
@@ -2947,6 +2987,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (abuseipdbKeyInput) localStorage.setItem('ioc_abuseipdb_key', abuseipdbKeyInput.value.trim());
             if (threatclusterKeyInput) localStorage.setItem('ioc_threatcluster_key', threatclusterKeyInput.value.trim());
+            if (netapiKeyInput) localStorage.setItem('ioc_netapi_key', netapiKeyInput.value.trim());
 
 
 
@@ -3352,6 +3393,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
             { id: 'openphish', label: 'OpenPhish', icon: 'fa-solid fa-envelope-open-text', key: null },
+            { id: 'netapi', label: 'NetAPI', icon: 'fa-solid fa-radar', key: 'netapi', requires_api_key: false, optional_api_key: true },
 
 
 
@@ -3526,6 +3568,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
             { id: 'greynoise', label: 'GreyNoise', icon: 'fa-solid fa-cloud-bolt', key: 'greynoise', requires_api_key: false, optional_api_key: true },
+            { id: 'netapi', label: 'NetAPI', icon: 'fa-solid fa-radar', key: 'netapi', requires_api_key: false, optional_api_key: true },
 
 
 
@@ -3642,6 +3685,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
             { id: 'openphish', label: 'OpenPhish', icon: 'fa-solid fa-envelope-open-text', key: null },
+            { id: 'netapi', label: 'NetAPI', icon: 'fa-solid fa-radar', key: 'netapi', requires_api_key: false, optional_api_key: true },
 
 
 
@@ -3730,6 +3774,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
             { id: 'ransomlook', label: 'RansomLook.io', icon: 'fa-solid fa-magnifying-glass-dollar', key: null },
+            { id: 'netapi', label: 'NetAPI', icon: 'fa-solid fa-radar', key: 'netapi', requires_api_key: false, optional_api_key: true },
 
 
 
@@ -3856,6 +3901,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
             { id: 'greynoise', label: 'GreyNoise', icon: 'fa-solid fa-cloud-bolt', key: 'greynoise', requires_api_key: false, optional_api_key: true },
+            { id: 'netapi', label: 'NetAPI', icon: 'fa-solid fa-radar', key: 'netapi', requires_api_key: false, optional_api_key: true },
 
 
 
@@ -4447,6 +4493,7 @@ const KEY_STORE = {
 
         abuseipdb: () => localStorage.getItem('ioc_abuseipdb_key') || '',
         threatcluster: () => localStorage.getItem('ioc_threatcluster_key') || '',
+        netapi: () => localStorage.getItem('ioc_netapi_key') || '',
 
 
 
@@ -10266,6 +10313,10 @@ const KEY_STORE = {
 
 
 
+            ${renderTodaysMetric('NetAPI Unique IPs', stats.netapi_attacking_ips, 'fa-solid fa-radar', 'warning')}
+
+
+
         `;
 
 
@@ -10672,8 +10723,6 @@ const KEY_STORE = {
 
         addLane('exposed_agents', 'Exposed AI', 'warning');
 
-        addLane('netapi_compromised', 'NetAPI', 'warning');
-
 
 
         addLane('regional_certs', 'CERT', 'warning');
@@ -10880,6 +10929,123 @@ const KEY_STORE = {
 
 
 
+    function renderTodaysNetApiPanel(data) {
+        const lane = (data && data.source_lanes && data.source_lanes.netapi_compromised) || {};
+        const status = String(lane.status || (lane.unique_attacking_ips ? 'ok' : 'empty'));
+        const uniqueIps = Number(lane.unique_attacking_ips || 0);
+        const newlyObs = Number(lane.newly_observed_ips || 0);
+        const returningIps = Number(lane.returning_active_ips || 0);
+        const attacks = Array.isArray(lane.attacks) ? lane.attacks : [];
+        const classifications = Array.isArray(lane.classifications) ? lane.classifications : [];
+        const families = Array.isArray(lane.malware_families) ? lane.malware_families : [];
+        const cves = Array.isArray(lane.cves) ? lane.cves : [];
+        const mitre = Array.isArray(lane.mitre) ? lane.mitre : [];
+        const countries = Array.isArray(lane.top_countries) ? lane.top_countries : [];
+        const asns = Array.isArray(lane.top_asns) ? lane.top_asns : [];
+        const winLabel = lane.window || '24h';
+
+        const statusBadgeMap = {
+            ok: { cls: 'ok', text: 'Synced' },
+            partial: { cls: 'warning', text: 'Partial Sync' },
+            stale: { cls: 'warning', text: 'Stale Cache' },
+            error: { cls: 'danger', text: 'Sync Error' },
+            empty: { cls: 'muted', text: 'Not Synced' },
+        };
+        const stBadge = statusBadgeMap[status] || statusBadgeMap.empty;
+
+        const freshnessLine = [
+            lane.feed_updated_at ? `Feed updated: ${todaysDate(lane.feed_updated_at)}` : '',
+            lane.last_sync_at ? `Last sync: ${todaysDate(lane.last_sync_at)}` : '',
+            lane.first_observed && lane.last_observed ? `Observed: ${todaysDate(lane.first_observed)} → ${todaysDate(lane.last_observed)}` : '',
+        ].filter(Boolean).map(escapeHtml).join(' · ');
+
+        const bodyHtml = !uniqueIps && !attacks.length
+            ? `<div class="netapi-empty-state">
+                <p>${lane.error ? escapeHtml(lane.error) : 'No synchronized NetAPI Nightwatch honeypot records for this time window yet.'}</p>
+                <button type="button" id="netapi-panel-sync-btn" class="btn-secondary"><i class="fa-solid fa-rotate"></i> Sync NetAPI Feeds</button>
+              </div>`
+            : `
+                <div class="netapi-kpi-strip">
+                    <div class="netapi-kpi"><span class="netapi-kpi-val">${uniqueIps.toLocaleString()}</span><span class="netapi-kpi-lbl">Unique Attacking IPs</span></div>
+                    <div class="netapi-kpi"><span class="netapi-kpi-val">${newlyObs.toLocaleString()}</span><span class="netapi-kpi-lbl">Newly Observed</span></div>
+                    <div class="netapi-kpi"><span class="netapi-kpi-val">${returningIps.toLocaleString()}</span><span class="netapi-kpi-lbl">Returning Active</span></div>
+                    <div class="netapi-kpi"><span class="netapi-kpi-val">${Number(lane.all_attacks_count || attacks.length).toLocaleString()}</span><span class="netapi-kpi-lbl">Attack Types</span></div>
+                    <div class="netapi-kpi"><span class="netapi-kpi-val">${Number(lane.max_reporting_sensors || 0).toLocaleString()}</span><span class="netapi-kpi-lbl">Max Sensors</span></div>
+                </div>
+                ${classifications.length ? `
+                    <div class="netapi-chip-row">
+                        ${classifications.map(c => `<span class="netapi-pill" title="Category ${escapeHtml(c.code)}">${escapeHtml(c.label)}: <strong>${Number(c.unique_ips || 0).toLocaleString()}</strong> IPs</span>`).join('')}
+                    </div>
+                ` : ''}
+                <div class="netapi-attack-list">
+                    ${todaysPaginatedList('netapi_attacks', attacks, row => {
+                        const cveLinks = (row.cves || []).slice(0, 4).map(c => `<button type="button" class="netapi-link-chip netapi-nav-cve" data-cve="${escapeHtml(c)}" title="Inspect CVE in PoC Index">${escapeHtml(c)}</button>`).join('');
+                        const mitreLinks = (row.mitre || []).slice(0, 4).map(m => `<a class="netapi-link-chip" href="https://attack.mitre.org/techniques/${encodeURIComponent(m.replace('.', '/'))}/" target="_blank" rel="noopener noreferrer" title="Open MITRE ATT&CK ${escapeHtml(m)}">${escapeHtml(m)}</a>`).join('');
+                        const sampleIp = (row.sample_ips || [])[0] || '';
+                        const famChip = row.family ? `<button type="button" class="netapi-link-chip netapi-nav-malware" data-malware="${escapeHtml(row.name || row.family)}" title="Search in Malware & Tools">${escapeHtml(row.family)}</button>` : '';
+                        return `
+                            <div class="todays-row netapi-attack-row">
+                                <div class="todays-row-head">
+                                    <strong>${escapeHtml(row.name || row.type)}</strong>
+                                    <b class="warning">${Number(row.unique_ips || 0).toLocaleString()} unique IPs</b>
+                                </div>
+                                <div class="netapi-row-chips">
+                                    ${famChip}${cveLinks}${mitreLinks}
+                                    ${sampleIp ? `<button type="button" class="netapi-link-chip netapi-nav-ip" data-ip="${escapeHtml(sampleIp)}" title="Pivot sample IP into IOC Search"><i class="fa-solid fa-magnifying-glass"></i> ${escapeHtml(sampleIp)}</button>` : ''}
+                                </div>
+                                <small>${[
+                                    row.sensors_max ? `Up to ${row.sensors_max} sensors` : '',
+                                    row.first_seen ? `First: ${todaysDate(row.first_seen)}` : '',
+                                    row.last_seen ? `Last: ${todaysDate(row.last_seen)}` : '',
+                                ].filter(Boolean).map(escapeHtml).join(' · ')}</small>
+                            </div>`;
+                    }, 'No attack classifications in this range.', 6)}
+                </div>
+                <details class="netapi-details">
+                    <summary><i class="fa-solid fa-chevron-right"></i> Breakdown: CVEs (${cves.length}), Malware/Threat Families (${families.length}), MITRE (${mitre.length}), Top Countries &amp; ASNs</summary>
+                    <div class="netapi-details-grid">
+                        <div>
+                            <h4>Associated CVEs</h4>
+                            ${cves.length ? `<div class="netapi-chip-row">${cves.map(c => `<button type="button" class="netapi-link-chip netapi-nav-cve" data-cve="${escapeHtml(c.cve)}">${escapeHtml(c.cve)} (${Number(c.unique_ips || 0).toLocaleString()})</button>`).join('')}</div>` : '<small>None in window</small>'}
+                        </div>
+                        <div>
+                            <h4>MITRE ATT&amp;CK Techniques</h4>
+                            ${mitre.length ? `<div class="netapi-chip-row">${mitre.map(m => `<a class="netapi-link-chip" href="https://attack.mitre.org/techniques/${encodeURIComponent(m.technique.replace('.', '/'))}/" target="_blank" rel="noopener noreferrer">${escapeHtml(m.technique)} (${Number(m.unique_ips || 0).toLocaleString()})</a>`).join('')}</div>` : '<small>None in window</small>'}
+                        </div>
+                        <div>
+                            <h4>Top Originating Countries</h4>
+                            ${countries.length ? `<div class="netapi-chip-row">${countries.map(c => `<span class="netapi-pill">${escapeHtml(c.country)}: <strong>${Number(c.unique_ips || 0).toLocaleString()}</strong></span>`).join('')}</div>` : '<small>None in window</small>'}
+                        </div>
+                        <div>
+                            <h4>Top Originating ASNs</h4>
+                            ${asns.length ? `<ul class="netapi-asn-list">${asns.slice(0, 6).map(a => `<li><code>AS${escapeHtml(String(a.asn))}</code> ${escapeHtml(a.as_name)} <strong>(${Number(a.unique_ips || 0).toLocaleString()} IPs)</strong></li>`).join('')}</ul>` : '<small>None in window</small>'}
+                        </div>
+                    </div>
+                </details>
+            `;
+
+        return `<section class="todays-panel todays-panel-wide netapi-honeypot-panel" id="todays-netapi-panel">
+            <div class="todays-section-title">
+                <i class="fa-solid fa-radar"></i>
+                <h3>NetAPI — Honeypot Attack Activity</h3>
+                <span class="netapi-status-badge ${stBadge.cls}">${escapeHtml(stBadge.text)} · ${escapeHtml(winLabel)}</span>
+            </div>
+            <div class="netapi-meta-line">
+                <span>${freshnessLine || 'Synchronized hourly via NetAPI Nightwatch'}</span>
+                <span class="netapi-attr">Source: <a href="https://netapi.com/compromised-ips/" target="_blank" rel="noopener noreferrer">NetAPI Nightwatch</a> (CC BY 4.0)</span>
+            </div>
+            ${lane.coverage_disclosure ? `<p class="todays-section-note${lane.incomplete_coverage ? ' netapi-warn-note' : ''}">${escapeHtml(lane.coverage_disclosure)} ${escapeHtml(lane.metric_note || '')}</p>` : ''}
+            ${lane.error && uniqueIps ? `<p class="todays-section-note netapi-warn-note">Warning: ${escapeHtml(lane.error)}</p>` : ''}
+            ${bodyHtml}
+        </section>`;
+    }
+
+
+
+
+
+
+
     function renderTodaysIntel(data) {
 
 
@@ -10969,6 +11135,10 @@ const KEY_STORE = {
 
 
                 ${renderTodaysVulnQueue(vulnQueue)}
+
+
+
+                ${renderTodaysNetApiPanel(data)}
 
 
 
@@ -16567,6 +16737,110 @@ const KEY_STORE = {
 
 
 
+        }
+
+        const netapiCveBtn = e.target.closest('.netapi-nav-cve');
+        if (netapiCveBtn) {
+            e.preventDefault();
+            const cve = netapiCveBtn.dataset.cve || '';
+            if (cve) {
+                document.querySelector('.nav-item[data-tab="poc-index"]')?.click();
+                setTimeout(() => {
+                    const inp = document.getElementById('poc-search-input');
+                    if (inp) {
+                        inp.value = cve;
+                        document.getElementById('poc-search-btn')?.click();
+                    }
+                }, 150);
+            }
+            return;
+        }
+
+        const netapiIpBtn = e.target.closest('.netapi-nav-ip');
+        if (netapiIpBtn) {
+            e.preventDefault();
+            const ipVal = netapiIpBtn.dataset.ip || '';
+            if (ipVal) {
+                document.querySelector('.nav-item[data-tab="ioc-search"]')?.click();
+                setTimeout(() => {
+                    const tabBtn = document.querySelector('.tab-btn[data-type="ip"]');
+                    if (tabBtn) tabBtn.click();
+                    const inp = document.getElementById('search-input');
+                    if (inp) {
+                        inp.value = ipVal;
+                        document.getElementById('btn-search')?.click();
+                    }
+                }, 150);
+            }
+            return;
+        }
+
+        const netapiMwBtn = e.target.closest('.netapi-nav-malware');
+        if (netapiMwBtn) {
+            e.preventDefault();
+            const mw = netapiMwBtn.dataset.malware || '';
+            if (mw) {
+                document.querySelector('.nav-item[data-mw-child="all"]')?.click();
+                setTimeout(() => {
+                    const inp = document.getElementById('galaxy-search-input');
+                    if (inp) {
+                        inp.value = mw;
+                        inp.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                }, 200);
+            }
+            return;
+        }
+
+        const netapiSyncBtn = e.target.closest('#netapi-panel-sync-btn');
+        if (netapiSyncBtn) {
+            e.preventDefault();
+            netapiSyncBtn.disabled = true;
+            netapiSyncBtn.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Syncing NetAPI…';
+            fetch(`${API_BASE}/api/feeds/netapi/refresh?feed_id=netapi_ip_active&force=true`, { method: 'POST' })
+                .then(() => loadTodaysIntel(true))
+                .catch(() => { netapiSyncBtn.disabled = false; });
+            return;
+        }
+
+        const netapiCveSummary = e.target.closest('.netapi-cve-details > summary');
+        if (netapiCveSummary) {
+            const det = netapiCveSummary.parentElement;
+            if (det && !det.dataset.loaded) {
+                det.dataset.loaded = '1';
+                const cve = det.dataset.cve || '';
+                const body = det.querySelector('.netapi-cve-body');
+                fetch(`${API_BASE}/api/netapi/cve/${encodeURIComponent(cve)}`)
+                    .then(r => r.json())
+                    .then(info => {
+                        if (!body) return;
+                        if (!info || !info.observed) {
+                            body.textContent = info?.context_note || 'No honeypot exploitation attempts observed in cached NetAPI feeds.';
+                            return;
+                        }
+                        const tr = info.window_trends || {};
+                        body.innerHTML = `
+                            <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:6px;">
+                                <span>Status: <strong style="color:var(--accent);">${escapeHtml(info.status === 'active_attempts_observed' ? 'Active Honeypot Attempts (48h)' : 'Historical Attempts (30d)')}</strong></span>
+                                <span>Unique IPs: <strong>${Number(info.unique_attacking_ips || 0).toLocaleString()}</strong></span>
+                                <span>Sensors (max): <strong>${Number(info.max_reporting_sensors || 0)}</strong></span>
+                                <span>Observed: <strong>${escapeHtml(info.first_seen || '—')} → ${escapeHtml(info.last_seen || '—')}</strong></span>
+                            </div>
+                            <div style="margin-bottom:6px;color:var(--text-muted);">
+                                Window trends: 24h: <strong>${Number(tr['24h'] || 0).toLocaleString()}</strong> · 48h: <strong>${Number(tr['48h'] || 0).toLocaleString()}</strong> · 7d: <strong>${Number(tr['7d'] || 0).toLocaleString()}</strong> · 30d: <strong>${Number(tr['30d'] || 0).toLocaleString()}</strong>
+                            </div>
+                            ${(info.attack_classifications || []).length ? `<div class="netapi-chip-row"><strong>Attacks:</strong> ${(info.attack_classifications || []).map(a => `<span class="netapi-pill">${escapeHtml(a.name)} (${Number(a.unique_ips || 0).toLocaleString()})</span>`).join('')}</div>` : ''}
+                            ${(info.mitre || []).length ? `<div class="netapi-chip-row"><strong>MITRE:</strong> ${(info.mitre || []).map(m => `<a class="netapi-link-chip" href="https://attack.mitre.org/techniques/${encodeURIComponent(m.replace('.', '/'))}/" target="_blank" rel="noopener noreferrer">${escapeHtml(m)}</a>`).join('')}</div>` : ''}
+                            ${(info.top_countries || []).length ? `<div class="netapi-chip-row"><strong>Top Countries:</strong> ${(info.top_countries || []).slice(0, 6).map(c => `<span class="netapi-pill">${escapeHtml(c.country)}: ${Number(c.unique_ips || 0).toLocaleString()}</span>`).join('')}</div>` : ''}
+                            ${(info.top_asns || []).length ? `<div class="netapi-chip-row"><strong>Top ASNs:</strong> ${(info.top_asns || []).slice(0, 4).map(a => `<span class="netapi-pill">AS${escapeHtml(String(a.asn))} ${escapeHtml(a.as_name)} (${Number(a.unique_ips || 0).toLocaleString()})</span>`).join('')}</div>` : ''}
+                            ${(info.sample_ips || []).length ? `<div class="netapi-chip-row"><strong>Pivot Sample IPs:</strong> ${(info.sample_ips || []).slice(0, 6).map(ip => `<button type="button" class="netapi-link-chip netapi-nav-ip" data-ip="${escapeHtml(ip)}">${escapeHtml(ip)}</button>`).join('')}</div>` : ''}
+                            <div style="font-size:0.71rem;color:var(--text-muted);margin-top:6px;">${escapeHtml(info.context_note || '')} · ${escapeHtml(info.attribution || '')}</div>
+                        `;
+                    })
+                    .catch(err => {
+                        if (body) body.textContent = `Failed to load NetAPI CVE details: ${err.message || err}`;
+                    });
+            }
         }
 
 
@@ -43403,6 +43677,148 @@ const renderVtExtendedInfo = (data) => {
 
 
 
+    const renderNetApi = (data) => {
+        if (!data || typeof data !== 'object') {
+            return '<p class="text-muted">No NetAPI data returned.</p>';
+        }
+        const status = String(data.status || (data.error ? 'provider_unavailable' : 'no_data'));
+        const badgeStyles = {
+            matched: { label: 'Matched (Active)', color: '#f87171', bg: 'rgba(239,68,68,0.14)' },
+            historical_match: { label: 'Historical Match', color: '#facc15', bg: 'rgba(250,204,21,0.14)' },
+            no_match: { label: 'No Match', color: '#4ade80', bg: 'rgba(34,197,94,0.14)' },
+            no_data: { label: 'No Data', color: '#94a3b8', bg: 'rgba(148,163,184,0.14)' },
+            auth_required: { label: 'Token Required', color: '#facc15', bg: 'rgba(250,204,21,0.14)' },
+            rate_limited: { label: 'Rate Limited', color: '#fb923c', bg: 'rgba(251,146,60,0.14)' },
+            provider_unavailable: { label: 'Unavailable', color: '#f87171', bg: 'rgba(239,68,68,0.14)' },
+            partial: { label: 'Partial Result', color: '#facc15', bg: 'rgba(250,204,21,0.14)' },
+            invalid_query: { label: 'Invalid Query', color: '#94a3b8', bg: 'rgba(148,163,184,0.14)' },
+        };
+        const st = badgeStyles[status] || badgeStyles.no_data;
+        const headerChip = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <span style="padding:3px 9px;border-radius:999px;font-size:0.74rem;font-weight:600;color:${st.color};background:${st.bg};border:1px solid ${st.color}44;">${escapeHtml(st.label)}</span>
+            ${data.cached ? '<span style="padding:2px 7px;border-radius:999px;font-size:0.7rem;color:#94a3b8;background:rgba(148,163,184,0.12);">Cached</span>' : ''}
+            ${data.parent_domain_match ? `<span style="padding:2px 7px;border-radius:999px;font-size:0.7rem;color:#facc15;background:rgba(250,204,21,0.12);">Parent-Domain Match: ${escapeHtml(data.matched_domain || '')}</span>` : ''}
+            <span style="margin-left:auto;font-size:0.72rem;color:var(--text-muted);">${escapeHtml(data.attribution || 'NetAPI Nightwatch (CC BY 4.0)')}</span>
+        </div>`;
+
+        if (data.error && !data.listed_now && !data.listed_ever && !Array.isArray(data.results)) {
+            return `${headerChip}<p class="text-muted" style="font-size:0.82rem;">${escapeHtml(data.error)}</p>`;
+        }
+
+        // URL host-only disclaimer banner
+        const urlBanner = data.scope_disclaimer
+            ? `<div style="padding:7px 10px;border-radius:6px;background:rgba(255,204,0,0.08);border:1px solid rgba(255,204,0,0.22);font-size:0.76rem;color:var(--accent);margin-bottom:10px;">
+                <i class="fa-solid fa-circle-info"></i> ${escapeHtml(data.scope_disclaimer)}
+               </div>`
+            : '';
+
+        // 1. Keyword (Newly Registered Domain Leads via search-new)
+        if (Array.isArray(data.results) || data.classification === 'newly_registered_lead') {
+            const rows = data.results || [];
+            const listHtml = rows.length
+                ? `<div style="display:flex;flex-direction:column;gap:5px;max-height:280px;overflow-y:auto;margin-top:8px;">
+                    ${rows.map(r => `
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.06);">
+                            <a href="#" class="pivot-link" data-type="domain" data-value="${escapeHtml(r.domain)}" style="font-family:'JetBrains Mono',monospace;font-size:0.8rem;color:var(--accent);">${escapeHtml(r.domain)}</a>
+                            <span style="font-size:0.72rem;color:var(--text-muted);">.${escapeHtml(r.tld || '')} · Added ${escapeHtml(r.added_on || '—')}</span>
+                        </div>
+                    `).join('')}
+                   </div>`
+                : `<p class="text-muted" style="font-size:0.8rem;">No newly registered domain leads matched "${escapeHtml(data.query || '')}" in the last ${escapeHtml(String(data.days || 7))} day(s).</p>`;
+            return `
+                ${headerChip}
+                <div style="font-size:0.76rem;color:var(--text-muted);margin-bottom:8px;">
+                    <strong>Newly Registered Domain Leads</strong> (not confirmed phishing or malicious) · Query: <code>${escapeHtml(data.query || '')}</code> · Match: <code>${escapeHtml(data.match || 'contains')}</code> · Window: ${escapeHtml(String(data.days || 7))}d${data.tld ? ` · TLD: .${escapeHtml(data.tld)}` : ''}${data.truncated ? ' · <strong style="color:var(--accent);">Truncated</strong>' : ''}
+                </div>
+                ${listHtml}
+            `;
+        }
+
+        // 2. IPv4 Lookup
+        if (data.indicator_type === 'ip' || (data.indicator_type === 'url' && data.matched_ip)) {
+            const threats = Array.isArray(data.attack_classifications) ? data.attack_classifications : [];
+            const rip = data.reverse_ip || {};
+            const kvRows = [
+                ['Matched IP', data.matched_ip || data.value || '—'],
+                ['Listing Status', data.listed_now ? 'Active (last 48h)' : (data.listed_ever ? 'Historical (last 30d)' : 'Not Listed')],
+                ['First / Last Seen', `${data.first_seen || '—'} → ${data.last_seen || '—'}`],
+                ['Attack Category', data.category_label || data.category || '—'],
+                ['Primary Attack', data.primary_attack_type || '—'],
+                ['Country / ASN', `${data.country || '—'} · ${data.asn ? `AS${data.asn} ${data.as_name || ''}` : '—'}`],
+                ['Reporting Sensors', data.sensors ? String(data.sensors) : '—'],
+                ['Evidence', data.block_reason || data.evidence || '—'],
+            ];
+            const cvesHtml = (data.cves || []).length
+                ? `<div class="netapi-chip-row"><strong>CVEs:</strong> ${(data.cves || []).map(c => `<button type="button" class="netapi-link-chip netapi-nav-cve" data-cve="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('')}</div>`
+                : '';
+            const mitreHtml = (data.mitre || []).length
+                ? `<div class="netapi-chip-row"><strong>MITRE:</strong> ${(data.mitre || []).map(m => `<a class="netapi-link-chip" href="https://attack.mitre.org/techniques/${encodeURIComponent(m.replace('.', '/'))}/" target="_blank" rel="noopener noreferrer">${escapeHtml(m)}</a>`).join('')}</div>`
+                : '';
+            const threatsHtml = threats.length
+                ? `<details style="margin-top:8px;"><summary style="cursor:pointer;font-size:0.78rem;color:var(--accent);">All Observed Attack Classifications (${threats.length})</summary>
+                    <div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">
+                        ${threats.map(t => `<div style="font-size:0.76rem;padding:5px 8px;border-radius:5px;background:rgba(255,255,255,0.025);"><strong>${escapeHtml(t.name || t.type)}</strong> (${escapeHtml(t.family || 'unknown')})${t.cve ? ` · <code>${escapeHtml(t.cve)}</code>` : ''} · ${escapeHtml(t.first || '')} → ${escapeHtml(t.last || '')}</div>`).join('')}
+                    </div></details>`
+                : '';
+            const ripHtml = rip.available
+                ? `<details style="margin-top:8px;"><summary style="cursor:pointer;font-size:0.78rem;color:var(--accent);">Reverse IP — Co-hosted Domains (${Number(rip.total || (rip.domains || []).length).toLocaleString()})</summary>
+                    <div style="font-size:0.72rem;color:var(--text-muted);margin:4px 0;">${escapeHtml(rip.note || '')}</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:4px;">
+                        ${(rip.domains || []).slice(0, 40).map(d => `<a href="#" class="pivot-link netapi-link-chip" data-type="domain" data-value="${escapeHtml(d)}">${escapeHtml(d)}</a>`).join('')}
+                    </div></details>`
+                : `<div style="font-size:0.73rem;color:var(--text-muted);margin-top:8px;">Reverse IP enrichment: ${rip.auth_required ? 'Add an optional NetAPI token in Settings → API Keys (free account: 50 lookups/day).' : escapeHtml(rip.error || 'Unavailable')}</div>`;
+
+            return `
+                ${headerChip}${urlBanner}
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px 12px;font-size:0.78rem;">
+                    ${kvRows.map(([k, v]) => `<div><span style="color:var(--text-muted);">${escapeHtml(k)}:</span> <strong>${escapeHtml(v)}</strong></div>`).join('')}
+                </div>
+                ${cvesHtml}${mitreHtml}${threatsHtml}${ripHtml}
+                <div style="font-size:0.72rem;color:var(--text-muted);margin-top:8px;">${escapeHtml(data.context_note || '')}</div>
+            `;
+        }
+
+        // 3. Domain Lookup
+        const enr = data.enrichment || {};
+        const ttype = data.threat_type || '';
+        const ttypeBadge = ttype
+            ? `<span class="netapi-pill" style="border-color:rgba(255,204,0,0.35);color:var(--accent);">${escapeHtml(data.classification_label || ttype)} (<code>${escapeHtml(ttype)}</code>)</span>`
+            : '';
+        const regName = data.registrar && typeof data.registrar === 'object' ? (data.registrar.brand_name || data.registrar.name || '') : (data.registrar || '');
+        const domKv = [
+            ['Matched Domain', data.matched_domain || data.value || '—'],
+            ['Listing Status', data.listed_now ? 'Active Compromised Feed' : (data.listed_ever ? 'Historical Listing Only' : 'Not Listed')],
+            ['Classification', data.classification_label || 'Not Listed'],
+            ['Evidence', data.evidence || data.block_reason || '—'],
+            ['First / Last Seen', `${data.first_seen || '—'} → ${data.last_seen || '—'}`],
+            ['Registrar', regName || '—'],
+            ['Top 1M Rank', data.top1m_rank ? `#${Number(data.top1m_rank).toLocaleString()} (popularity context only)` : '—'],
+        ];
+        const enrHtml = enr.available
+            ? `<details open style="margin-top:8px;"><summary style="cursor:pointer;font-size:0.78rem;color:var(--accent);">Authenticated Domain Metadata (NetAPI)</summary>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px 12px;font-size:0.76rem;margin-top:6px;">
+                    <div><span style="color:var(--text-muted);">Hosting IP:</span> ${enr.hosting_ip ? `<a href="#" class="pivot-link" data-type="ip" data-value="${escapeHtml(enr.hosting_ip)}">${escapeHtml(enr.hosting_ip)}</a>` : '—'}</div>
+                    <div><span style="color:var(--text-muted);">Hostname:</span> <strong>${escapeHtml(enr.hostname || '—')}</strong></div>
+                    <div><span style="color:var(--text-muted);">Country / ASN:</span> <strong>${escapeHtml(enr.hosting_country || '—')} · ${enr.asn ? `AS${enr.asn} ${enr.as_name || ''}` : '—'}</strong></div>
+                    <div><span style="color:var(--text-muted);">DNS Provider:</span> <strong>${escapeHtml((enr.dns_provider && enr.dns_provider.name) || '—')}</strong></div>
+                    <div><span style="color:var(--text-muted);">Nameservers:</span> <strong>${escapeHtml((enr.nameservers || []).join(', ') || '—')}</strong></div>
+                    <div><span style="color:var(--text-muted);">Registered / Expires:</span> <strong>${escapeHtml(enr.registered_on || '—')} → ${escapeHtml(enr.expires_on || '—')}</strong></div>
+                    <div><span style="color:var(--text-muted);">WHOIS Checked / Last Seen:</span> <strong>${escapeHtml(enr.whois_checked_on || '—')} / ${escapeHtml(enr.last_seen || '—')}</strong></div>
+                    <div><span style="color:var(--text-muted);">Co-hosted Domains:</span> <strong>${enr.co_hosted_domain_count != null ? Number(enr.co_hosted_domain_count).toLocaleString() : '—'}</strong></div>
+                </div></details>`
+            : `<div style="font-size:0.73rem;color:var(--text-muted);margin-top:8px;">Domain metadata enrichment: ${enr.auth_required ? 'Add an optional NetAPI token in Settings → API Keys for nameservers, hosting IP, ASN, registrar, and WHOIS dates (free account: 50 lookups/day).' : escapeHtml(enr.error || 'Not available')}</div>`;
+
+        return `
+            ${headerChip}${urlBanner}
+            ${ttypeBadge ? `<div style="margin-bottom:8px;">${ttypeBadge}</div>` : ''}
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px 12px;font-size:0.78rem;">
+                ${domKv.map(([k, v]) => `<div><span style="color:var(--text-muted);">${escapeHtml(k)}:</span> <strong>${escapeHtml(v)}</strong></div>`).join('')}
+            </div>
+            ${data.classification_description ? `<div style="font-size:0.73rem;color:var(--text-muted);margin-top:6px;">${escapeHtml(data.classification_description)}</div>` : ''}
+            ${enrHtml}
+        `;
+    };
+
     const renderThreatCluster = (data) => {
         if (data.error) return renderError(data.error);
         const rows = Array.isArray(data.clusters) ? data.clusters : [];
@@ -49915,6 +50331,11 @@ const renderVtExtendedInfo = (data) => {
             wrapper.appendChild(createIntelCard('ThreatCluster', 'fa-solid fa-circle-nodes', renderThreatCluster(data.threatcluster)));
         }
 
+        if (data.netapi) {
+            hasData = true;
+            wrapper.appendChild(createIntelCard('NetAPI', 'fa-solid fa-radar', renderNetApi(data.netapi)));
+        }
+
         if (data.abuseipdb) {
 
 
@@ -50911,6 +51332,7 @@ if (data.misp) {
 
         const abuseipdb_key = localStorage.getItem('ioc_abuseipdb_key') || '';
         const threatcluster_key = localStorage.getItem('ioc_threatcluster_key') || '';
+        const netapi_key = localStorage.getItem('ioc_netapi_key') || '';
 
 
 
@@ -51231,6 +51653,7 @@ if (data.misp) {
 
                     abuseipdb_key: abuseipdb_key,
                     threatcluster_key: threatcluster_key,
+                    netapi_key: netapi_key,
 
 
 
@@ -55253,6 +55676,44 @@ if (data.misp) {
 
 
         } else descWrap.style.display = 'none';
+
+        // Compact Recent Honeypot Activity (NetAPI) for Malware & Tools entries
+        let netapiWrap = document.getElementById('galaxy-modal-netapi-wrap');
+        if (!netapiWrap && descWrap && descWrap.parentElement) {
+            netapiWrap = document.createElement('div');
+            netapiWrap.id = 'galaxy-modal-netapi-wrap';
+            netapiWrap.style.marginTop = '12px';
+            descWrap.parentElement.appendChild(netapiWrap);
+        }
+        if (netapiWrap) {
+            netapiWrap.style.display = 'none';
+            netapiWrap.innerHTML = '';
+            if (rec.group === 'malware-tools' || rec.entity === 'Malware' || rec.entity === 'Tool') {
+                const aliasParam = (rec.aliases || []).slice(0, 10).join(',');
+                fetch(`${API_BASE}/api/netapi/malware?name=${encodeURIComponent(rec.name || '')}&aliases=${encodeURIComponent(aliasParam)}`)
+                    .then(r => r.ok ? r.json() : null)
+                    .then(info => {
+                        if (!info || !info.matched || !info.unique_ips) return;
+                        netapiWrap.style.display = 'block';
+                        netapiWrap.innerHTML = `
+                            <div style="padding:10px 12px;border-radius:8px;background:rgba(255,204,0,0.05);border:1px solid rgba(255,204,0,0.22);font-size:0.78rem;">
+                                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+                                    <strong style="color:var(--accent);"><i class="fa-solid fa-radar"></i> Recent Honeypot Activity (NetAPI)</strong>
+                                    <span><strong>${Number(info.unique_ips).toLocaleString()}</strong> unique observed IPs (${Number(info.active_48h_ips || 0).toLocaleString()} active 48h)</span>
+                                </div>
+                                <div style="color:var(--text-muted);font-size:0.74rem;margin-bottom:6px;">
+                                    Matched labels: ${escapeHtml((info.matched_labels || []).join(', '))} · Observed: ${escapeHtml(info.first_seen || '—')} → ${escapeHtml(info.last_seen || '—')}
+                                </div>
+                                ${(info.cves || []).length ? `<div class="netapi-chip-row"><strong>CVEs:</strong> ${(info.cves || []).map(c => `<button type="button" class="netapi-link-chip netapi-nav-cve" data-cve="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('')}</div>` : ''}
+                                ${(info.mitre || []).length ? `<div class="netapi-chip-row"><strong>MITRE:</strong> ${(info.mitre || []).map(m => `<a class="netapi-link-chip" href="https://attack.mitre.org/techniques/${encodeURIComponent(m.replace('.', '/'))}/" target="_blank" rel="noopener noreferrer">${escapeHtml(m)}</a>`).join('')}</div>` : ''}
+                                ${(info.sample_ips || []).length ? `<div class="netapi-chip-row"><strong>Sample IPs:</strong> ${(info.sample_ips || []).slice(0, 5).map(ip => `<button type="button" class="netapi-link-chip netapi-nav-ip" data-ip="${escapeHtml(ip)}">${escapeHtml(ip)}</button>`).join('')}</div>` : ''}
+                                <div style="font-size:0.71rem;color:var(--text-muted);margin-top:6px;">${escapeHtml(info.context_note || '')} · ${escapeHtml(info.attribution || '')}</div>
+                            </div>
+                        `;
+                    })
+                    .catch(() => {});
+            }
+        }
 
 
 
@@ -70736,6 +71197,8 @@ if (data.misp) {
 
                     ${item.kev ? '<span class="poc-kev-badge">KEV</span>' : ''}
 
+                    ${item.netapi_honeypot && item.netapi_honeypot.unique_attacking_ips ? `<span class="poc-kev-badge" style="background:rgba(255,204,0,0.14);color:var(--accent);border-color:rgba(255,204,0,0.35);" title="Independent NetAPI Nightwatch honeypot attempts (not KEV/confirmed compromise)">Honeypot: ${Number(item.netapi_honeypot.unique_attacking_ips).toLocaleString()} IPs</span>` : ''}
+
 
 
                 </div>
@@ -70751,6 +71214,15 @@ if (data.misp) {
 
 
                     ${linksHtml ? `<div style="margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px;">${linksHtml}</div>` : ''}
+
+                    ${item.netapi_honeypot && item.netapi_honeypot.unique_attacking_ips ? `
+                        <details class="netapi-cve-details" data-cve="${cve}" style="margin-top:6px;">
+                            <summary style="cursor:pointer;font-size:0.75rem;color:var(--accent);font-weight:600;">
+                                <i class="fa-solid fa-radar"></i> Honeypot Exploitation Activity (NetAPI — ${Number(item.netapi_honeypot.unique_attacking_ips).toLocaleString()} unique IPs)
+                            </summary>
+                            <div class="netapi-cve-body" style="margin-top:6px;padding:8px 10px;border-radius:6px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.08);font-size:0.75rem;">Loading NetAPI honeypot telemetry…</div>
+                        </details>
+                    ` : ''}
 
 
 

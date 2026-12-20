@@ -136,8 +136,12 @@ def _range_mode(value: str) -> str:
     mode = (value or "today").strip().lower().replace("_", "-")
     if mode in {"24h", "past-24h", "past24h"}:
         return "24h"
+    if mode in {"48h", "past-48h", "past48h", "2d"}:
+        return "48h"
     if mode in {"7d", "past-7d", "past7d", "week"}:
         return "7d"
+    if mode in {"30d", "past-30d", "past30d", "month"}:
+        return "30d"
     return "today"
 
 
@@ -145,15 +149,23 @@ def _range_since(mode: str) -> str:
     mode = _range_mode(mode)
     if mode == "24h":
         return (_now() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S")
+    if mode == "48h":
+        return (_now() - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%S")
     if mode == "7d":
         return _days_ago_iso(7)
+    if mode == "30d":
+        return _days_ago_iso(30)
     return _today_iso()
 
 
 def _range_days(mode: str) -> int:
     mode = _range_mode(mode)
+    if mode == "48h":
+        return 2
     if mode == "7d":
         return 7
+    if mode == "30d":
+        return 30
     return 1
 
 
@@ -161,8 +173,12 @@ def _range_label(mode: str) -> str:
     mode = _range_mode(mode)
     if mode == "24h":
         return "Past 24H"
+    if mode == "48h":
+        return "Past 48H"
     if mode == "7d":
         return "Past 7D"
+    if mode == "30d":
+        return "Past 30D"
     return "Today"
 
 
@@ -968,53 +984,51 @@ def _feed_last_updated(text: str) -> str:
     return match.group(1).strip() if match else ""
 
 
-def netapi_compromised_lane(limit: int = 8, range_mode: str = "today") -> Dict[str, Any]:
-    """NetAPI honeypot feed (JSONL, ~19 MB, rebuilt hourly). Streamed and capped; names only, no indicators."""
-    url = "https://netapi.com/api2/?method=compromised&dataset_type=ip&format=jsonl"
-    names = Counter()
-    families = {}
-    started = time.monotonic()
+def netapi_compromised_lane(limit: int = 12, range_mode: str = "today") -> Dict[str, Any]:
+    """NetAPI Nightwatch honeypot telemetry read from the local synchronized feed store.
+
+    Zero live network download on dashboard load: uses the shared `netapi_service`
+    dataset synchronized into `reputation_feeds.db` (hourly active 48h + historical 30d).
+    """
     try:
-        with requests.get(url, headers=HTTP_HEADERS, timeout=(10, 25), stream=True) as resp:
-            if resp.status_code != 200:
-                return _source_result("NetAPI", True, error=f"HTTP {resp.status_code}")
-            for raw in resp.iter_lines(decode_unicode=True):
-                if time.monotonic() - started > 40:
-                    break
-                if not raw:
-                    continue
-                try:
-                    row = json.loads(raw)
-                except ValueError:
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                if not _in_range(row.get("first_seen") or row.get("last_seen"), range_mode):
-                    continue
-                top = str(row.get("top_threat") or "").strip()
-                if not top:
-                    continue
-                name = top
-                family = ""
-                for threat in row.get("threats") or []:
-                    if isinstance(threat, dict) and threat.get("type") == top:
-                        name = str(threat.get("name") or top).strip() or top
-                        family = str(threat.get("family") or "")
-                        break
-                names[name] += 1
-                families.setdefault(name, family)
+        import netapi_service
+        panel = netapi_service.get_todays_panel_data(range_mode=range_mode, limit=max(limit, 12))
     except Exception as exc:
-        return _source_result("NetAPI", True, error=str(exc))
+        out = _source_result("NetAPI — Honeypot Attack Activity", True, error=str(exc)[:300])
+        out["name"] = "NetAPI — Honeypot Attack Activity"
+        out["status"] = "error"
+        return out
+
     items = [
-        {"name": name, "source": "NetAPI", "mentions": count, "category": families.get(name) or "Honeypot attack", "first_seen": ""}
-        for name, count in names.most_common(limit)
+        {
+            "type": a.get("type") or "",
+            "name": a.get("name") or a.get("type") or "Honeypot attack",
+            "source": "NetAPI",
+            "mentions": int(a.get("unique_ips") or 0),
+            "unique_ips": int(a.get("unique_ips") or 0),
+            "category": a.get("family") or "Honeypot attack",
+            "cves": a.get("cves") or [],
+            "mitre": a.get("mitre") or [],
+            "first_seen": a.get("first_seen") or "",
+            "last_seen": a.get("last_seen") or "",
+            "published": a.get("last_seen") or a.get("first_seen") or "",
+            "sensors_max": int(a.get("sensors_max") or 0),
+            "sample_ips": a.get("sample_ips") or [],
+        }
+        for a in (panel.get("attacks") or [])
     ]
-    return _source_result(
-        "NetAPI",
+    res = _source_result(
+        "NetAPI — Honeypot Attack Activity",
         True,
         items,
-        note="Live honeypot lane (CC BY 4.0, netapi.com). Attack names and counts only; attacker IP addresses are suppressed.",
+        error=panel.get("error") or "",
+        note=panel.get("coverage_disclosure") or "",
     )
+    res.update(panel)
+    res["name"] = "NetAPI — Honeypot Attack Activity"
+    res["items"] = items
+    res["total"] = int(panel.get("unique_attacking_ips") or 0)
+    return res
 
 
 def _csv_rows_with_header(text: str, fallback_fields: List[str] | None = None) -> List[Dict[str, Any]]:
@@ -1466,6 +1480,19 @@ def source_health(cti: Dict[str, Any], kev: Dict[str, Any], pocs: Dict[str, Any]
         configured = lane.get("configured", True)
         status = "ok" if lane.get("items") else ("key missing" if configured is False else "no hits")
         health.append(_health_item(label, status, lane.get("note") or lane.get("error") or "", configured is not False and not lane.get("error")))
+    netapi_lane = source_lanes.get("netapi_compromised") or {}
+    netapi_status = str(netapi_lane.get("status") or ("ok" if netapi_lane.get("unique_attacking_ips") else "empty"))
+    netapi_ips = int(netapi_lane.get("unique_attacking_ips") or 0)
+    netapi_label_status = (
+        f"{netapi_ips:,} IPs" if netapi_status == "ok" and netapi_ips > 0
+        else ("partial" if netapi_status == "partial" else ("stale" if netapi_status == "stale" else ("error" if netapi_status == "error" else "not synced")))
+    )
+    health.append(_health_item(
+        "NetAPI Nightwatch",
+        netapi_label_status,
+        netapi_lane.get("error") or netapi_lane.get("feed_updated_at") or netapi_lane.get("coverage_disclosure") or "",
+        netapi_status in ("ok", "stale") and not netapi_lane.get("error"),
+    ))
     return health
 
 
@@ -1775,6 +1802,8 @@ def build_dashboard(rwlive_key: str = "", limit: int = 12, filters: Dict[str, An
         "telegram_exposures": len(source_lanes.get("telegram_monitor", {}).get("exposures") or []),
         "exposed_agents": len(source_lanes.get("exposed_agents", {}).get("items") or []),
         "exposed_agent_hosts": int(source_lanes.get("exposed_agents", {}).get("hosts_active") or 0),
+        "netapi_attacking_ips": int(source_lanes.get("netapi_compromised", {}).get("unique_attacking_ips") or 0),
+        "netapi_attack_types": int(source_lanes.get("netapi_compromised", {}).get("attack_type_count") or 0),
     }
     focus = []
     if ransom.get("items"):

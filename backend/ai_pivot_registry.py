@@ -74,7 +74,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "domain_to_ip",
         "input_type": "domain",
         "description": "Retrieve current and recent IP addresses hosting the domain",
-        "preferred_sources": ["virustotal", "dnsdumpster", "driftnet", "shodan", "censys", "validin", "silentpush", "fofa"],
+        "preferred_sources": ["virustotal", "netapi", "dnsdumpster", "driftnet", "shodan", "censys", "validin", "silentpush", "fofa"],
         "is_passive": True,
     },
     "domain_to_certificate": {
@@ -95,7 +95,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "domain_to_web_reputation",
         "input_type": "domain",
         "description": "Profile domain web reputation, historical crawl snapshots, phishing telemetry, and blocklist presence",
-        "preferred_sources": ["openphish", "phishstats", "reputation_feeds", "urlscan", "archive", "virustotal"],
+        "preferred_sources": ["netapi", "openphish", "phishstats", "reputation_feeds", "urlscan", "archive", "virustotal"],
         "is_passive": True,
     },
     "domain_to_threat_pulses": {
@@ -113,14 +113,14 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "ip_to_domains",
         "input_type": "ip",
         "description": "Enumerate domains historically or currently resolving to this IP address",
-        "preferred_sources": ["virustotal", "shodan", "censys", "validin", "silentpush", "driftnet", "alienvault", "threatbook", "dnsdumpster"],
+        "preferred_sources": ["virustotal", "netapi", "shodan", "censys", "validin", "silentpush", "driftnet", "alienvault", "threatbook", "dnsdumpster"],
         "is_passive": True,
     },
     "ip_to_asn": {
         "pivot_type": "ip_to_asn",
         "input_type": "ip",
         "description": "Identify autonomous system (ASN), hosting provider, and BGP routing context",
-        "preferred_sources": ["ripe", "driftnet", "abuseipdb", "silentpush", "threatbook", "greynoise", "shodan", "censys", "virustotal"],
+        "preferred_sources": ["ripe", "netapi", "driftnet", "abuseipdb", "silentpush", "threatbook", "greynoise", "shodan", "censys", "virustotal"],
         "is_passive": True,
     },
     "ip_to_certificates": {
@@ -141,7 +141,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "ip_to_abuse_and_noise",
         "input_type": "ip",
         "description": "Query IP abuse reporting confidence, honeypot attack records, and opportunistic mass-scanning noise classification",
-        "preferred_sources": ["abuseipdb", "greynoise", "sans"],
+        "preferred_sources": ["abuseipdb", "greynoise", "netapi", "sans"],
         "is_passive": True,
     },
     "ip_to_threat_pulses": {
@@ -159,7 +159,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "url_to_telemetry",
         "input_type": "url",
         "description": "Query URLhaus, URLscan, and reputation feeds for payload distributions and sandbox captures",
-        "preferred_sources": ["urlhaus", "urlscan", "virustotal", "threatfox", "openphish", "phishstats", "alienvault", "triage", "hybrid-analysis", "archive"],
+        "preferred_sources": ["urlhaus", "urlscan", "virustotal", "threatfox", "netapi", "openphish", "phishstats", "alienvault", "triage", "hybrid-analysis", "archive"],
         "is_passive": True,
     },
     "url_to_payload_hash": {

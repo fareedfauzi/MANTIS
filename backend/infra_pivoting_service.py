@@ -561,6 +561,21 @@ PROVIDER_CAPABILITY_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pagination": {"supported": False, "style": "none", "max_page_size": 50},
         "entitlement_notes": "Public OTX endpoints work with optional OTX API key for higher limits.",
     },
+    "netapi": {
+        "id": "netapi",
+        "label": "NetAPI",
+        "key_field": "netapi_key",
+        "env_vars": ["NETAPI_API_KEY", "MANTIS_NETAPI_KEY", "IOCINTEL_NETAPI_KEY"],
+        "requires_api_key": False,
+        "is_passive": True,
+        "supported_seed_types": ["ip", "domain", "url"],
+        "supported_pivot_methods": ["passive_dns", "reverse_ip", "whois_registration", "asn_hosting"],
+        "supports_hash_to_infra": False,
+        "supported_search_fields": ["compromised_check", "lookup_domain", "lookup_ip"],
+        "rate_limit": {"requests_per_minute": 30, "min_interval_seconds": 1.0},
+        "pagination": {"supported": True, "style": "page", "max_page_size": 100},
+        "entitlement_notes": "Free reputation checks & Nightwatch honeypot context work keyless. Optional token (free account: 50 lookups/day) enables domain->IP/NS/DNS/registrar and IP->co-hosted domains.",
+    },
 }
 
 
@@ -2521,6 +2536,79 @@ def _pivot_from_domain(ctx: PivotExecutionContext, asset: Dict[str, Any]) -> Non
                                 raw_ref_id=raw_ref,
                             )
 
+    # NetAPI passive domain reputation, hosting IP, nameservers, DNS provider, registrar & ASN
+    if ({"passive_dns", "whois_registration", "asn_hosting"} & set(ctx.enabled_methods)) and ctx.can_use_provider("netapi", "passive_dns") and not ctx.check_limits():
+        import netapi_service
+        st, na_data, raw_ref = ctx.execute_provider_call(
+            "netapi", "passive_dns", f"netapi:domain:{domain}",
+            lambda: netapi_service.enrich_domain(domain, token=ctx.keys.get("netapi_key", ""), include_auth=True),
+        )
+        if st == "ok" and isinstance(na_data, dict):
+            if na_data.get("listed_now") or na_data.get("listed_ever"):
+                asset["maliciousness_context"]["netapi_status"] = na_data.get("status", "")
+                asset["maliciousness_context"]["netapi_classification"] = na_data.get("classification_label", "")
+                if na_data.get("threat_type"):
+                    asset["maliciousness_context"]["netapi_threat_type"] = na_data["threat_type"]
+            enr = na_data.get("enrichment") or {}
+            if enr.get("available"):
+                host_ip = str(enr.get("hosting_ip") or "").strip()
+                is_shared = (enr.get("co_hosted_domain_count") or 0) > 50 or detect_shared_infrastructure(enr.get("as_name", ""))
+                if host_ip and intel_query.is_ip(host_ip) and "passive_dns" in ctx.enabled_methods:
+                    tid_ip = ctx.upsert_asset(
+                        "ip", host_ip, next_depth, "netapi", "passive_dns",
+                        metadata={"country": enr.get("hosting_country", ""), "asn": enr.get("asn", 0), "as_name": enr.get("as_name", ""), "shared_hosting": is_shared},
+                        signal={"kind": "passive_dns_a", "value": domain, "weight": 22 if not is_shared else 8},
+                    )
+                    if tid_ip:
+                        ctx.add_relationship_and_observation(
+                            src_id, tid_ip, "resolves_to", "passive_dns", "netapi",
+                            "hosting_ip", host_ip,
+                            f"NetAPI domain enrichment resolved {domain} -> {host_ip}",
+                            raw_ref_id=raw_ref,
+                            last_seen=enr.get("last_seen", ""),
+                        )
+                if enr.get("asn") and "asn_hosting" in ctx.enabled_methods:
+                    asn_str = f"AS{enr['asn']}"
+                    tid_asn = ctx.upsert_asset(
+                        "asn", asn_str, next_depth, "netapi", "asn_hosting",
+                        metadata={"as_name": enr.get("as_name", ""), "country": enr.get("hosting_country", "")},
+                    )
+                    if tid_asn:
+                        ctx.add_relationship_and_observation(
+                            src_id, tid_asn, "announced_by_asn", "asn_hosting", "netapi",
+                            "asn", asn_str,
+                            f"NetAPI hosting network {asn_str} ({enr.get('as_name', '')})",
+                            raw_ref_id=raw_ref,
+                        )
+                if "whois_registration" in ctx.enabled_methods:
+                    reg = enr.get("registrar")
+                    reg_name = (reg.get("brand_name") or reg.get("name") or "") if isinstance(reg, dict) else str(reg or "")
+                    dns_prov = (enr.get("dns_provider") or {}).get("name") if isinstance(enr.get("dns_provider"), dict) else ""
+                    asset["metadata"]["netapi_nameservers"] = enr.get("nameservers") or []
+                    if dns_prov:
+                        asset["metadata"]["netapi_dns_provider"] = dns_prov
+                    if reg_name:
+                        asset["metadata"]["netapi_registrar"] = reg_name
+                        tid_reg = ctx.upsert_asset("whois", reg_name, next_depth, "netapi", "whois_registration")
+                        if tid_reg:
+                            ctx.add_relationship_and_observation(
+                                src_id, tid_reg, "registered_with", "whois_registration", "netapi",
+                                "registrar", reg_name,
+                                f"NetAPI WHOIS registrar {reg_name} (registered {enr.get('registered_on', '—')})",
+                                raw_ref_id=raw_ref,
+                            )
+                    for ns_host in (enr.get("nameservers") or [])[:min(limit, 6)]:
+                        ns_clean = str(ns_host or "").strip().lower().rstrip(".")
+                        if ns_clean and intel_query.is_domain(ns_clean) and not detect_shared_infrastructure(ns_clean):
+                            tid_ns = ctx.upsert_asset("domain", ns_clean, next_depth, "netapi", "whois_registration")
+                            if tid_ns:
+                                ctx.add_relationship_and_observation(
+                                    src_id, tid_ns, "uses_nameserver", "whois_registration", "netapi",
+                                    "nameserver", ns_clean,
+                                    f"NetAPI nameserver {ns_clean}",
+                                    raw_ref_id=raw_ref,
+                                )
+
 
 def _pivot_from_ip(ctx: PivotExecutionContext, asset: Dict[str, Any]) -> None:
     """
@@ -2553,6 +2641,57 @@ def _pivot_from_ip(ctx: PivotExecutionContext, asset: Dict[str, Any]) -> None:
                 asset["maliciousness_context"]["greynoise_classification"] = cls_label
             if riot:
                 ctx.upsert_asset("ip", ip_val, asset["depth"], "greynoise", "asn_hosting", metadata={"greynoise_riot": True})
+
+    # 1b. NetAPI IPv4 honeypot reputation, ASN context & authenticated reverse IP (co-hosted domains)
+    if ({"asn_hosting", "reverse_ip"} & set(ctx.enabled_methods)) and intel_query.get_ip_version(ip_val) == 4 and ctx.can_use_provider("netapi", "reverse_ip") and not ctx.check_limits():
+        import netapi_service
+        st, na_ip, raw_ref = ctx.execute_provider_call(
+            "netapi", "reverse_ip", f"netapi:ip:{ip_val}",
+            lambda: netapi_service.enrich_ip(ip_val, token=ctx.keys.get("netapi_key", ""), include_auth=True),
+        )
+        if st == "ok" and isinstance(na_ip, dict):
+            if na_ip.get("listed_now") or na_ip.get("listed_ever"):
+                asset["maliciousness_context"]["netapi_status"] = na_ip.get("status", "")
+                asset["maliciousness_context"]["netapi_primary_attack"] = na_ip.get("primary_attack_type", "")
+                if na_ip.get("cves"):
+                    asset["maliciousness_context"]["netapi_cves"] = na_ip["cves"][:10]
+            if na_ip.get("asn") and "asn_hosting" in ctx.enabled_methods:
+                asn_str = f"AS{na_ip['asn']}"
+                tid_asn = ctx.upsert_asset(
+                    "asn", asn_str, next_depth, "netapi", "asn_hosting",
+                    metadata={"as_name": na_ip.get("as_name", ""), "country": na_ip.get("country", "")},
+                )
+                if tid_asn:
+                    ctx.add_relationship_and_observation(
+                        src_id, tid_asn, "announced_by_asn", "asn_hosting", "netapi",
+                        "asn", asn_str,
+                        f"NetAPI Nightwatch ASN {asn_str} ({na_ip.get('as_name', '')})",
+                        raw_ref_id=raw_ref,
+                    )
+            rip = na_ip.get("reverse_ip") or {}
+            if rip.get("available") and "reverse_ip" in ctx.enabled_methods:
+                total_cohosted = int(rip.get("total") or len(rip.get("domains") or []))
+                shared_host = total_cohosted > 50 or detect_shared_infrastructure(na_ip.get("as_name", ""))
+                asset["metadata"]["netapi_cohosted_total"] = total_cohosted
+                if shared_host:
+                    asset["metadata"]["shared_hosting"] = True
+                # Suppress runaway expansion on multi-tenant/CDN shared IPs
+                cap = min(limit, 10 if shared_host else limit)
+                for dom in (rip.get("domains") or [])[:cap]:
+                    if is_filtered_benign_domain(dom):
+                        continue
+                    tid_dom = ctx.upsert_asset(
+                        "domain", dom, next_depth, "netapi", "reverse_ip",
+                        metadata={"shared_hosting": shared_host},
+                        signal={"kind": "co_hosted_domain", "value": ip_val, "weight": 8 if shared_host else 20},
+                    )
+                    if tid_dom:
+                        ctx.add_relationship_and_observation(
+                            src_id, tid_dom, "co_hosted_domain", "reverse_ip", "netapi",
+                            "co_hosted_domain", dom,
+                            f"NetAPI reverse IP: {dom} hosted on {ip_val} (passive hosting context, total={total_cohosted})",
+                            raw_ref_id=raw_ref,
+                        )
 
     # 2. RIPEstat BGP Peers, ASN, Prefix & WHOIS Netblock context
     if ("asn_hosting" in ctx.enabled_methods or "whois_registration" in ctx.enabled_methods) and ctx.can_use_provider("ripe", "asn_hosting") and not ctx.check_limits():

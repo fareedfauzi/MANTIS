@@ -135,6 +135,11 @@ INTERVALS = {
     "threatbook_artex": 6 * 3600,
     "threatbook_csai": 6 * 3600,
     "offensive_agency": 6 * 3600,
+    "netapi_ip_active": 3600,
+    "netapi_ip_historical": 3600,
+    "netapi_domains_active": 24 * 3600,
+    "netapi_domains_historical": 24 * 3600,
+    "netapi_top1m": 24 * 3600,
 }
 
 # Display names for built-in sources. Applied to existing rows on every startup
@@ -155,6 +160,11 @@ BUILTIN_NAMES = {
     "kaspersky_phishing_domains": "Kaspersky – Phishing Domains",
     "kaspersky_botnet_domains": "Kaspersky – Botnet C2 Domains",
     "offensive_agency": "offensive.agency — Exposed AI Agents",
+    "netapi_ip_active": "NetAPI Nightwatch — Active Attacking IPs",
+    "netapi_ip_historical": "NetAPI Nightwatch — Historical Attacking IPs",
+    "netapi_domains_active": "NetAPI — Compromised Domains",
+    "netapi_domains_historical": "NetAPI — Historical Compromised Domains",
+    "netapi_top1m": "NetAPI — Top 1M Domains",
 }
 
 DEFAULT_BUILTIN_SOURCES = [
@@ -169,6 +179,11 @@ DEFAULT_BUILTIN_SOURCES = [
     ("threatbook_artex", "ThreatBook ARTEX", "https://threatbook.io/hubfs/Feeds/ARTEX.txt", 1, 0, "ip", "ThreatBook ARTEX high-confidence malicious and C2 IP feed"),
     ("threatbook_csai", "ThreatBook CyberStrikeAI", "http://threatbook.io/hubfs/Feeds/CSAI.txt", 1, 0, "ip", "ThreatBook CyberStrikeAI ip:port infrastructure feed"),
     ("offensive_agency", "offensive.agency — Exposed AI Agents", "https://www.offensive.agency/api", 1, 0, "ip,domain", "Internet-exposed offensive AI agent consoles (ARTEX, CyberStrikeAI, PentAGI, HexStrike, Hermes Agent, ...) tracked by offensive.agency, data by ONYPHE"),
+    ("netapi_ip_active", "NetAPI Nightwatch — Active Attacking IPs", "https://netapi.com/api2/?method=compromised&dataset_type=ip&format=jsonl", 1, 0, "ip", "Active honeypot attacking IPs (rolling 48h, hourly, CC BY 4.0) by NetAPI Nightwatch"),
+    ("netapi_ip_historical", "NetAPI Nightwatch — Historical Attacking IPs", "https://netapi.com/api2/?method=compromised&dataset_type=ip-all&format=jsonl", 1, 0, "ip", "Historical honeypot attacking IPs (up to 30 days, hourly, CC BY 4.0) by NetAPI Nightwatch"),
+    ("netapi_domains_active", "NetAPI — Compromised Domains", "https://netapi.com/api2/?method=compromised&dataset_type=url&format=jsonl", 1, 0, "domain", "Current compromised domains (CERT Polska phishing, sinkhole-ns, related-phishing; daily, CC BY 4.0)"),
+    ("netapi_domains_historical", "NetAPI — Historical Compromised Domains", "https://netapi.com/api2/?method=compromised&dataset_type=url-all", 1, 0, "domain", "Historical compromised domains list (daily, CC BY 4.0)"),
+    ("netapi_top1m", "NetAPI — Top 1M Domains", "https://netapi.com/netapi_top1mln.csv", 0, 0, "domain", "Optional contextual Top 1M popularity ranking (NOT a malicious feed or benign allowlist; daily)"),
 ]
 DEFAULT_BUILTIN_SOURCES += [
     (source, BUILTIN_NAMES[source], _kaspersky_url(endpoint), 1, 0, kind, "Requires TIP token with feed access")
@@ -233,6 +248,11 @@ def init_db(path: str = "") -> str:
             "UPDATE feed_sources SET name = ? WHERE id = ? AND name <> ?",
             [(name, sid, name) for sid, name in BUILTIN_NAMES.items()],
         )
+        try:
+            import netapi_service
+            netapi_service.init_netapi_tables(conn)
+        except Exception:
+            logger.exception("Failed to initialize NetAPI tables in reputation_feeds.db")
         conn.commit()
     finally:
         conn.close()
@@ -1240,6 +1260,12 @@ def refresh_offensive_agency(force: bool = False) -> dict:
     return offensive_agency.refresh(force=force)
 
 
+def refresh_netapi_feed(feed_id: str, force: bool = False) -> dict:
+    """Synchronize a logical NetAPI feed via the centralized netapi_service provider."""
+    import netapi_service
+    return netapi_service.sync_feed(feed_id, force=force)
+
+
 _HASH_LEN = {"md5": 32, "sha1": 40, "sha256": 64}
 _FEED_SPLIT = {
     "url": re.compile(r'[\s,;|\t"\'<>]+'),
@@ -1419,6 +1445,11 @@ def refresh_due(force: bool = False) -> dict:
         ("threatbook_artex", lambda: refresh_threatbook_artex(force=force)),
         ("threatbook_csai", lambda: refresh_threatbook_csai(force=force)),
         ("offensive_agency", lambda: refresh_offensive_agency(force=force)),
+        ("netapi_ip_active", lambda: refresh_netapi_feed("netapi_ip_active", force=force)),
+        ("netapi_ip_historical", lambda: refresh_netapi_feed("netapi_ip_historical", force=force)),
+        ("netapi_domains_active", lambda: refresh_netapi_feed("netapi_domains_active", force=force)),
+        ("netapi_domains_historical", lambda: refresh_netapi_feed("netapi_domains_historical", force=force)),
+        ("netapi_top1m", lambda: refresh_netapi_feed("netapi_top1m", force=force)),
     ]
     for name, fn in jobs:
         # Check if enabled in DB

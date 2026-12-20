@@ -386,6 +386,20 @@ def _source_findings(source: str, value: Dict[str, Any], facts: Dict[str, Any]) 
             found.append("Observed internet background scanning noise")
         if value.get("riot") is True:
             found.append("RIOT: known common business service")
+    elif src == "netapi":
+        if value.get("listed_now"):
+            detail = value.get("primary_attack_type") or value.get("classification_label") or value.get("block_reason") or "listed"
+            found.append(f"NetAPI active observation ({detail}; honeypot/feed telemetry, not confirmed C2)")
+        elif value.get("listed_ever"):
+            found.append(f"NetAPI historical sighting ({value.get('first_seen') or ''} -> {value.get('last_seen') or ''})")
+        if value.get("cves"):
+            found.append(f"NetAPI honeypot CVE attempts: {', '.join(str(c) for c in value['cves'][:4])}")
+        enr = value.get("enrichment") if isinstance(value.get("enrichment"), dict) else {}
+        if enr.get("available") and enr.get("hosting_ip"):
+            found.append(f"NetAPI passive hosting IP: {enr['hosting_ip']} (AS{enr.get('asn') or '?'})")
+        rip = value.get("reverse_ip") if isinstance(value.get("reverse_ip"), dict) else {}
+        if rip.get("available") and rip.get("total"):
+            found.append(f"NetAPI reverse IP: {rip['total']} co-hosted domain(s) (passive context)")
     elif src == "tip":
         lk = value.get("lookup") if isinstance(value.get("lookup"), dict) else {}
         zl = value.get("zonelookup") if isinstance(value.get("zonelookup"), dict) else {}

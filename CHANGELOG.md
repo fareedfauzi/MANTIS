@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Comprehensive NetAPI Integration** (`backend/netapi_service.py`, CC BY 4.0):
+  - Centralized NetAPI provider supporting all free keyless endpoints (`ip`, `ip-all`, `url`, `url-all`, `compromised-check`, `search-new`, `compromised-zone`, `netapi_top1mln.csv`) and optional Bearer-authenticated endpoints (`lookup-domain`, `lookup-ip`, `me`) with shared rate limiting, `Retry-After` handling, bounded streaming, single-flight caching, and atomic SQLite synchronization inside `reputation_feeds.db`.
+  - Registered 5 logical Data Feeds (`netapi_ip_active`, `netapi_ip_historical`, `netapi_domains_active`, `netapi_domains_historical`, and optional contextual `netapi_top1m`) with deduplicated active/historical IP storage and last-known-good protection.
+  - Today's Intelligence: dedicated **NetAPI — Honeypot Attack Activity** panel (unique attacking IPs, newly observed vs returning active, attack classifications, malware families, CVEs, MITRE ATT&CK links, sensors, top countries/ASNs, `24h`/`48h`/`7d`/`30d` time ranges, freshness, coverage disclosure, and CC BY 4.0 attribution); removed NetAPI duplication from Advisory & News Watch.
+  - IOC Search: native NetAPI provider for IPv4, Domain (preserving `cert-polska`, `sinkhole-ns`, `related-phishing` classifications and exact vs parent-domain matches), URL (host-reputation-only disclaimer), and Keyword (`search-new` newly registered domain leads).
+  - Vulnerability Intelligence (PoC Index): exact CVE honeypot exploitation activity correlation from nested `threats[].cve` records (independent contextual signal, never overriding CVSS/EPSS/KEV).
+  - Malware & Tools: compact **Recent Honeypot Activity (NetAPI)** section in malware detail modals matched by name and aliases.
+  - Infra Pivot & Infra Search: passive NetAPI domain/IP enrichment, ASN, nameservers, registrar, and co-hosted domain pivots with shared-infrastructure suppression.
+  - MANTIS AI & TI Case Manager: wired NetAPI into `ai_source_router`, `ai_pivot_registry`, `ai_provider_normalizers`, `agent_tools`, `ai_case_service`, `threat_assessment`, and bulk local feed matching (`POST /api/netapi/bulk-match`).
+  - Settings → API Keys: added NetAPI optional token configuration, Team Server per-user vault support, and live account tier/limits test (`POST /api/netapi/status`).
 - CLI Tools tab also lists ChatGPT / Codex (Sign-in) (desktop app). It stays in Account / OAuth too.
 - Account / OAuth tab: ChatGPT / Codex is the only direct sign-in provider. MiniMax, xAI Grok, Qwen and Anthropic are listed as not available as direct sign-in, with the reason and an API-key alternative. Anthropic prohibits third-party Claude.ai login; Qwen's OAuth free tier was discontinued on 2026-04-15; MiniMax and xAI OAuth are only available inside partner agents.
 

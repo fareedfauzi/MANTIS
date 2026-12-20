@@ -1588,9 +1588,29 @@ def search_poc(query: str, severity_filter: list = None, source_filter: list = N
     elif sort_by == "EPSS":
         results.sort(key=lambda x: (x.get("epss", 0.0) or 0.0, x.get("epss_percentile", 0.0) or 0.0, x.get("_year", 0), x.get("_num", 0)), reverse=True)
 
+    page_items = results[offset : offset + limit]
+    # Annotate matching CVEs with independent NetAPI honeypot telemetry (never overwrites CVSS/EPSS/KEV)
+    try:
+        import netapi_service
+        cve_ids = [str(e.get("cve") or "").upper() for e in page_items if e.get("cve")]
+        activity_map = netapi_service.get_cve_activity_map(cve_ids)
+        if activity_map:
+            enriched = []
+            for e in page_items:
+                cid = str(e.get("cve") or "").upper()
+                if cid in activity_map:
+                    copy_e = dict(e)
+                    copy_e["netapi_honeypot"] = activity_map[cid]
+                    enriched.append(copy_e)
+                else:
+                    enriched.append(e)
+            page_items = enriched
+    except Exception:
+        pass
+
     return {
         "total": len(results),
-        "results": results[offset : offset + limit]
+        "results": page_items
     }
 
 

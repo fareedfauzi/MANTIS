@@ -194,7 +194,8 @@
             <section class="ti-card"><div class="ti-row"><h3>Investigation notes</h3>${state.notesEditing ? '' : action('Edit notes','edit-notes')}</div>
                 <p class="ti-description">${esc(c.description || 'Add a short description of this investigation.')}</p>${noteEditor}</section>
             <section class="ti-card"><div class="ti-row"><div><h3>Indicators <span class="ti-count">${c.iocs.length}</span></h3><p class="ti-section-hint">Shared IOC records with notes specific to this case</p></div>
-                <div>${action('Bulk add','import-case')} ${action('Add IOC','add-case-ioc','','primary')}</div></div>
+                <div>${action('Match NetAPI','match-netapi')} ${action('Bulk add','import-case')} ${action('Add IOC','add-case-ioc','','primary')}</div></div>
+                <div id="ti-netapi-match-results"></div>
                 <div class="ti-table-wrap"><table><thead><tr><th>Value</th><th>Type</th><th>Assessment</th><th>Confidence</th><th>Case note</th><th></th></tr></thead>
                 <tbody>${c.iocs.map(i => `<tr><td class="ti-mono ti-value">${esc(i.value)}</td><td>${esc(i.type)}</td><td>${esc(i.assessment)}</td><td>${esc(i.confidence)}</td><td>${esc(i.note || '—')}</td><td class="ti-cell-actions">${action('Case note','edit-ioc-note',i.id)} ${action('Edit IOC','edit-ioc',i.id)} ${action('Unlink','unlink-ioc',i.id)}</td></tr>`).join('') || '<tr><td colspan="6" class="ti-empty">No indicators linked. Add one or paste a list.</td></tr>'}</tbody></table></div></section>
             <section class="ti-card"><div class="ti-row"><div><h3>Malware samples <span class="ti-count">${c.samples.length}</span></h3></div>
@@ -447,6 +448,39 @@
                     ${['Low','Medium','High'].map(value => `<option>${value}</option>`).join('')}</select></label></div>` +
                 field('Note for this case (optional)','note','', 'textarea'),
                 async form => { await json('POST', '/cases/' + state.caseId + '/iocs', Object.fromEntries(form.entries())); });
+            if (name === 'match-netapi') {
+                const box = pane.querySelector('#ti-netapi-match-results');
+                const iocs = (state.caseData && state.caseData.iocs) || [];
+                if (!iocs.length) {
+                    if (box) box.innerHTML = '<p class="ti-section-hint">No indicators in this case to match against NetAPI feeds.</p>';
+                    return;
+                }
+                if (box) box.innerHTML = '<p class="ti-section-hint">Matching case indicators against local NetAPI feeds…</p>';
+                try {
+                    const resp = await fetch(`${API_BASE}/api/netapi/bulk-match`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ iocs: iocs.map(i => ({ type: i.type, value: i.value })) }),
+                    });
+                    const res = await resp.json();
+                    const matches = res.matches || [];
+                    if (!box) return;
+                    if (!matches.length) {
+                        box.innerHTML = `<p class="ti-section-hint">Checked ${Number(res.checked || 0)} indicator(s) against local NetAPI feeds — 0 matches.</p>`;
+                        return;
+                    }
+                    box.innerHTML = `<div style="margin:8px 0;padding:10px;border-radius:8px;background:rgba(255,204,0,0.06);border:1px solid rgba(255,204,0,0.22);font-size:0.78rem;">
+                        <strong style="color:var(--accent);">NetAPI Bulk Match: ${matches.length} / ${Number(res.checked || 0)} matched</strong>
+                        <ul style="margin:6px 0 0 16px;padding:0;display:flex;flex-direction:column;gap:4px;">
+                            ${matches.map(m => `<li><code>${esc(m.value)}</code> (${esc(m.status)}) — ${esc(m.primary_attack_type || m.classification_label || m.threat_type || 'Listed')}${m.cves && m.cves.length ? ` · CVEs: ${esc(m.cves.join(', '))}` : ''} · ${esc(m.first_seen || '—')} → ${esc(m.last_seen || '—')}</li>`).join('')}
+                        </ul>
+                        <small style="color:var(--text-muted);">${esc(res.attribution || 'NetAPI Nightwatch (CC BY 4.0)')}</small>
+                    </div>`;
+                } catch (err) {
+                    if (box) box.innerHTML = `<p class="ti-section-hint" style="color:#f87171;">NetAPI bulk match failed: ${esc(err.message || err)}</p>`;
+                }
+                return;
+            }
             if (name === 'import-case' || name === 'import') {
                 const caseId = name === 'import-case' ? state.caseId : null;
                 return dialog(caseId ? 'Bulk add indicators to this case' : 'Bulk import indicators',

@@ -1060,6 +1060,122 @@ def feeds_offensive_agency_lookup(req: OffensiveAgencyLookupRequest):
     }
 
 
+class NetApiStatusRequest(BaseModel):
+    api_key: str = ""
+
+
+class NetApiLazyRequest(BaseModel):
+    kind: str  # lookup-domain | lookup-ip | search-new | compromised-zone | compromised-check
+    value: str = ""
+    netapi_key: str = ""
+    days: int = 7
+    match: str = "contains"
+    tld: str = ""
+    limit: int = 50
+    page: int = 1
+
+
+class NetApiBulkMatchRequest(BaseModel):
+    iocs: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+def _resolve_user_netapi_key(explicit_key: str, user_id: str) -> str:
+    if (explicit_key or "").strip():
+        return explicit_key.strip()
+    try:
+        user_keys = auth_service.get_all_user_api_keys(user_id, mask=False)
+        return _stored_key(user_keys, "netapi")
+    except Exception:
+        return ""
+
+
+@app.post("/api/netapi/status")
+def netapi_status(req: NetApiStatusRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Test NetAPI connectivity and return actual account tier, limits, and free/auth capabilities."""
+    import netapi_service
+    token = _resolve_user_netapi_key(req.api_key, current_user["id"])
+    res = netapi_service.account_me(token)
+    res["token_configured"] = bool(netapi_service.resolve_netapi_token(token))
+    return res
+
+
+@app.get("/api/feeds/netapi/status")
+def feeds_netapi_status():
+    """Local synchronization status for all 5 logical NetAPI feeds (no network call)."""
+    import netapi_service
+    return netapi_service.get_sync_status()
+
+
+@app.post("/api/feeds/netapi/refresh")
+def feeds_netapi_refresh(
+    feed_id: str = "netapi_ip_active",
+    force: bool = True,
+    tip_key: str = Header("", alias="x-tip-key"),
+):
+    """Manually synchronize one or all NetAPI feeds into reputation_feeds.db."""
+    import netapi_service
+    import feed_manager
+
+    if feed_id == "all":
+        results = {}
+        for fid in (
+            netapi_service.FEED_IP_ACTIVE,
+            netapi_service.FEED_IP_HISTORICAL,
+            netapi_service.FEED_DOMAINS_ACTIVE,
+            netapi_service.FEED_DOMAINS_HISTORICAL,
+        ):
+            results[fid] = netapi_service.sync_feed(fid, force=force)
+        return {"ok": any(r.get("ok") for r in results.values()), "results": results, "sources": feed_manager.get_feed_list(tip_key)}
+
+    if feed_id not in netapi_service.NETAPI_FEED_IDS:
+        raise HTTPException(status_code=400, detail=f"Unknown NetAPI feed_id: {feed_id}")
+    res = netapi_service.sync_feed(feed_id, force=force)
+    return {"ok": bool(res.get("ok")), "result": res, "sources": feed_manager.get_feed_list(tip_key)}
+
+
+@app.post("/api/netapi/lazy")
+def netapi_lazy(req: NetApiLazyRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    """On-demand NetAPI lookups (domain enrichment, reverse IP, search-new with filters, TLD zone)."""
+    import netapi_service
+    token = _resolve_user_netapi_key(req.netapi_key, current_user["id"])
+    kind = (req.kind or "").strip().lower()
+    if kind == "lookup-domain":
+        return netapi_service.lookup_domain(req.value, token=token)
+    if kind == "lookup-ip":
+        return netapi_service.lookup_ip(req.value, token=token, limit=req.limit, page=req.page)
+    if kind == "search-new":
+        return netapi_service.search_new_domains(req.value, days=req.days, match=req.match, tld=req.tld, limit=req.limit, token=token)
+    if kind == "compromised-zone":
+        return netapi_service.compromised_zone(req.tld or req.value, limit=req.limit, token=token)
+    if kind == "compromised-check":
+        return netapi_service.compromised_check(req.value, token=token)
+    raise HTTPException(status_code=400, detail=f"Unknown NetAPI lookup kind: {kind}")
+
+
+@app.get("/api/netapi/cve/{cve_id}")
+def netapi_cve_activity(cve_id: str):
+    """Exact CVE honeypot exploitation activity correlated from cached NetAPI feeds."""
+    import netapi_service
+    return netapi_service.get_cve_honeypot_activity(cve_id)
+
+
+@app.get("/api/netapi/malware")
+def netapi_malware_activity(name: str = "", aliases: str = ""):
+    """Recent NetAPI honeypot activity matching an existing malware family name and aliases."""
+    import netapi_service
+    alias_list = [a.strip() for a in (aliases or "").split(",") if a.strip()]
+    return netapi_service.get_malware_honeypot_activity(name, alias_list)
+
+
+@app.post("/api/netapi/bulk-match")
+def netapi_bulk_match(req: NetApiBulkMatchRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Bulk match case/registry IOCs against locally cached NetAPI feeds (no network I/O)."""
+    import netapi_service
+    if len(req.iocs) > 1000:
+        raise HTTPException(status_code=400, detail="At most 1,000 IOCs per bulk match request.")
+    return netapi_service.bulk_match_iocs(req.iocs)
+
+
 @app.post("/api/feeds/export")
 def feeds_export(req: FeedExportRequest, tip_key: str = Header("", alias="x-tip-key")):
     from feed_manager import export_feed_csv, get_feed_list
@@ -1226,6 +1342,7 @@ class IntelRequest(BaseModel):
 
     abuseipdb_key: str = ""
     threatcluster_key: str = ""
+    netapi_key: str = ""
     sources: list = Field(default_factory=list)  # empty = all sources
     github_repos: list = Field(default_factory=list)
 
@@ -1287,6 +1404,7 @@ INTEL_KEY_FIELDS = {
     "abusech_key": "abusech",
     "ransomlook_key": "ransomlook",
     "mnemonic_key": "mnemonic",
+    "netapi_key": "netapi",
 }
 
 
@@ -2416,7 +2534,7 @@ def query_domain(req: IntelRequest, current_user: Dict[str, Any] = Depends(get_c
     domain = normalize_domain(threat_assessment.refang_ioc(req.indicator))
     if not is_domain(domain):
         raise HTTPException(status_code=400, detail="Invalid domain format.")
-    return _intel_or_500("domain", do_domain_intel, domain, req.vt_key, req.abusech_key, req.otx_key, tip_key=req.tip_key, cb_key=req.cb_key, rwlive_key=req.rwlive_key, triage_key=req.triage_key, ha_key=req.ha_key, silentpush_key=req.silentpush_key, driftnet_key=req.driftnet_key, urlscan_key=req.urlscan_key, shodan_key=req.shodan_key, censys_key=req.censys_key, etugen_key=req.etugen_key, pulsedive_key=req.pulsedive_key, fofa_key=req.fofa_key, validin_key=req.validin_key, netlas_key=req.netlas_key, zoomeye_key=req.zoomeye_key, twitter_key=req.twitter_key, github_key=req.github_key, dnsdumpster_key=req.dnsdumpster_key, leakix_key=req.leakix_key, phishstats_key=req.phishstats_key, misp_url=req.misp_url, misp_key=req.misp_key, misp_verify_ssl=req.misp_verify_ssl, sources=req.sources, threatcluster_key=req.threatcluster_key)
+    return _intel_or_500("domain", do_domain_intel, domain, req.vt_key, req.abusech_key, req.otx_key, tip_key=req.tip_key, cb_key=req.cb_key, rwlive_key=req.rwlive_key, triage_key=req.triage_key, ha_key=req.ha_key, silentpush_key=req.silentpush_key, driftnet_key=req.driftnet_key, urlscan_key=req.urlscan_key, shodan_key=req.shodan_key, censys_key=req.censys_key, etugen_key=req.etugen_key, pulsedive_key=req.pulsedive_key, fofa_key=req.fofa_key, validin_key=req.validin_key, netlas_key=req.netlas_key, zoomeye_key=req.zoomeye_key, twitter_key=req.twitter_key, github_key=req.github_key, dnsdumpster_key=req.dnsdumpster_key, leakix_key=req.leakix_key, phishstats_key=req.phishstats_key, misp_url=req.misp_url, misp_key=req.misp_key, misp_verify_ssl=req.misp_verify_ssl, sources=req.sources, threatcluster_key=req.threatcluster_key, netapi_key=req.netapi_key)
 
 @app.post("/api/query/ip")
 def query_ip(req: IntelRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
@@ -2425,7 +2543,7 @@ def query_ip(req: IntelRequest, current_user: Dict[str, Any] = Depends(get_curre
     ip = normalize_ip(threat_assessment.refang_ioc(req.indicator))
     if not is_ip(ip):
         raise HTTPException(status_code=400, detail="Invalid IP address format. Must be IPv4 or IPv6.")
-    return _intel_or_500("ip", do_ip_intel, ip, req.vt_key, req.abusech_key, req.otx_key, tip_key=req.tip_key, cb_key=req.cb_key, threatbook_key=req.threatbook_key, triage_key=req.triage_key, ha_key=req.ha_key, silentpush_key=req.silentpush_key, driftnet_key=req.driftnet_key, urlscan_key=req.urlscan_key, shodan_key=req.shodan_key, censys_key=req.censys_key, etugen_key=req.etugen_key, pulsedive_key=req.pulsedive_key, fofa_key=req.fofa_key, validin_key=req.validin_key, netlas_key=req.netlas_key, zoomeye_key=req.zoomeye_key, twitter_key=req.twitter_key, github_key=req.github_key, abuseipdb_key=req.abuseipdb_key, greynoise_key=req.greynoise_key, leakix_key=req.leakix_key, phishstats_key=req.phishstats_key, misp_url=req.misp_url, misp_key=req.misp_key, misp_verify_ssl=req.misp_verify_ssl, sources=req.sources, threatcluster_key=req.threatcluster_key)
+    return _intel_or_500("ip", do_ip_intel, ip, req.vt_key, req.abusech_key, req.otx_key, tip_key=req.tip_key, cb_key=req.cb_key, threatbook_key=req.threatbook_key, triage_key=req.triage_key, ha_key=req.ha_key, silentpush_key=req.silentpush_key, driftnet_key=req.driftnet_key, urlscan_key=req.urlscan_key, shodan_key=req.shodan_key, censys_key=req.censys_key, etugen_key=req.etugen_key, pulsedive_key=req.pulsedive_key, fofa_key=req.fofa_key, validin_key=req.validin_key, netlas_key=req.netlas_key, zoomeye_key=req.zoomeye_key, twitter_key=req.twitter_key, github_key=req.github_key, abuseipdb_key=req.abuseipdb_key, greynoise_key=req.greynoise_key, leakix_key=req.leakix_key, phishstats_key=req.phishstats_key, misp_url=req.misp_url, misp_key=req.misp_key, misp_verify_ssl=req.misp_verify_ssl, sources=req.sources, threatcluster_key=req.threatcluster_key, netapi_key=req.netapi_key)
 
 @app.post("/api/query/url")
 def query_url(req: IntelRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
@@ -2434,7 +2552,7 @@ def query_url(req: IntelRequest, current_user: Dict[str, Any] = Depends(get_curr
     url = normalize_url(threat_assessment.refang_ioc(req.indicator))
     if not is_url(url):
         raise HTTPException(status_code=400, detail="Invalid URL format. Include http:// or https:// and preserve the full URL.")
-    return _intel_or_500("url", do_url_intel, url, req.vt_key, req.abusech_key, req.otx_key, tip_key=req.tip_key, cb_key=req.cb_key, triage_key=req.triage_key, ha_key=req.ha_key, silentpush_key=req.silentpush_key, urlscan_key=req.urlscan_key, pulsedive_key=req.pulsedive_key, twitter_key=req.twitter_key, github_key=req.github_key, phishstats_key=req.phishstats_key, misp_url=req.misp_url, misp_key=req.misp_key, misp_verify_ssl=req.misp_verify_ssl, sources=req.sources)
+    return _intel_or_500("url", do_url_intel, url, req.vt_key, req.abusech_key, req.otx_key, tip_key=req.tip_key, cb_key=req.cb_key, triage_key=req.triage_key, ha_key=req.ha_key, silentpush_key=req.silentpush_key, urlscan_key=req.urlscan_key, pulsedive_key=req.pulsedive_key, twitter_key=req.twitter_key, github_key=req.github_key, phishstats_key=req.phishstats_key, misp_url=req.misp_url, misp_key=req.misp_key, misp_verify_ssl=req.misp_verify_ssl, sources=req.sources, netapi_key=req.netapi_key)
 
 @app.post("/api/query/infra")
 def query_infra(req: IntelRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
@@ -2443,7 +2561,7 @@ def query_infra(req: IntelRequest, current_user: Dict[str, Any] = Depends(get_cu
     indicator = threat_assessment.refang_ioc(req.indicator).strip()
     if not indicator:
         raise HTTPException(status_code=400, detail="Infra search query cannot be empty.")
-    return _intel_or_500("infra", do_infra_intel, indicator, silentpush_key=req.silentpush_key, driftnet_key=req.driftnet_key, shodan_key=req.shodan_key, censys_key=req.censys_key, etugen_key=req.etugen_key, pulsedive_key=req.pulsedive_key, fofa_key=req.fofa_key, validin_key=req.validin_key, ha_key=req.ha_key, abuseipdb_key=req.abuseipdb_key, urlscan_key=req.urlscan_key, dnsdumpster_key=req.dnsdumpster_key, greynoise_key=req.greynoise_key, netlas_key=req.netlas_key, vt_key=req.vt_key, sources=req.sources)
+    return _intel_or_500("infra", do_infra_intel, indicator, silentpush_key=req.silentpush_key, driftnet_key=req.driftnet_key, shodan_key=req.shodan_key, censys_key=req.censys_key, etugen_key=req.etugen_key, pulsedive_key=req.pulsedive_key, fofa_key=req.fofa_key, validin_key=req.validin_key, ha_key=req.ha_key, abuseipdb_key=req.abuseipdb_key, urlscan_key=req.urlscan_key, dnsdumpster_key=req.dnsdumpster_key, greynoise_key=req.greynoise_key, netlas_key=req.netlas_key, vt_key=req.vt_key, sources=req.sources, netapi_key=req.netapi_key)
 
 
 class ThreatAssessmentRequest(BaseModel):
@@ -2973,6 +3091,7 @@ class InfraPivotingKeysPayload(BaseModel):
     greynoise_key: str = ""
     abusech_key: str = ""
     otx_key: str = ""
+    netapi_key: str = ""
 
 
 class InfraPivotingRunRequest(InfraPivotingKeysPayload):
@@ -3006,8 +3125,8 @@ class InfraPivotingAttributeRequest(BaseModel):
     top_n: int = 5
 
 
-def _extract_pivoting_keys(req: InfraPivotingKeysPayload) -> dict:
-    return {
+def _extract_pivoting_keys(req: InfraPivotingKeysPayload, user_id: str = "") -> dict:
+    keys = {
         "vt_key": (req.vt_key or "").strip(),
         "shodan_key": (req.shodan_key or "").strip(),
         "censys_key": (req.censys_key or "").strip(),
@@ -3019,17 +3138,29 @@ def _extract_pivoting_keys(req: InfraPivotingKeysPayload) -> dict:
         "greynoise_key": (req.greynoise_key or "").strip(),
         "abusech_key": (req.abusech_key or "").strip(),
         "otx_key": (req.otx_key or "").strip(),
+        "netapi_key": (req.netapi_key or "").strip(),
     }
+    if user_id:
+        try:
+            user_keys = auth_service.get_all_user_api_keys(user_id, mask=False)
+            for field, prov in INTEL_KEY_FIELDS.items():
+                if field in keys and not keys[field]:
+                    val = _stored_key(user_keys, prov)
+                    if val:
+                        keys[field] = val
+        except Exception:
+            pass
+    return keys
 
 
 @app.get("/api/infra-pivoting/capabilities")
-def infra_pivoting_capabilities_get():
-    return infra_pivoting_mod.get_provider_capabilities_status()
+def infra_pivoting_capabilities_get(current_user: Dict[str, Any] = Depends(get_current_user)):
+    return infra_pivoting_mod.get_provider_capabilities_status(_extract_pivoting_keys(InfraPivotingKeysPayload(), current_user["id"]))
 
 
 @app.post("/api/infra-pivoting/capabilities")
-def infra_pivoting_capabilities_post(req: InfraPivotingKeysPayload):
-    return infra_pivoting_mod.get_provider_capabilities_status(_extract_pivoting_keys(req))
+def infra_pivoting_capabilities_post(req: InfraPivotingKeysPayload, current_user: Dict[str, Any] = Depends(get_current_user)):
+    return infra_pivoting_mod.get_provider_capabilities_status(_extract_pivoting_keys(req, current_user["id"]))
 
 
 @app.post("/api/infra-pivoting/normalize")
@@ -3053,7 +3184,7 @@ def infra_pivoting_attribute(req: InfraPivotingAttributeRequest):
 
 
 @app.post("/api/infra-pivoting/run")
-def infra_pivoting_run(req: InfraPivotingRunRequest):
+def infra_pivoting_run(req: InfraPivotingRunRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
     try:
         custom_cfg = {
             "seed_type": req.seed_type,
@@ -3072,7 +3203,7 @@ def infra_pivoting_run(req: InfraPivotingRunRequest):
             seed=req.seed,
             mode=req.mode,
             custom_config=custom_cfg,
-            keys=_extract_pivoting_keys(req),
+            keys=_extract_pivoting_keys(req, current_user["id"]),
             async_execution=req.async_execution,
         )
     except ValueError as exc:
@@ -4708,13 +4839,15 @@ class KeywordRequest(BaseModel):
     twitter_key: str = ""
     github_key: str = ""
     dnsdumpster_key: str = ""
+    netapi_key: str = ""
     sources: list = Field(default_factory=list)
     github_repos: list = Field(default_factory=list)
 
     selected_sources: Optional[List[str]] = None
 
 @app.post("/api/query/keyword")
-def query_keyword(req: KeywordRequest):
+def query_keyword(req: KeywordRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    req = _populate_user_keys(req, current_user["id"])
     kw = req.keyword.strip()
     if not kw:
         raise HTTPException(status_code=400, detail="Keyword cannot be empty.")
@@ -4734,7 +4867,7 @@ def query_keyword(req: KeywordRequest):
     query_type = (req.query_type or "all").strip() or "all"
     if query_type not in allowed_query_types:
         raise HTTPException(status_code=400, detail=f"Invalid keyword query type: {query_type}")
-    return do_keyword_intel(kw, query_type, req.abusech_key, req.otx_key, req.triage_key, tip_key=req.tip_key, malshare_key=req.malshare_key, rwlive_key=req.rwlive_key, cb_key=req.cb_key, ha_key=req.ha_key, urlscan_key=req.urlscan_key, silentpush_key=req.silentpush_key, driftnet_key=req.driftnet_key, shodan_key=req.shodan_key, censys_key=req.censys_key, etugen_key=req.etugen_key, pulsedive_key=req.pulsedive_key, fofa_key=req.fofa_key, validin_key=req.validin_key, twitter_key=req.twitter_key, github_key=req.github_key, dnsdumpster_key=req.dnsdumpster_key, sources=req.sources, github_repos=req.github_repos, selected_sources=req.selected_sources)
+    return do_keyword_intel(kw, query_type, req.abusech_key, req.otx_key, req.triage_key, tip_key=req.tip_key, malshare_key=req.malshare_key, rwlive_key=req.rwlive_key, cb_key=req.cb_key, ha_key=req.ha_key, urlscan_key=req.urlscan_key, silentpush_key=req.silentpush_key, driftnet_key=req.driftnet_key, shodan_key=req.shodan_key, censys_key=req.censys_key, etugen_key=req.etugen_key, pulsedive_key=req.pulsedive_key, fofa_key=req.fofa_key, validin_key=req.validin_key, twitter_key=req.twitter_key, github_key=req.github_key, dnsdumpster_key=req.dnsdumpster_key, sources=req.sources, github_repos=req.github_repos, selected_sources=req.selected_sources, netapi_key=req.netapi_key)
 
 import requests
 
