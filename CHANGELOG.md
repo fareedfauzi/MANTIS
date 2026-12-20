@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- Settings → MANTIS AI: switching provider category no longer clears the saved model or executable path; the saved provider stays selected when it belongs to the tab.
+- Settings → MANTIS AI: "Clear Stored Key" is hidden for CLI Tools and Account / OAuth providers, which store no key.
+
 ### Changed
 - AI settings: API Endpoint URL and API Key are blank by default. The endpoint is no longer pre-filled from a provider preset; enter it and save. A saved endpoint and key are kept as before.
 - Unconfigured AI settings now default to OpenAI (API Key Based tab, with a models-list link) instead of Custom OpenAI-compatible, which has no models page. Saved settings are not changed.

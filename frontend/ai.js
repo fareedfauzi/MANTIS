@@ -3082,6 +3082,14 @@
 
         });
 
+        const hydMeta = (getProvidersList().find(p => p.id === (s.provider || 'openai')) || {});
+        const clearBtn0 = document.getElementById('ai-clear-key');
+        if (clearBtn0) {
+            const noKey = ['antigravity','claude_code','chatgpt_account','cli','opencode','copilot'].includes(hydMeta.adapter)
+                || hydMeta.id === 'chatgpt_desktop';
+            clearBtn0.style.display = noKey ? 'none' : '';
+        }
+
         const keyInput = document.getElementById('ai-key');
         if (keyInput) keyInput.dataset.clearApiKey = 'false';
 
@@ -3277,11 +3285,24 @@
 
 
 
-    function applyProviderPreset() {
+    function applyProviderPreset(opts = {}) {
 
         const meta = selectedProviderMeta();
 
         if (!meta) return;
+
+        // Switching tabs only re-lists providers. Restoring the saved provider keeps its saved
+        // model and executable path; picking a different provider starts from its own blank state.
+        const savedFor = state.settings?.provider === meta.id ? state.settings : null;
+        if (opts.fromTab && savedFor) {
+            const exeInput0 = document.getElementById('ai-exe-path');
+            const modelInput0 = document.getElementById('ai-model');
+            if (modelInput0) modelInput0.value = savedFor.model || '';
+            if (exeInput0 && savedFor.executable_path) exeInput0.value = savedFor.executable_path;
+            updateProviderHint();
+            updateModelSuggestions(meta.id);
+            return;
+        }
 
         const isCli = ['antigravity', 'claude_code', 'chatgpt_account', 'cli', 'opencode', 'copilot'].includes(meta.adapter);
         const isChatGPT = meta.id === 'chatgpt_desktop' || meta.adapter === 'chatgpt_account';
@@ -3302,6 +3323,10 @@
         }
 
         if (modelInput) modelInput.value = '';
+
+        // Clear Stored Key only applies to providers that store an API key (not CLI/SSO).
+        const clearBtn = document.getElementById('ai-clear-key');
+        if (clearBtn) clearBtn.style.display = (isCli || isChatGPT) ? 'none' : '';
 
         if (isChatGPT) {
             if (exeInput) exeInput.value = '';
@@ -3619,8 +3644,11 @@
                     catTabs.querySelectorAll('.ai-category-pill').forEach(b => b.classList.remove('active'));
                     btn.classList.add('active');
 
-                    renderProviderOptions();
-                    applyProviderPreset();
+                    // Keep the saved provider when it belongs to this tab; otherwise the first
+                    // provider in the tab is selected. A tab switch does not wipe the form.
+                    const saved = state.settings?.provider;
+                    renderProviderOptions(saved && getCategoryForProvider(saved) === cat ? saved : undefined);
+                    applyProviderPreset({ fromTab: true });
                 });
             });
         }
