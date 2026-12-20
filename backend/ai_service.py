@@ -68,6 +68,7 @@ AI_PROVIDER_PRESETS = {
         "model": "gpt-4o-mini",
         "api_key_required": True,
         "adapter": "openai_compatible",
+        "models_url": "https://developers.openai.com/api/docs/models",
     },
     "openrouter": {
         "label": "OpenRouter",
@@ -75,6 +76,7 @@ AI_PROVIDER_PRESETS = {
         "model": "deepseek/deepseek-chat",
         "api_key_required": True,
         "adapter": "openai_compatible",
+        "models_url": "https://openrouter.ai/models",
     },
     "groq": {
         "label": "Groq",
@@ -82,6 +84,7 @@ AI_PROVIDER_PRESETS = {
         "model": "llama-3.3-70b-versatile",
         "api_key_required": True,
         "adapter": "openai_compatible",
+        "models_url": "https://console.groq.com/docs/models",
     },
     "together": {
         "label": "Together AI",
@@ -89,6 +92,7 @@ AI_PROVIDER_PRESETS = {
         "model": "deepseek-ai/DeepSeek-V3",
         "api_key_required": True,
         "adapter": "openai_compatible",
+        "models_url": "https://docs.together.ai/docs/serverless-models",
     },
     "deepseek": {
         "label": "DeepSeek",
@@ -96,6 +100,7 @@ AI_PROVIDER_PRESETS = {
         "model": "deepseek-flash",
         "api_key_required": True,
         "adapter": "openai_compatible",
+        "models_url": "https://api-docs.deepseek.com/quick_start/pricing",
     },
     "mistral": {
         "label": "Mistral",
@@ -103,6 +108,7 @@ AI_PROVIDER_PRESETS = {
         "model": "mistral-small-latest",
         "api_key_required": True,
         "adapter": "openai_compatible",
+        "models_url": "https://docs.mistral.ai/models",
     },
     "xai": {
         "label": "xAI",
@@ -110,6 +116,7 @@ AI_PROVIDER_PRESETS = {
         "model": "grok-2-1212",
         "api_key_required": True,
         "adapter": "openai_compatible",
+        "models_url": "https://docs.x.ai/developers/models",
     },
     "anthropic": {
         "label": "Anthropic Claude",
@@ -117,13 +124,15 @@ AI_PROVIDER_PRESETS = {
         "model": "claude-3-7-sonnet-20250219",
         "api_key_required": True,
         "adapter": "anthropic",
+        "models_url": "https://platform.claude.com/docs/en/about-claude/models/overview",
     },
     "gemini": {
         "label": "Google Gemini",
         "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        "model": "gemini-2.5-flash",
+        "model": "gemini-3.8-flash",
         "api_key_required": True,
         "adapter": "gemini",
+        "models_url": "https://aistudio.google.com/docs/models",
     },
     "azure_openai": {
         "label": "Azure OpenAI",
@@ -131,6 +140,7 @@ AI_PROVIDER_PRESETS = {
         "model": "YOUR-DEPLOYMENT",
         "api_key_required": True,
         "adapter": "azure_openai",
+        "models_url": "https://learn.microsoft.com/en-us/azure/ai-foundry/foundry-models/concepts/models-sold-directly-by-azure",
     },
     "ollama": {
         "label": "Ollama",
@@ -138,6 +148,7 @@ AI_PROVIDER_PRESETS = {
         "model": "llama3.3",
         "api_key_required": False,
         "adapter": "ollama",
+        "models_url": "https://ollama.com/library",
     },
     "lmstudio": {
         "label": "LM Studio",
@@ -145,6 +156,7 @@ AI_PROVIDER_PRESETS = {
         "model": "local-model",
         "api_key_required": False,
         "adapter": "openai_compatible",
+        "models_url": "https://lmstudio.ai/models",
     },
     "litellm": {
         "label": "LiteLLM Proxy",
@@ -152,6 +164,7 @@ AI_PROVIDER_PRESETS = {
         "model": "deepseek-chat",
         "api_key_required": False,
         "adapter": "openai_compatible",
+        "models_url": "https://docs.litellm.ai/docs/providers",
     },
     "antigravity": {
         "label": "SSO Antigravity (agy CLI)",
@@ -425,6 +438,7 @@ def get_settings(mask: bool = True) -> Dict[str, Any]:
             "model": meta.get("model", ""),
             "api_key_required": bool(meta.get("api_key_required", True)),
             "adapter": meta.get("adapter", "openai_compatible"),
+            "models_url": meta.get("models_url", ""),
             "category": "cli_sso" if pid in {"antigravity", "chatgpt_desktop", "claude_desktop", "copilot", "opencode"} else ("local" if pid in {"ollama", "lmstudio", "litellm"} else "api_key"),
             "executable_path": detect_cli_executable(pid) or meta.get("executable_path", ""),
             "detected_executable_path": detect_cli_executable(pid) or "",

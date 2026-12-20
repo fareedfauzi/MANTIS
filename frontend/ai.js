@@ -2830,210 +2830,62 @@
 
         { id: 'claude_desktop', label: 'Claude Desktop / Claude Code CLI', endpoint: '', model: 'sonnet', api_key_required: false, adapter: 'claude_code' },
 
-        { id: 'deepseek', label: 'DeepSeek', endpoint: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', api_key_required: true, adapter: 'openai_compatible' },
+        { id: 'deepseek', label: 'DeepSeek', endpoint: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', models_url: 'https://api-docs.deepseek.com/quick_start/pricing', api_key_required: true, adapter: 'openai_compatible' },
 
-        { id: 'anthropic', label: 'Anthropic Claude', endpoint: 'https://api.anthropic.com/v1/messages', model: 'claude-3-5-sonnet-latest', api_key_required: true, adapter: 'anthropic' },
+        { id: 'anthropic', label: 'Anthropic Claude', endpoint: 'https://api.anthropic.com/v1/messages', model: 'claude-3-5-sonnet-latest', models_url: 'https://platform.claude.com/docs/en/about-claude/models/overview', api_key_required: true, adapter: 'anthropic' },
 
-        { id: 'gemini', label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', model: 'gemini-2.5-flash', api_key_required: true, adapter: 'gemini' },
+        { id: 'gemini', label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', model: 'gemini-2.5-flash', models_url: 'https://aistudio.google.com/docs/models', api_key_required: true, adapter: 'gemini' },
 
-        { id: 'openai', label: 'OpenAI', endpoint: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4o-mini', api_key_required: true, adapter: 'openai_compatible' },
+        { id: 'openai', label: 'OpenAI', endpoint: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4o-mini', models_url: 'https://developers.openai.com/api/docs/models', api_key_required: true, adapter: 'openai_compatible' },
 
-        { id: 'openrouter', label: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1/chat/completions', model: 'deepseek/deepseek-chat', api_key_required: true, adapter: 'openai_compatible' },
+        { id: 'openrouter', label: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1/chat/completions', model: 'deepseek/deepseek-chat', models_url: 'https://openrouter.ai/models', api_key_required: true, adapter: 'openai_compatible' },
 
-        { id: 'groq', label: 'Groq', endpoint: 'https://api.groq.com/openai/v1/chat/completions', model: 'llama-3.3-70b-versatile', api_key_required: true, adapter: 'openai_compatible' },
+        { id: 'groq', label: 'Groq', endpoint: 'https://api.groq.com/openai/v1/chat/completions', model: 'llama-3.3-70b-versatile', models_url: 'https://console.groq.com/docs/models', api_key_required: true, adapter: 'openai_compatible' },
 
-        { id: 'together', label: 'Together AI', endpoint: 'https://api.together.xyz/v1/chat/completions', model: 'deepseek-ai/DeepSeek-V3', api_key_required: true, adapter: 'openai_compatible' },
+        { id: 'together', label: 'Together AI', endpoint: 'https://api.together.xyz/v1/chat/completions', model: 'deepseek-ai/DeepSeek-V3', models_url: 'https://docs.together.ai/docs/serverless-models', api_key_required: true, adapter: 'openai_compatible' },
 
-        { id: 'mistral', label: 'Mistral', endpoint: 'https://api.mistral.ai/v1/chat/completions', model: 'mistral-small-latest', api_key_required: true, adapter: 'openai_compatible' },
+        { id: 'mistral', label: 'Mistral', endpoint: 'https://api.mistral.ai/v1/chat/completions', model: 'mistral-small-latest', models_url: 'https://docs.mistral.ai/models', api_key_required: true, adapter: 'openai_compatible' },
 
-        { id: 'xai', label: 'xAI', endpoint: 'https://api.x.ai/v1/chat/completions', model: 'grok-2-1212', api_key_required: true, adapter: 'openai_compatible' },
+        { id: 'xai', label: 'xAI', endpoint: 'https://api.x.ai/v1/chat/completions', model: 'grok-2-1212', models_url: 'https://docs.x.ai/developers/models', api_key_required: true, adapter: 'openai_compatible' },
 
-        { id: 'ollama', label: 'Ollama', endpoint: 'http://localhost:11434/api/chat', model: 'llama3.3', api_key_required: false, adapter: 'ollama' },
+        { id: 'ollama', label: 'Ollama', endpoint: 'http://localhost:11434/api/chat', model: 'llama3.3', models_url: 'https://ollama.com/library', api_key_required: false, adapter: 'ollama' },
 
-        { id: 'lmstudio', label: 'LM Studio', endpoint: 'http://localhost:1234/v1/chat/completions', model: 'local-model', api_key_required: false, adapter: 'openai_compatible' },
+        { id: 'lmstudio', label: 'LM Studio', endpoint: 'http://localhost:1234/v1/chat/completions', model: 'local-model', models_url: 'https://lmstudio.ai/models', api_key_required: false, adapter: 'openai_compatible' },
 
-        { id: 'litellm', label: 'LiteLLM Proxy', endpoint: 'http://localhost:4000/v1/chat/completions', model: 'deepseek-chat', api_key_required: false, adapter: 'openai_compatible' },
+        { id: 'litellm', label: 'LiteLLM Proxy', endpoint: 'http://localhost:4000/v1/chat/completions', model: 'deepseek-chat', models_url: 'https://docs.litellm.ai/docs/providers', api_key_required: false, adapter: 'openai_compatible' },
 
         { id: 'copilot', label: 'GitHub Copilot CLI', endpoint: '', model: 'default', api_key_required: false, adapter: 'copilot' },
 
         { id: 'opencode', label: 'OpenCode CLI', endpoint: '', model: 'default', api_key_required: false, adapter: 'opencode' },
 
-        { id: 'azure_openai', label: 'Azure OpenAI', endpoint: 'https://YOUR-RESOURCE.openai.azure.com/openai/deployments/YOUR-DEPLOYMENT/chat/completions?api-version=2024-06-01', model: 'YOUR-DEPLOYMENT', api_key_required: true, adapter: 'azure_openai' },
+        { id: 'azure_openai', label: 'Azure OpenAI', endpoint: 'https://YOUR-RESOURCE.openai.azure.com/openai/deployments/YOUR-DEPLOYMENT/chat/completions?api-version=2024-06-01', model: 'YOUR-DEPLOYMENT', models_url: 'https://learn.microsoft.com/en-us/azure/ai-foundry/foundry-models/concepts/models-sold-directly-by-azure', api_key_required: true, adapter: 'azure_openai' },
 
         { id: 'openai_compatible', label: 'Custom OpenAI-compatible', endpoint: 'http://localhost:8000/v1/chat/completions', model: 'default', api_key_required: false, adapter: 'openai_compatible' }
 
     ];
 
-    const PROVIDER_MODELS = {
-        gemini: [
-            'gemini-2.5-flash',
-            'gemini-2.5-pro',
-            'gemini-2.0-flash',
-            'gemini-2.0-flash-lite',
-            'gemini-1.5-flash',
-            'gemini-1.5-pro'
-        ],
-        openai: [
-            'gpt-4o-mini',
-            'gpt-4o',
-            'o3-mini',
-            'o1',
-            'o1-mini',
-            'gpt-4-turbo'
-        ],
-        anthropic: [
-            'claude-3-7-sonnet-20250219',
-            'claude-3-5-sonnet-20241022',
-            'claude-3-5-haiku-20241022',
-            'claude-3-opus-20240229'
-        ],
-        deepseek: [
-            'deepseek-flash',
-            'deepseek-v4-pro',
-            'deepseek-chat',
-            'deepseek-reasoner'
-        ],
-        groq: [
-            'llama-3.3-70b-versatile',
-            'llama-3.1-8b-instant',
-            'deepseek-r1-distill-llama-70b',
-            'qwen-2.5-32b',
-            'mixtral-8x7b-32768'
-        ],
-        openrouter: [
-            'deepseek/deepseek-flash',
-            'deepseek/deepseek-v4-pro',
-            'deepseek/deepseek-r1',
-            'deepseek/deepseek-chat',
-            'anthropic/claude-3.5-sonnet',
-            'google/gemini-2.5-flash',
-            'meta-llama/llama-3.3-70b-instruct'
-        ],
-        together: [
-            'deepseek-ai/DeepSeek-R1',
-            'deepseek-ai/DeepSeek-V3',
-            'meta-llama/Llama-3.3-70B-Instruct-Turbo',
-            'meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo',
-            'Qwen/Qwen2.5-72B-Instruct-Turbo'
-        ],
-        mistral: [
-            'mistral-large-latest',
-            'mistral-small-latest',
-            'codestral-latest',
-            'ministral-8b-latest'
-        ],
-        xai: [
-            'grok-2-1212',
-            'grok-2-vision-1212',
-            'grok-beta'
-        ],
-        ollama: [
-            'llama3.3',
-            'llama3.2',
-            'deepseek-r1',
-            'deepseek-r1:14b',
-            'deepseek-r1:8b',
-            'qwen2.5-coder',
-            'mistral'
-        ],
-        lmstudio: [
-            'local-model',
-            'deepseek-r1',
-            'llama-3.3-70b-instruct',
-            'qwen2.5-coder'
-        ],
-        litellm: [
-            'deepseek-chat',
-            'claude-3-5-sonnet',
-            'gemini-2.5-flash',
-            'llama-3.3-70b'
-        ],
-        antigravity: [
-            'gemini-3.8-flash-low',
-            'gemini-3.8-flash-medium',
-            'gemini-3.8-pro',
-            'claude-sonnet-4-6',
-            'default'
-        ],
-        chatgpt_desktop: [
-            'auto',
-            'gpt-4o',
-            'gpt-4o-mini'
-        ],
-        claude_desktop: [
-            'sonnet',
-            'opus',
-            'haiku',
-            'default'
-        ],
-        copilot: [
-            'default',
-            'claude-3.5-sonnet',
-            'gpt-4o'
-        ],
-        opencode: [
-            'default',
-            'claude-3.5-sonnet',
-            'deepseek-chat'
-        ],
-        azure_openai: [
-            'YOUR-DEPLOYMENT',
-            'gpt-4o',
-            'gpt-4o-mini'
-        ],
-        openai_compatible: [
-            'deepseek-ai/DeepSeek-V3',
-            'deepseek-ai/DeepSeek-R1',
-            'meta-llama/Llama-3.3-70B-Instruct',
-            'Qwen/Qwen2.5-72B-Instruct',
-            'mistralai/Mistral-Small-24B-Instruct-2501',
-            'default'
-        ]
-    };
-
-    function getModelsForProvider(providerId) {
-        if (PROVIDER_MODELS[providerId]) {
-            return PROVIDER_MODELS[providerId];
-        }
+    function getModelsUrlForProvider(providerId) {
         const meta = getProvidersList().find(p => p.id === providerId);
-        if (meta && meta.model) {
-            return [meta.model];
-        }
-        return ['default'];
+        return (meta && meta.models_url) || '';
     }
 
-    function updateModelSuggestions(providerId, selectedModel) {
+    function updateModelSuggestions(providerId) {
+        // MANTIS no longer suggests model IDs (provider catalogs change often and stale suggestions caused 403s).
+        // Show a link to the provider's own models list instead.
         const pId = providerId || document.getElementById('ai-provider')?.value || 'openai_compatible';
-        const models = getModelsForProvider(pId);
-        const modelInput = document.getElementById('ai-model');
-        const curVal = selectedModel || modelInput?.value || models[0] || '';
-
-        // Update datalist options for native autocomplete dropdown
-        const datalist = document.getElementById('ai-model-datalist');
-        if (datalist) {
-            datalist.innerHTML = models.map(m => `<option value="${aiEsc(m)}"></option>`).join('');
-        }
-
-        // Update interactive quick-pick pills
-        const pillsContainer = document.getElementById('ai-model-pills');
-        if (pillsContainer) {
-            pillsContainer.innerHTML = models.slice(0, 6).map(m => {
-                const isActive = m === curVal;
-                return `<button type="button" class="ai-model-pill ${isActive ? 'active' : ''}" data-model="${aiEsc(m)}">${aiEsc(m)}</button>`;
-            }).join('');
-
-            pillsContainer.querySelectorAll('.ai-model-pill').forEach(btn => {
-                btn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    const m = btn.dataset.model;
-                    if (modelInput) {
-                        modelInput.value = m;
-                        modelInput.dispatchEvent(new Event('input'));
-                    }
-                    pillsContainer.querySelectorAll('.ai-model-pill').forEach(b => b.classList.remove('active'));
-                    btn.classList.add('active');
-                });
-            });
+        const url = getModelsUrlForProvider(pId);
+        const link = document.getElementById('ai-model-models-link');
+        const empty = document.getElementById('ai-model-no-link');
+        if (link) {
+            if (url) {
+                link.href = url;
+                link.style.display = '';
+                if (empty) empty.style.display = 'none';
+            } else {
+                link.style.display = 'none';
+                link.removeAttribute('href');
+                if (empty) empty.style.display = '';
+            }
         }
     }
 
@@ -3234,7 +3086,7 @@
         if (keyInput) keyInput.dataset.clearApiKey = 'false';
 
         updateProviderHint();
-        updateModelSuggestions(s.provider || 'openai_compatible', s.model || '');
+        updateModelSuggestions(s.provider || 'openai_compatible');
         updateStatusBadge();
 
     }
@@ -3452,7 +3304,7 @@
 
         updateProviderHint();
 
-        updateModelSuggestions(meta.id, meta.model);
+        updateModelSuggestions(meta.id);
 
     }
 
@@ -3658,9 +3510,13 @@
                         <div class="ai-field">
                             <label for="ai-model">Model Identifier</label>
                             <div class="ai-model-wrapper">
-                                <input type="text" id="ai-model" list="ai-model-datalist" placeholder="Select or enter model (e.g. gemini-2.5-flash)" class="ai-mono-input" autocomplete="off">
-                                <datalist id="ai-model-datalist"></datalist>
-                                <div id="ai-model-pills" class="ai-model-pills"></div>
+                                <input type="text" id="ai-model" placeholder="Paste a model ID from the provider's models list" class="ai-mono-input" autocomplete="off">
+                                <div class="ai-model-list-hint">
+                                    <a id="ai-model-models-link" href="#" target="_blank" rel="noopener noreferrer">
+                                        <i class="fa-solid fa-arrow-up-right-from-square" style="font-size: 10px; margin-right: 4px;"></i>Open this provider's models list
+                                    </a>
+                                    <span id="ai-model-no-link" style="display: none;">Check your provider's documentation for the list of available model IDs.</span>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -3761,15 +3617,7 @@
 
         document.getElementById('ai-provider')?.addEventListener('change', applyProviderPreset);
 
-        document.getElementById('ai-model')?.addEventListener('input', (e) => {
-            const val = e.target.value.trim();
-            const pillsContainer = document.getElementById('ai-model-pills');
-            if (pillsContainer) {
-                pillsContainer.querySelectorAll('.ai-model-pill').forEach(btn => {
-                    btn.classList.toggle('active', btn.dataset.model === val);
-                });
-            }
-        });
+
 
         document.getElementById('ai-save-settings')?.addEventListener('click', () => saveSettings().catch(e => {
 

@@ -1862,6 +1862,22 @@ select option:hover {
     gap: 7px;
 }
 
+.ai-model-list-hint {
+    font-size: 0.78rem;
+    color: #94a3b8;
+    line-height: 1.4;
+}
+
+.ai-model-list-hint a {
+    color: var(--accent);
+    text-decoration: none;
+    font-weight: 500;
+}
+
+.ai-model-list-hint a:hover {
+    text-decoration: underline;
+}
+
 .ai-model-pills {
     display: flex;
     flex-wrap: wrap;
