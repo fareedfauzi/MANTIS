@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Account / OAuth tab: ChatGPT / Codex is the only direct sign-in provider. MiniMax, xAI Grok, Qwen and Anthropic are listed as not available as direct sign-in, with the reason and an API-key alternative. Anthropic prohibits third-party Claude.ai login; Qwen's OAuth free tier was discontinued on 2026-04-15; MiniMax and xAI OAuth are only available inside partner agents.
+
 ### Fixed
 - Settings → MANTIS AI: switching provider category no longer clears the saved model or executable path; the saved provider stays selected when it belongs to the tab.
 - Settings → MANTIS AI: "Clear Stored Key" is hidden for CLI Tools and Account / OAuth providers, which store no key.

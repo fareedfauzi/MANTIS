@@ -171,7 +171,7 @@ AI_PROVIDER_PRESETS = {
         "models_url": "https://antigravity.google/docs/models",
     },
     "chatgpt_desktop": {
-        "label": "ChatGPT Desktop / Account (Sign-in)",
+        "label": "ChatGPT / Codex (Sign-in)",
         "endpoint": "",
         "model": "auto",
         "api_key_required": False,
@@ -397,6 +397,23 @@ AI_PROVIDER_CATEGORIES = {
     "chatgpt_desktop": "account",
 }
 
+# Account / OAuth providers MANTIS does not connect to directly, with the reason and the
+# supported alternative. Shown in the Account / OAuth tab so the gap is explicit.
+ACCOUNT_OAUTH_UNAVAILABLE = [
+    {"id": "minimax", "label": "MiniMax (OAuth)",
+     "reason": "MiniMax OAuth is only documented inside partner agents (Hermes, OpenClaw) with their registered client. MANTIS has no MiniMax developer registration.",
+     "alternative": "Use an M Plan API key with an OpenAI-compatible endpoint (API Key Based)."},
+    {"id": "xai_oauth", "label": "xAI Grok (SuperGrok OAuth)",
+     "reason": "Grok OAuth is offered through partner integrations (Hermes, OpenCode). No public developer OAuth registration for MANTIS.",
+     "alternative": "Use an xAI API key (API Key Based, provider xAI)."},
+    {"id": "qwen_oauth", "label": "Qwen (OAuth)",
+     "reason": "The Qwen OAuth free tier was discontinued on 2026-04-15. Qwen's current sign-in is Qwen Code's own CLI flow, not a third-party integration.",
+     "alternative": "Use a Qwen Coding Plan or DashScope API key with an OpenAI-compatible endpoint."},
+    {"id": "anthropic_oauth", "label": "Anthropic Claude (Claude.ai login)",
+     "reason": "Anthropic does not permit third-party apps to offer Claude.ai login or use Free, Pro, Max, or Ultra credentials.",
+     "alternative": "Use an Anthropic API key (API Key Based, provider Anthropic Claude)."},
+]
+
 
 def provider_category(provider_id: str) -> str:
     return AI_PROVIDER_CATEGORIES.get(str(provider_id or ""), "api_key")
@@ -451,6 +468,7 @@ def get_settings(mask: bool = True) -> Dict[str, Any]:
     out = {k: v for k, v in settings.items() if k != "api_key"}
     provider_meta = AI_PROVIDER_PRESETS.get(str(settings.get("provider") or ""), AI_PROVIDER_PRESETS["openai_compatible"])
     out["api_key_set"] = bool(settings.get("api_key"))
+    out["account_unavailable"] = [dict(item) for item in ACCOUNT_OAUTH_UNAVAILABLE]
     if mask:
         out["api_key"] = MASK if settings.get("api_key") else ""
     else:

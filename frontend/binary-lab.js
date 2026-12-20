@@ -60,7 +60,7 @@
         OpenAICompatible: 'Custom OpenAI-Compatible API',
         AntigravityCLI: 'Antigravity CLI (agy session)',
         ClaudeCode: 'Claude Code CLI (claude session)',
-        ChatGPTAccount: 'ChatGPT Desktop Account (Browser SSO)',
+        ChatGPTAccount: 'ChatGPT / Codex (Sign-in)',
         OpenCode: 'OpenCode CLI',
         CopilotCLI: 'GitHub Copilot CLI'
     };

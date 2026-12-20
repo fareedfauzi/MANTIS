@@ -2826,7 +2826,7 @@
 
         { id: 'antigravity', label: 'SSO Antigravity (agy CLI)', endpoint: '', executable_path: 'C:\\Users\\hp\\AppData\\Local\\agy\\bin\\agy.exe', model: 'gemini-3.8-flash-low', models_url: 'https://antigravity.google/docs/models', api_key_required: false, adapter: 'antigravity' },
 
-        { id: 'chatgpt_desktop', label: 'ChatGPT Desktop / Account (Sign-in)', endpoint: '', model: 'auto', models_url: 'https://developers.openai.com/api/docs/models', api_key_required: false, adapter: 'chatgpt_account' },
+        { id: 'chatgpt_desktop', label: 'ChatGPT / Codex (Sign-in)', endpoint: '', model: 'auto', models_url: 'https://developers.openai.com/api/docs/models', api_key_required: false, adapter: 'chatgpt_account' },
 
         { id: 'claude_desktop', label: 'Claude Desktop / Claude Code CLI', endpoint: '', model: 'sonnet', models_url: 'https://code.claude.com/docs/en/model-config', api_key_required: false, adapter: 'claude_code' },
 
@@ -2926,6 +2926,23 @@
         return 'api_key';
     }
 
+    // Account / OAuth providers MANTIS cannot connect to directly, with reason and alternative.
+    // The list comes from the backend so the reasons stay in one place.
+    function renderAccountUnavailable() {
+        const box = document.getElementById('ai-account-unavailable');
+        if (!box) return;
+        const items = state.settings?.account_unavailable || [];
+        if (activeAiCategory !== 'account' || !items.length) {
+            box.style.display = 'none';
+            box.innerHTML = '';
+            return;
+        }
+        box.innerHTML = '<strong>Not available as direct sign-in:</strong>' + items.map(i =>
+            `<div style="margin-top: 4px;"><span>${aiEsc(i.label)}</span>: ${aiEsc(i.reason)} <em>${aiEsc(i.alternative)}</em></div>`
+        ).join('');
+        box.style.display = '';
+    }
+
     function renderProviderOptions(selectedId) {
 
         const select = document.getElementById('ai-provider');
@@ -2952,6 +2969,8 @@
         } else if (filteredProviders.length > 0) {
             select.value = filteredProviders[0].id;
         }
+
+        renderAccountUnavailable();
 
         // Sync category pills in UI
         const catTabs = document.getElementById('ai-category-tabs');
@@ -3541,6 +3560,7 @@
                         <div class="ai-field">
                             <label for="ai-provider">LLM Provider / Adapter</label>
                             <select id="ai-provider"></select>
+                            <div id="ai-account-unavailable" class="ai-model-list-hint" style="display: none;"></div>
                         </div>
                         <div class="ai-field">
                             <label for="ai-model">Model Identifier</label>

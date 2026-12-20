@@ -72,5 +72,19 @@ class ProviderCategoryTests(unittest.TestCase):
         self.assertIn("{ id: 'account', label: 'Account / OAuth'", bl)
 
 
+    def test_account_oauth_lists_unavailable_providers_with_reasons(self):
+        payload = ai.get_settings()
+        ids = {item["id"] for item in payload["account_unavailable"]}
+        self.assertEqual(ids, {"minimax", "xai_oauth", "qwen_oauth", "anthropic_oauth"})
+        for item in payload["account_unavailable"]:
+            self.assertTrue(item["reason"] and item["alternative"], item["id"])
+        # Only ChatGPT / Codex is a direct Account / OAuth connection.
+        self.assertEqual(
+            {pid for pid in ai.AI_PROVIDER_PRESETS if ai.provider_category(pid) == "account"},
+            {"chatgpt_desktop"},
+        )
+        self.assertEqual(ai.AI_PROVIDER_PRESETS["chatgpt_desktop"]["label"], "ChatGPT / Codex (Sign-in)")
+
+
 if __name__ == "__main__":
     unittest.main()
