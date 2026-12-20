@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Settings → MANTIS AI: removed the hardcoded Model Identifier suggestions (datalist and quick-pick pills). Each provider now links to its own models list instead (OpenAI, Gemini, Anthropic, DeepSeek, OpenRouter, Groq, Together, Mistral, xAI, Ollama, LM Studio, LiteLLM, Azure OpenAI).
 - Switching provider no longer pre-fills a default model ID; the user enters it.
 - The models-list link falls back to the bundled provider table so it appears even before the backend is restarted.
+- Provider ordering: OpenAI is now first in the API Key Based group and Custom OpenAI-compatible last, so switching to the API Key Based tab selects a provider that has a models-list link.
 
 ## [0.1.0]
 

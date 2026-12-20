@@ -2834,7 +2834,7 @@
 
         { id: 'anthropic', label: 'Anthropic Claude', endpoint: 'https://api.anthropic.com/v1/messages', model: 'claude-3-5-sonnet-latest', models_url: 'https://platform.claude.com/docs/en/about-claude/models/overview', api_key_required: true, adapter: 'anthropic' },
 
-        { id: 'gemini', label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', model: 'gemini-2.5-flash', models_url: 'https://aistudio.google.com/docs/models', api_key_required: true, adapter: 'gemini' },
+        { id: 'gemini', label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', model: 'gemini-3.8-flash', models_url: 'https://aistudio.google.com/docs/models', api_key_required: true, adapter: 'gemini' },
 
         { id: 'openai', label: 'OpenAI', endpoint: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4o-mini', models_url: 'https://developers.openai.com/api/docs/models', api_key_required: true, adapter: 'openai_compatible' },
 
@@ -2860,8 +2860,8 @@
 
         { id: 'azure_openai', label: 'Azure OpenAI', endpoint: 'https://YOUR-RESOURCE.openai.azure.com/openai/deployments/YOUR-DEPLOYMENT/chat/completions?api-version=2024-06-01', model: 'YOUR-DEPLOYMENT', models_url: 'https://learn.microsoft.com/en-us/azure/ai-foundry/foundry-models/concepts/models-sold-directly-by-azure', api_key_required: true, adapter: 'azure_openai' },
 
-        { id: 'openai_compatible', label: 'Custom OpenAI-compatible', endpoint: 'http://localhost:8000/v1/chat/completions', model: 'default', api_key_required: false, adapter: 'openai_compatible' }
 
+        { id: 'openai_compatible', label: 'Custom OpenAI-compatible', endpoint: 'http://localhost:8000/v1/chat/completions', model: 'default', api_key_required: false, adapter: 'openai_compatible' }
     ];
 
     function getModelsUrlForProvider(providerId) {

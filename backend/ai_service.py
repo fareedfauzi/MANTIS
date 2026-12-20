@@ -55,13 +55,6 @@ DEFAULT_SETTINGS = {
 }
 
 AI_PROVIDER_PRESETS = {
-    "openai_compatible": {
-        "label": "Custom OpenAI-compatible",
-        "endpoint": "http://localhost:8000/v1/chat/completions",
-        "model": "default",
-        "api_key_required": False,
-        "adapter": "openai_compatible",
-    },
     "openai": {
         "label": "OpenAI",
         "endpoint": "https://api.openai.com/v1/chat/completions",
@@ -201,6 +194,13 @@ AI_PROVIDER_PRESETS = {
         "model": "default",
         "api_key_required": False,
         "adapter": "opencode",
+    },
+    "openai_compatible": {
+        "label": "Custom OpenAI-compatible",
+        "endpoint": "http://localhost:8000/v1/chat/completions",
+        "model": "default",
+        "api_key_required": False,
+        "adapter": "openai_compatible",
     },
 }
 
