@@ -963,27 +963,108 @@ def threatfox_recent(abusech_key: str = "", limit: int = 12, range_mode: str = "
     return _source_result("ThreatFox", True, items)
 
 
-def urlhaus_recent(limit: int = 12, range_mode: str = "today") -> Dict[str, Any]:
+def _feed_last_updated(text: str) -> str:
+    match = re.search(r"#\s*Last updated:\s*([^#\n]+?)\s*(?:#|$)", text or "", re.M)
+    return match.group(1).strip() if match else ""
+
+
+def netapi_compromised_lane(limit: int = 8, range_mode: str = "today") -> Dict[str, Any]:
+    """NetAPI honeypot feed (JSONL, ~19 MB, rebuilt hourly). Streamed and capped; names only, no indicators."""
+    url = "https://netapi.com/api2/?method=compromised&dataset_type=ip&format=jsonl"
+    names = Counter()
+    families = {}
+    started = time.monotonic()
     try:
-        resp = requests.get("https://urlhaus.abuse.ch/downloads/csv_recent/", headers=HTTP_HEADERS, timeout=18)
+        with requests.get(url, headers=HTTP_HEADERS, timeout=(10, 25), stream=True) as resp:
+            if resp.status_code != 200:
+                return _source_result("NetAPI", True, error=f"HTTP {resp.status_code}")
+            for raw in resp.iter_lines(decode_unicode=True):
+                if time.monotonic() - started > 40:
+                    break
+                if not raw:
+                    continue
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if not _in_range(row.get("first_seen") or row.get("last_seen"), range_mode):
+                    continue
+                top = str(row.get("top_threat") or "").strip()
+                if not top:
+                    continue
+                name = top
+                family = ""
+                for threat in row.get("threats") or []:
+                    if isinstance(threat, dict) and threat.get("type") == top:
+                        name = str(threat.get("name") or top).strip() or top
+                        family = str(threat.get("family") or "")
+                        break
+                names[name] += 1
+                families.setdefault(name, family)
+    except Exception as exc:
+        return _source_result("NetAPI", True, error=str(exc))
+    items = [
+        {"name": name, "source": "NetAPI", "mentions": count, "category": families.get(name) or "Honeypot attack", "first_seen": ""}
+        for name, count in names.most_common(limit)
+    ]
+    return _source_result(
+        "NetAPI",
+        True,
+        items,
+        note="Live honeypot lane (CC BY 4.0, netapi.com). Attack names and counts only; attacker IP addresses are suppressed.",
+    )
+
+
+def _csv_rows_with_header(text: str, fallback_fields: List[str] | None = None) -> List[Dict[str, Any]]:
+    """Parse abuse.ch CSV exports. Comment lines start with '#'; a header row is used when present."""
+    lines = [line for line in text.splitlines() if line and not line.startswith("#")]
+    if not lines:
+        return []
+    first = [c.strip().strip('"').lower() for c in next(csv.reader([lines[0]]))]
+    if "url" in first or "dateadded" in first or "date_added" in first:
+        reader = csv.DictReader(io.StringIO("\n".join(lines)))
+        rows = []
+        for row in reader:
+            rows.append({str(k).strip().strip('"').lower(): v for k, v in row.items() if k is not None})
+        return rows
+    reader = csv.DictReader(io.StringIO("\n".join(lines)), fieldnames=fallback_fields)
+    return [{str(k).lower(): v for k, v in row.items()} for row in reader]
+
+
+def urlhaus_recent(limit: int = 12, range_mode: str = "today", auth_key: str = "") -> Dict[str, Any]:
+    # URLhaus legacy csv_recent was retired (HTTP 410) and file exports now need an abuse.ch Auth-Key.
+    auth_key = (auth_key or "").strip()
+    if not auth_key:
+        return _source_result("URLhaus", False, note="Add an abuse.ch Auth-Key (URLhaus file exports require one since Oct 2026).")
+    url = f"https://urlhaus-api.abuse.ch/v2/files/exports/{auth_key}/recent.csv"
+    try:
+        resp = requests.get(url, headers=HTTP_HEADERS, timeout=18)
+        if resp.status_code == 401 or resp.status_code == 403:
+            return _source_result("URLhaus", True, error=f"HTTP {resp.status_code}: Auth-Key rejected")
         if resp.status_code != 200:
             return _source_result("URLhaus", True, error=f"HTTP {resp.status_code}")
     except Exception as exc:
         return _source_result("URLhaus", True, error=str(exc))
     items = []
-    text = "\n".join(line for line in resp.text.splitlines() if line and not line.startswith("#"))
     try:
-        reader = csv.DictReader(io.StringIO(text), fieldnames=["id", "date_added", "url", "status", "last_online", "threat", "tags", "link", "reporter"])
-        for row in reader:
-            if not _in_range(row.get("date_added"), range_mode):
+        rows = _csv_rows_with_header(
+            resp.text,
+            ["id", "date_added", "url", "status", "last_online", "threat", "tags", "link", "reporter"],
+        )
+        for blob in rows:
+            added = blob.get("dateadded") or blob.get("date_added") or ""
+            if not _in_range(added, range_mode):
                 continue
+            tags = blob.get("tags") or ""
             items.append({
-                "url": row.get("url") or "",
-                "threat": row.get("threat") or "",
-                "status": row.get("status") or "",
-                "tags": [x.strip() for x in str(row.get("tags") or "").split(",") if x.strip()][:6],
-                "first_seen": row.get("date_added") or "",
-                "link": row.get("link") or "",
+                "url": blob.get("url") or "",
+                "threat": blob.get("threat") or "",
+                "status": blob.get("url_status") or blob.get("status") or "",
+                "tags": [x.strip() for x in str(tags).split(",") if x.strip()][:6],
+                "first_seen": added,
+                "link": blob.get("urlhaus_link") or blob.get("link") or "",
             })
             if len(items) >= limit:
                 break
@@ -1005,7 +1086,7 @@ def feodo_tracker_activity(limit: int = 8, range_mode: str = "today") -> Dict[st
         reader = csv.DictReader(io.StringIO(text))
         for row in reader:
             blob = {str(k).lower(): v for k, v in row.items()}
-            first_seen = blob.get("first_seen") or blob.get("first seen") or blob.get("date_added") or ""
+            first_seen = blob.get("first_seen_utc") or blob.get("first_seen") or blob.get("first seen") or blob.get("date_added") or ""
             if first_seen and not _in_range(first_seen, range_mode):
                 continue
             name = blob.get("malware") or blob.get("family") or "Feodo / botnet C2"
@@ -1027,6 +1108,7 @@ def sslbl_activity(limit: int = 8, range_mode: str = "today") -> Dict[str, Any]:
     except Exception as exc:
         return _source_result("SSLBL", True, error=str(exc))
     names = Counter()
+    feed_updated = _feed_last_updated(resp.text)
     text = "\n".join(line for line in resp.text.splitlines() if line and not line.startswith("#"))
     try:
         reader = csv.DictReader(io.StringIO(text))
@@ -1043,7 +1125,10 @@ def sslbl_activity(limit: int = 8, range_mode: str = "today") -> Dict[str, Any]:
         {"name": name, "source": "SSLBL", "mentions": count, "category": "Malware SSL infrastructure"}
         for name, count in names.most_common(limit)
     ]
-    return _source_result("SSLBL", True, items, note="Names/reasons only; SSL indicators are intentionally suppressed in Today's Intelligence.")
+    note = "Names/reasons only; SSL indicators are intentionally suppressed in Today's Intelligence."
+    if not items and feed_updated:
+        note += f" The provider's feed header says last updated {feed_updated}, so nothing falls in this range."
+    return _source_result("SSLBL", True, items, note=note)
 
 
 def tweetfeed_social_pulse(limit: int = 12, range_mode: str = "today", focus: str = "") -> Dict[str, Any]:
@@ -1615,7 +1700,7 @@ def build_dashboard(rwlive_key: str = "", limit: int = 12, filters: Dict[str, An
             "security_news": executor.submit(security_news, min(limit, 8), range_mode, country),
             "malware_samples": executor.submit(malwarebazaar_recent, keys.get("abusech_key", ""), limit, range_mode),
             "malware_iocs": executor.submit(threatfox_recent, keys.get("abusech_key", ""), limit, range_mode),
-            "malware_urls": executor.submit(urlhaus_recent, limit, range_mode),
+            "malware_urls": executor.submit(urlhaus_recent, limit, range_mode, keys.get("abusech_key", "")),
             "feodo": executor.submit(feodo_tracker_activity, min(limit, 8), range_mode),
             "sslbl": executor.submit(sslbl_activity, min(limit, 8), range_mode),
             "community": executor.submit(otx_pulses, keys.get("otx_key", ""), mention_terms, min(limit, 8)),
@@ -1623,6 +1708,7 @@ def build_dashboard(rwlive_key: str = "", limit: int = 12, filters: Dict[str, An
             "breaches": executor.submit(recent_breaches_intel, min(limit, 8), range_mode, country),
             "telegram_monitor": executor.submit(telegram_intel_lane, min(limit, 8), range_mode, country),
             "exposed_agents": executor.submit(exposed_agent_intel, min(limit, 8)),
+            "netapi_compromised": executor.submit(netapi_compromised_lane, min(limit, 8), range_mode),
         })
         source_lanes = {}
         for name, future in futures.items():

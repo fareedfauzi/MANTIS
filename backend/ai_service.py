@@ -2465,7 +2465,14 @@ class AIProvider:
             raise AIProviderError("AI provider returned malformed JSON.") from exc
 
     def _generate_gemini(self, messages: List[Dict[str, str]]) -> str:
-        endpoint = str(self.settings["endpoint"]).replace("{model}", urllib.parse.quote(str(self.settings["model"]), safe=""))
+        model_path = urllib.parse.quote(str(self.settings["model"]).strip(), safe="")
+        endpoint = str(self.settings["endpoint"])
+        if "{model}" in endpoint:
+            endpoint = endpoint.replace("{model}", model_path)
+        else:
+            # A saved endpoint may have a model baked into its path (e.g. .../models/gemini-2.5-flash:generateContent).
+            # Always use the configured model identifier so changing the model takes effect.
+            endpoint = re.sub(r"/models/[^/:]+:(generateContent|streamGenerateContent)", lambda m: f"/models/{model_path}:{m.group(1)}", endpoint, count=1)
         system_parts = [m.get("content", "") for m in messages if m.get("role") == "system"]
         contents = []
         for msg in messages:

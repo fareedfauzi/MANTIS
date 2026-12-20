@@ -10682,6 +10682,8 @@ const KEY_STORE = {
 
         addLane('exposed_agents', 'Exposed AI', 'warning');
 
+        addLane('netapi_compromised', 'NetAPI', 'warning');
+
 
 
         addLane('regional_certs', 'CERT', 'warning');
