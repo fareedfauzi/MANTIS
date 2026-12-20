@@ -151,13 +151,16 @@ def credential_status() -> Dict[str, object]:
 
 
 def launch_sign_in_terminal(executable: Optional[str] = None) -> Tuple[bool, str]:
+    import shlex
+
     exe = (executable or "").strip() or find_opencode_executable()
+    if any(ch in exe for ch in ("\n", "\r", "\x00")):
+        return False, "Invalid executable path."
 
     if sys.platform == "win32":
         try:
-            # Launch Windows Command Prompt running `opencode auth login`
             subprocess.Popen(
-                ["cmd.exe", "/K", f'"{exe}" auth login'],
+                [exe, "auth", "login"],
                 shell=False,
                 creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
             )
@@ -165,18 +168,23 @@ def launch_sign_in_terminal(executable: Optional[str] = None) -> Tuple[bool, str
         except Exception as exc:
             return False, f"Failed to launch terminal: {exc}"
     else:
-        # Linux / macOS
-        terms = ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"]
-        for term in terms:
-            if shutil.which(term):
+        quoted = f"{shlex.quote(exe)} auth login"
+        terms = [
+            (["x-terminal-emulator", "-e"], True),
+            (["gnome-terminal", "--"], False),
+            (["konsole", "-e"], False),
+            (["xterm", "-e"], True),
+        ]
+        for term_cmd, use_bash in terms:
+            if shutil.which(term_cmd[0]):
                 try:
-                    subprocess.Popen([term, "-e", f"{exe} auth login"])
-                    return True, f"Opened {term} for '{exe} auth login'."
+                    full = [*term_cmd, "bash", "-lc", f"{quoted}; exec bash"] if use_bash else [*term_cmd, exe, "auth", "login"]
+                    subprocess.Popen(full, shell=False)
+                    return True, f"Opened {term_cmd[0]} for '{exe} auth login'."
                 except Exception:
                     continue
         try:
-            # Fallback direct spawn
-            subprocess.Popen([exe, "auth", "login"])
+            subprocess.Popen([exe, "auth", "login"], shell=False)
             return True, f"Spawned '{exe} auth login'."
         except Exception as exc:
             return False, f"Failed to launch terminal: {exc}"

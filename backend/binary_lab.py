@@ -20,12 +20,29 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 import ai_case_service
+import ai_providers as _ap
 import ai_service
+import deployment_config
+from ai_providers import (
+    AISecurityError,
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_PROVIDER_ID,
+    DEFAULT_TIMEOUT_SECONDS,
+    PROVIDERS_ORDERED,
+    UnifiedAIAdapter,
+    check_config_ready,
+    discover_models as _ap_discover_models,
+    get_provider_spec,
+    oauth as _ap_oauth,
+    resolve_provider_id,
+    storage as _ap_storage,
+    test_provider_connection as _ap_test_connection,
+    to_omni_provider_id,
+)
 from omni_idb import runner
 from omni_idb.config import (
     AppSettings,
     PROVIDERS,
-    default_models_for_provider,
     detect_ghidra,
     detect_ida,
     provider_defaults,
@@ -41,7 +58,7 @@ JOBS_DIR = DATA_DIR / "jobs"
 UPLOADS_DIR = DATA_DIR / "uploads"
 OUTPUT_DIR = DATA_DIR / "output"
 RUNTIME_DIR = BASE_DIR / "omni_runtime"
-SETTINGS_PATH = DATA_DIR / "settings.json"
+SETTINGS_PATH = Path(os.environ.get("MANTIS_BINARY_LAB_SETTINGS") or (DATA_DIR / "settings.json"))
 MAX_EVENTS = 500
 MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 512
@@ -51,11 +68,15 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "ida_path": "",
     "ghidra_path": "",
     "disassembler": "ida",
-    "provider": "OpenAI",
-    "api_url": "https://api.openai.com/v1",
-    "model": "gpt-5.1",
+    "provider": DEFAULT_PROVIDER_ID,
+    "api_url": "",
+    "endpoint": "",
+    "model": "",
     "executable": "",
+    "executable_path": "",
     "api_key": "",
+    "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
+    "max_output_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
     "rename_functions": False,
     "rename_functions_with_address": False,
     "rename_variables": False,
@@ -75,12 +96,43 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "use_rename_cache": True,
     "token_budget": 0,
     "fallback_enabled": False,
-    "fallback_provider": "Ollama",
-    "fallback_api_url": "http://localhost:11434/v1",
-    "fallback_model": "llama3.2",
+    "fallback_provider": "ollama",
+    "fallback_api_url": "",
+    "fallback_model": "",
     "fallback_executable": "",
     "use_mantis_ai": True,
 }
+
+_NON_AI_ENGINE_KEYS = (
+    "ida_path",
+    "ghidra_path",
+    "disassembler",
+    "rename_functions",
+    "rename_functions_with_address",
+    "rename_variables",
+    "generate_workspace",
+    "analyze_workspace",
+    "autonomous_investigation",
+    "threat_attribution_lookup",
+    "dotnet_mode",
+    "goresym_path",
+    "ilspycmd_path",
+    "investigation_turns",
+    "recursive",
+    "batch_size",
+    "workers",
+    "low_score_rescan",
+    "cooldown_seconds",
+    "use_rename_cache",
+    "token_budget",
+    "fallback_enabled",
+    "fallback_provider",
+    "fallback_api_url",
+    "fallback_model",
+    "fallback_executable",
+)
+
+_ADMIN_ONLY_TOOL_KEYS = frozenset({"ida_path", "ghidra_path", "goresym_path", "ilspycmd_path"})
 
 _LOCK = threading.RLock()
 _CANCEL: Dict[str, threading.Event] = {}
@@ -153,17 +205,24 @@ def _write_json(path: Path, value: Any) -> None:
         temp.unlink(missing_ok=True)
 
 
-def get_settings(mask: bool = True) -> Dict[str, Any]:
+def get_settings(
+    mask: bool = True,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     _ensure_dirs()
+    resolved_scope = scope_id or _ap_storage.SCOPE_WORKSTATION
     saved = _read_json(SETTINGS_PATH, {})
     settings = {**DEFAULT_SETTINGS, **(saved if isinstance(saved, dict) else {})}
+    # Never expose any residual plaintext key from legacy JSON
+    settings["api_key"] = ""
     settings["host_platform"] = sys.platform
     settings["ilspycmd_version"] = ILSPYCMD_VERSION
     if not settings.get("ida_path"):
         detected = detect_ida()
         if not detected:
             try:
-                import deployment_config
                 disc = deployment_config.find_tool_binary("ida")
                 if disc.get("found"):
                     detected = disc["path"]
@@ -174,17 +233,12 @@ def get_settings(mask: bool = True) -> Dict[str, Any]:
         detected_ghidra = detect_ghidra()
         if not detected_ghidra:
             try:
-                import deployment_config
                 disc = deployment_config.find_tool_binary("ghidra")
                 if disc.get("found"):
                     detected_ghidra = disc["path"]
             except Exception:
                 pass
         settings["ghidra_path"] = str(detected_ghidra) if detected_ghidra else ""
-    settings["providers"] = [
-        {"id": name, "models": default_models_for_provider(name), "defaults": provider_defaults(name)}
-        for name in PROVIDERS
-    ]
     settings["engine_root"] = str(RUNTIME_DIR)
     settings["engine_available"] = (RUNTIME_DIR / "scripts" / "batch_ida_runner.py").is_file()
     settings["ida_available"] = bool(settings.get("ida_path") and Path(settings["ida_path"]).exists())
@@ -192,7 +246,6 @@ def get_settings(mask: bool = True) -> Dict[str, Any]:
         detected_ilspy = is_ilspycmd_available()
         if not detected_ilspy:
             try:
-                import deployment_config
                 disc = deployment_config.find_tool_binary("ilspycmd")
                 if disc.get("found"):
                     detected_ilspy = disc["path"]
@@ -201,50 +254,177 @@ def get_settings(mask: bool = True) -> Dict[str, Any]:
         settings["ilspycmd_path"] = str(detected_ilspy) if detected_ilspy else ""
     resolved_ghidra = resolve_ghidra_headless(settings.get("ghidra_path"))
     settings["ghidra_available"] = bool(resolved_ghidra and resolved_ghidra.exists())
-    settings["mantis_ai_available"] = bool(ai_service.get_settings(mask=False).get("available"))
-    if mask and settings.get("api_key"):
-        settings["api_key_set"] = True
-        settings["api_key"] = "••••••••"
-    else:
-        settings["api_key_set"] = bool(settings.get("api_key"))
+
+    # Unified AI profile from encrypted storage (per-scope, independent per-provider)
+    bl_state = _ap_storage.get_profile_state(resolved_scope, _ap_storage.PROFILE_BINARY_LAB)
+    use_mantis_ai = bl_state.get("inherit_from_profile") == _ap_storage.PROFILE_MANTIS_AI
+    bl_ai = ai_service.get_settings(
+        mask=mask,
+        scope_id=resolved_scope,
+        is_admin=is_admin,
+        profile_name=_ap_storage.PROFILE_BINARY_LAB,
+    )
+    mantis_ai = ai_service.get_settings(
+        mask=True,
+        scope_id=resolved_scope,
+        is_admin=is_admin,
+        profile_name=_ap_storage.PROFILE_MANTIS_AI,
+    )
+
+    settings["use_mantis_ai"] = use_mantis_ai
+    settings["mantis_ai_available"] = bool(mantis_ai.get("available"))
+    settings["mantis_ai_summary"] = {
+        "provider": mantis_ai.get("provider", ""),
+        "provider_label": mantis_ai.get("provider_label", ""),
+        "category": mantis_ai.get("category", "api_key"),
+        "auth_method": mantis_ai.get("auth_method", "api_key"),
+        "transport": mantis_ai.get("transport", "openai_compatible"),
+        "endpoint": mantis_ai.get("endpoint", ""),
+        "model": mantis_ai.get("model", ""),
+        "executable_path": mantis_ai.get("executable_path", ""),
+        "timeout_seconds": mantis_ai.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
+        "max_output_tokens": mantis_ai.get("max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
+        "available": bool(mantis_ai.get("available")),
+        "unavailable_reason": mantis_ai.get("unavailable_reason", ""),
+        "api_key_set": bool(mantis_ai.get("api_key_set")),
+        "verification": mantis_ai.get("verification") or {},
+        "account_status": mantis_ai.get("account_status"),
+        "executable_status": mantis_ai.get("executable_status"),
+    }
+
+    # Expose Binary Lab's own independent AI profile fields (never overwritten by MANTIS AI!)
+    settings["provider"] = bl_ai["provider"]
+    settings["provider_label"] = bl_ai["provider_label"]
+    settings["category"] = bl_ai["category"]
+    settings["endpoint"] = bl_ai["endpoint"]
+    settings["api_url"] = bl_ai["endpoint"]
+    settings["model"] = bl_ai["model"]
+    settings["executable"] = bl_ai["executable_path"]
+    settings["executable_path"] = bl_ai["executable_path"]
+    settings["timeout_seconds"] = bl_ai["timeout_seconds"]
+    settings["max_output_tokens"] = bl_ai["max_output_tokens"]
+    settings["api_key"] = bl_ai["api_key"]
+    settings["api_key_set"] = bl_ai["api_key_set"]
+    settings["verification"] = bl_ai["verification"]
+    settings["account_status"] = bl_ai["account_status"]
+    settings["executable_status"] = bl_ai["executable_status"]
+    settings["categories"] = bl_ai["categories"]
+    settings["providers"] = bl_ai["providers"]
+    settings["provider_configs"] = bl_ai["provider_configs"]
+    settings["account_unavailable"] = bl_ai["account_unavailable"]
+    settings["deployment"] = bl_ai["deployment"]
+    settings["ai_available"] = bool(mantis_ai.get("available") if use_mantis_ai else bl_ai.get("available"))
     return settings
 
 
-def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
-    current = get_settings(mask=False)
-    clean = dict(DEFAULT_SETTINGS)
-    for key, default in DEFAULT_SETTINGS.items():
-        if key == "api_key":
-            val = payload.get("api_key")
-            if val is not None:
-                val_str = str(val).strip()
-                if val_str == "••••••••":
-                    clean["api_key"] = current.get("api_key", "")
-                else:
-                    clean["api_key"] = val_str
-            else:
-                clean["api_key"] = current.get("api_key", "")
+def save_settings(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ap_storage.SCOPE_WORKSTATION
+    current = get_settings(mask=False, scope_id=resolved_scope, is_admin=is_admin)
+
+    # 1. Persist non-AI reverse engineering settings (host tool paths require admin in server mode)
+    clean_engine = _read_json(SETTINGS_PATH, {})
+    if not isinstance(clean_engine, dict):
+        clean_engine = {}
+
+    for key in _NON_AI_ENGINE_KEYS:
+        if key not in payload:
+            clean_engine.setdefault(key, current.get(key, DEFAULT_SETTINGS[key]))
             continue
+        if deployment_config.is_server_mode() and not is_admin and key in _ADMIN_ONLY_TOOL_KEYS:
+            if str(payload.get(key) or "").strip() != str(current.get(key) or "").strip():
+                raise AISecurityError(f"Modifying host tool path '{key}' requires administrator privileges in Team Server mode.")
+            continue
+        default = DEFAULT_SETTINGS[key]
         value = payload.get(key, current.get(key, default))
         if isinstance(default, bool):
-            clean[key] = bool(value)
+            clean_engine[key] = value.lower() == "true" if isinstance(value, str) else bool(value)
         elif isinstance(default, int):
             try:
-                clean[key] = max(1, int(value)) if key == "workers" else max(0, int(value))
+                clean_engine[key] = max(1, int(value)) if key == "workers" else max(0, int(value))
             except (TypeError, ValueError):
-                clean[key] = default
+                clean_engine[key] = default
         else:
-            clean[key] = str(value or "").strip()
-    if clean["provider"] not in PROVIDERS:
-        clean["provider"] = "OpenAI"
-    if clean["fallback_provider"] not in PROVIDERS:
-        clean["fallback_provider"] = "Ollama"
-    clean["dotnet_mode"] = clean["dotnet_mode"] if clean["dotnet_mode"] in {"skip", "decompile"} else "decompile"
-    clean["disassembler"] = clean["disassembler"] if clean.get("disassembler") in {"ida", "ghidra", "auto"} else "ida"
-    if clean["disassembler"] == "ghidra":
-        clean["autonomous_investigation"] = False
-    _write_json(SETTINGS_PATH, clean)
-    return get_settings(mask=True)
+            clean_engine[key] = str(value or "").strip()
+
+    if clean_engine.get("fallback_provider"):
+        fb = resolve_provider_id(clean_engine["fallback_provider"], strict=False)
+        clean_engine["fallback_provider"] = fb or "ollama"
+    clean_engine["dotnet_mode"] = clean_engine.get("dotnet_mode") if clean_engine.get("dotnet_mode") in {"skip", "decompile"} else "decompile"
+    clean_engine["disassembler"] = clean_engine.get("disassembler") if clean_engine.get("disassembler") in {"ida", "ghidra", "auto"} else "ida"
+    if clean_engine["disassembler"] == "ghidra":
+        clean_engine["autonomous_investigation"] = False
+
+    # Never persist plaintext API keys in settings.json
+    clean_engine.pop("api_key", None)
+    clean_engine.pop("fallback_api_key", None)
+
+    # 2. Save Binary Lab AI profile settings into encrypted storage
+    raw_use_mantis = payload.get("use_mantis_ai", current.get("use_mantis_ai", True))
+    use_mantis_ai = raw_use_mantis.lower() == "true" if isinstance(raw_use_mantis, str) else bool(raw_use_mantis)
+    clean_engine["use_mantis_ai"] = use_mantis_ai
+
+    ai_payload: Dict[str, Any] = {
+        "use_mantis_ai": use_mantis_ai,
+        "enabled": True,
+    }
+    if not use_mantis_ai:
+        ai_payload["provider"] = payload.get("provider", current.get("provider"))
+        if "endpoint" in payload or "api_url" in payload:
+            ai_payload["endpoint"] = payload.get("endpoint") if "endpoint" in payload else payload.get("api_url")
+        if "model" in payload:
+            ai_payload["model"] = payload.get("model")
+        if "executable_path" in payload or "executable" in payload:
+            ai_payload["executable_path"] = payload.get("executable_path") if "executable_path" in payload else payload.get("executable")
+        if "api_key" in payload:
+            raw_k = str(payload.get("api_key") or "").strip()
+            if raw_k and raw_k not in ("••••••••", _ap_storage.MASK):
+                ai_payload["api_key"] = raw_k
+        if payload.get("clear_api_key"):
+            ai_payload["clear_api_key"] = True
+        if "timeout_seconds" in payload:
+            ai_payload["timeout_seconds"] = payload.get("timeout_seconds")
+        if "max_output_tokens" in payload:
+            ai_payload["max_output_tokens"] = payload.get("max_output_tokens")
+
+    _ap_storage.save_profile_settings(
+        resolved_scope,
+        _ap_storage.PROFILE_BINARY_LAB,
+        ai_payload,
+        is_admin=is_admin,
+        set_active=True,
+    )
+    _write_json(SETTINGS_PATH, clean_engine)
+    return get_settings(mask=True, scope_id=resolved_scope, is_admin=is_admin)
+
+
+def clear_provider_api_key(
+    provider_id: str,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ap_storage.SCOPE_WORKSTATION
+    canonical = resolve_provider_id(provider_id, strict=True)
+    _ap_storage.clear_credential(resolved_scope, _ap_storage.PROFILE_BINARY_LAB, canonical, _ap_storage.CRED_API_KEY)
+    return get_settings(mask=True, scope_id=resolved_scope, is_admin=is_admin)
+
+
+def discover_provider_models(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ap_storage.SCOPE_WORKSTATION
+    normalized = dict(payload or {})
+    if "api_url" in normalized and "endpoint" not in normalized:
+        normalized["endpoint"] = normalized["api_url"]
+    return _ap_discover_models(resolved_scope, _ap_storage.PROFILE_BINARY_LAB, normalized, is_admin=is_admin)
 
 
 def engine_status() -> Dict[str, Any]:
@@ -372,9 +552,20 @@ def _discover_paths(paths: Iterable[str], recursive: bool) -> tuple[List[Sample]
     return samples, rejected
 
 
-def start_job(paths: Iterable[str], overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def start_job(
+    paths: Iterable[str],
+    overrides: Optional[Dict[str, Any]] = None,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     _ensure_dirs()
-    overrides = overrides if isinstance(overrides, dict) else {}
+    resolved_scope = scope_id or _ap_storage.SCOPE_WORKSTATION
+    overrides = dict(overrides) if isinstance(overrides, dict) else {}
+    if deployment_config.is_server_mode() and not is_admin:
+        for restricted_key in _ADMIN_ONLY_TOOL_KEYS | {"executable", "executable_path"}:
+            if restricted_key in overrides:
+                overrides.pop(restricted_key, None)
     raw_sandbox = overrides.get("sandbox")
     sandbox_options = dict(raw_sandbox) if isinstance(raw_sandbox, dict) else {}
     enabled = []
@@ -387,8 +578,18 @@ def start_job(paths: Iterable[str], overrides: Optional[Dict[str, Any]] = None) 
             raise ValueError(f"Configure a {label} API key before enabling its sandbox option.")
         sandbox_options[f"{source}_key"] = key.strip()
         enabled.append(source)
-    base = get_settings(mask=False)
+    base = get_settings(mask=False, scope_id=resolved_scope, is_admin=is_admin)
     effective = {key: overrides.get(key, base.get(key, default)) for key, default in DEFAULT_SETTINGS.items()}
+    effective["scope_id"] = resolved_scope
+    effective["is_admin"] = is_admin
+    if "endpoint" in overrides and "api_url" not in overrides:
+        effective["api_url"] = overrides["endpoint"]
+    if "api_url" in overrides and "endpoint" not in overrides:
+        effective["endpoint"] = overrides["api_url"]
+    if "executable_path" in overrides and "executable" not in overrides:
+        effective["executable"] = overrides["executable_path"]
+    if "executable" in overrides and "executable_path" not in overrides:
+        effective["executable_path"] = overrides["executable"]
     if effective.get("disassembler") == "ghidra":
         effective["autonomous_investigation"] = False
     samples, rejected = _discover_paths(paths, bool(effective.get("recursive", True)))
@@ -413,6 +614,7 @@ def start_job(paths: Iterable[str], overrides: Optional[Dict[str, Any]] = None) 
         })
     job = {
         "job_id": job_id,
+        "scope_id": resolved_scope,
         "status": "queued",
         "created_at": _now(),
         "updated_at": _now(),
@@ -438,13 +640,19 @@ def start_job(paths: Iterable[str], overrides: Optional[Dict[str, Any]] = None) 
     return job
 
 
-def create_job_from_uploads(files: Iterable[Any], overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def create_job_from_uploads(
+    files: Iterable[Any],
+    overrides: Optional[Dict[str, Any]] = None,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     """Stage uploaded files to disk and start a new analysis job."""
     paths = stage_uploads(files)
     if not paths:
         raise ValueError("No valid supported files could be staged from the upload.")
     try:
-        return start_job(paths, overrides)
+        return start_job(paths, overrides, scope_id=scope_id, is_admin=is_admin)
     except Exception:
         uploads_root = UPLOADS_DIR.resolve()
         for raw_path in paths:
@@ -459,135 +667,168 @@ def create_job_from_uploads(files: Iterable[Any], overrides: Optional[Dict[str, 
         raise
 
 
-def create_job_from_path(path: str, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def create_job_from_path(
+    path: str,
+    overrides: Optional[Dict[str, Any]] = None,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     """Start a new analysis job for a local host file or directory."""
     path_str = str(path or "").strip()
     if not path_str:
         raise ValueError("A valid local file or directory path is required.")
-    return start_job([path_str], overrides)
+    if deployment_config.is_server_mode():
+        resolved = Path(path_str).resolve()
+        staging_root = Path(deployment_config.STAGING_SAMPLES_DIR).resolve()
+        if resolved != staging_root and staging_root not in resolved.parents:
+            raise AISecurityError(
+                "In Team Server mode, path-based Binary Lab jobs are restricted to the server staging/samples directory."
+            )
+    return start_job([path_str], overrides, scope_id=scope_id, is_admin=is_admin)
 
 
-def _provider_profile(settings: Dict[str, Any]) -> tuple[AppSettings, str, str]:
+def resolve_ai_config(
+    settings: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Resolve the unified MANTIS AI execution config for Binary Lab.
+
+    - When `use_mantis_ai` is True: explicitly inherits the active `mantis_ai` profile
+      for the SAME `scope_id` (preserving endpoint, model, executable_path, timeout, max_output_tokens, credentials).
+    - When `use_mantis_ai` is False: uses ONLY Binary Lab's own per-provider config & credentials
+      (NEVER silently borrows MANTIS AI's credentials or unrelated env vars!).
+    """
+    resolved_scope = scope_id or str(settings.get("scope_id") or _ap_storage.SCOPE_WORKSTATION)
+    eff_admin = bool(settings.get("is_admin", True)) if is_admin is None else bool(is_admin)
+    use_mantis = bool(settings.get("use_mantis_ai", True))
+
+    if use_mantis:
+        cfg = _ap_storage.resolve_effective_config(resolved_scope, _ap_storage.PROFILE_MANTIS_AI, mask=False)
+        cfg["inherited"] = True
+        cfg["resolved_profile"] = _ap_storage.PROFILE_MANTIS_AI
+        return cfg
+
+    # Independent Binary Lab config: strictly isolated to `binary_lab` profile
+    raw_provider = settings.get("provider") or _ap_storage.get_profile_state(resolved_scope, _ap_storage.PROFILE_BINARY_LAB)["active_provider"]
+    pid = resolve_provider_id(raw_provider, strict=True)
+    spec = get_provider_spec(pid, strict=True)
+    saved = _ap_storage.get_provider_config(resolved_scope, _ap_storage.PROFILE_BINARY_LAB, pid, mask=False)
+
+    endpoint = str(
+        settings.get("endpoint")
+        if settings.get("endpoint")
+        else (settings.get("api_url") if settings.get("api_url") else saved.get("endpoint", ""))
+    ).strip() if spec.requires_endpoint else ""
+    executable_path = str(
+        settings.get("executable_path")
+        if settings.get("executable_path")
+        else (settings.get("executable") if settings.get("executable") else saved.get("executable_path", ""))
+    ).strip() if spec.requires_executable else ""
+    model = str(settings.get("model") or saved.get("model") or "").strip()
+
+    raw_key = str(settings.get("api_key") or "").strip()
+    if not spec.accepts_api_key:
+        api_key = ""
+    elif raw_key and raw_key not in ("••••••••", _ap_storage.MASK):
+        api_key = raw_key
+    else:
+        api_key = str(saved.get("api_key") or "")
+
+    return {
+        "scope_id": resolved_scope,
+        "profile_name": _ap_storage.PROFILE_BINARY_LAB,
+        "resolved_profile": _ap_storage.PROFILE_BINARY_LAB,
+        "inherited": False,
+        "enabled": True,
+        "provider": pid,
+        "endpoint": endpoint,
+        "model": model,
+        "executable_path": executable_path,
+        "timeout_seconds": int(settings.get("timeout_seconds") or saved.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS),
+        "max_output_tokens": int(settings.get("max_output_tokens") or saved.get("max_output_tokens") or DEFAULT_MAX_OUTPUT_TOKENS),
+        "api_key": api_key,
+        "api_key_set": bool(api_key),
+        "is_admin": eff_admin,
+    }
+
+
+def _to_omni_base_url(provider_id: str, endpoint: str) -> str:
+    """Convert a MANTIS full endpoint URL to the Omni IDB / Genesect URL format without losing custom hosts."""
+    url = str(endpoint or "").strip()
+    if not url:
+        return ""
+    if provider_id in ("azure_openai", "gemini", "ollama"):
+        return url
+    return re.sub(r"/(chat/completions|messages)$", "", url.rstrip("/"))
+
+
+def _provider_profile(
+    settings: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: Optional[bool] = None,
+) -> tuple[AppSettings, str, str]:
+    resolved_scope = scope_id or str(settings.get("scope_id") or _ap_storage.SCOPE_WORKSTATION)
+    eff_admin = bool(settings.get("is_admin", True)) if is_admin is None else bool(is_admin)
+    ai_cfg = resolve_ai_config(settings, scope_id=resolved_scope, is_admin=eff_admin)
+    spec = get_provider_spec(ai_cfg["provider"], strict=True)
+
     app_settings = AppSettings()
     for key in asdict(app_settings):
-        if key in settings and key != "api_keys":
+        if key in settings and key not in ("api_keys", "provider", "api_url", "model", "executable", "fallback_provider"):
             setattr(app_settings, key, settings[key])
     app_settings.output_root = str(settings.get("output_root") or "")
     app_settings.genesect_root = str(RUNTIME_DIR)
-    api_key = ""
+    app_settings.provider = to_omni_provider_id(spec.id)
+    app_settings.api_url = _to_omni_base_url(spec.id, ai_cfg.get("endpoint", "")) if spec.requires_endpoint else ""
+    app_settings.model = str(ai_cfg.get("model") or "")
+    app_settings.executable = str(ai_cfg.get("executable_path") or "") if spec.requires_executable else ""
+    api_key = str(ai_cfg.get("api_key") or "")
+
+    # Explicitly configured fallback provider (never silently borrows unrelated credentials!)
     fallback_key = ""
-    if settings.get("use_mantis_ai"):
-        mantis = ai_service.get_settings(mask=False)
-        provider_map = {
-            "openai": "OpenAI", "openai_compatible": "OpenAICompatible", "openrouter": "OpenRouter",
-            "groq": "Groq", "deepseek": "DeepSeek", "mistral": "Mistral", "anthropic": "Anthropic",
-            "gemini": "GoogleGemini", "ollama": "Ollama", "lmstudio": "LMStudio", "litellm": "OpenAICompatible",
-            "together": "OpenAICompatible", "xai": "OpenAICompatible", "azure_openai": "OpenAICompatible",
-            "antigravity": "AntigravityCLI", "antigravity_cli": "AntigravityCLI",
-            "chatgpt_desktop": "ChatGPTAccount", "chatgpt_account": "ChatGPTAccount",
-            "claude_desktop": "ClaudeCode", "claude_code": "ClaudeCode",
-            "copilot": "CopilotCLI", "copilot_cli": "CopilotCLI",
-            "opencode": "OpenCode",
-        }
-        app_settings.provider = provider_map.get(str(mantis.get("provider") or "").lower(), app_settings.provider)
-        endpoint = str(mantis.get("endpoint") or "")
-        if app_settings.provider in {"GoogleGemini", "Ollama"}:
-            app_settings.api_url = provider_defaults(app_settings.provider)[0]
-        elif app_settings.provider in {"AntigravityCLI", "ClaudeCode", "ChatGPTAccount", "CopilotCLI", "OpenCode"}:
-            app_settings.api_url = ""
-            app_settings.executable = str(mantis.get("executable") or provider_defaults(app_settings.provider)[2])
-        else:
-            app_settings.api_url = re.sub(r"/(chat/completions|messages)$", "", endpoint.rstrip("/"))
-        app_settings.model = str(mantis.get("model") or app_settings.model)
-        api_key = str(mantis.get("api_key") or "")
-    else:
-        api_key = str(settings.get("api_key") or "")
-        if api_key == "••••••••" or not api_key:
-            saved_binary_key = get_settings(mask=False).get("api_key", "")
-            if saved_binary_key:
-                api_key = saved_binary_key
-        if not api_key:
-            mantis = ai_service._settings_raw()
-            if mantis.get("api_key"):
-                api_key = mantis.get("api_key")
-            else:
-                env_keys = {
-                    "OpenAI": "OPENAI_API_KEY",
-                    "Anthropic": "ANTHROPIC_API_KEY",
-                    "DeepSeek": "DEEPSEEK_API_KEY",
-                    "GoogleGemini": "GEMINI_API_KEY",
-                    "OpenRouter": "OPENROUTER_API_KEY",
-                    "Groq": "GROQ_API_KEY",
-                    "Mistral": "MISTRAL_API_KEY",
-                }
-                api_key = os.environ.get(env_keys.get(app_settings.provider, ""), "")
+    if settings.get("fallback_enabled") and settings.get("fallback_provider"):
+        fb_pid = resolve_provider_id(settings.get("fallback_provider"), strict=False)
+        if fb_pid:
+            fb_spec = get_provider_spec(fb_pid, strict=True)
+            fb_saved = _ap_storage.get_provider_config(resolved_scope, _ap_storage.PROFILE_BINARY_LAB, fb_pid, mask=False)
+            app_settings.fallback_provider = to_omni_provider_id(fb_pid)
+            fb_ep = str(settings.get("fallback_api_url") or fb_saved.get("endpoint") or "").strip()
+            app_settings.fallback_api_url = _to_omni_base_url(fb_pid, fb_ep) if fb_spec.requires_endpoint else ""
+            app_settings.fallback_model = str(settings.get("fallback_model") or fb_saved.get("model") or "").strip()
+            app_settings.fallback_executable = str(settings.get("fallback_executable") or fb_saved.get("executable_path") or "").strip() if fb_spec.requires_executable else ""
+            fallback_key = str(fb_saved.get("api_key") or "") if fb_spec.accepts_api_key else ""
+
     return app_settings, api_key, fallback_key
 
 
-def test_provider_connection(payload: Dict[str, Any]) -> Dict[str, Any]:
-    from omni_idb.runner import _load_auth_cli_module, auth_script
-    from omni_idb.config import provider_defaults
+def test_provider_connection(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
+    """Test Binary Lab AI connection through the exact same unified adapter as MANTIS AI.
 
-    app_settings, api_key, _ = _provider_profile(payload)
-    if not payload.get("use_mantis_ai"):
-        provider = str(payload.get("provider") or "OpenAI")
-        api_url = str(payload.get("api_url") or "")
-        model = str(payload.get("model") or "")
-        executable = str(payload.get("executable") or "")
-        if not api_url and provider not in {"AntigravityCLI", "ClaudeCode", "ChatGPTAccount", "CopilotCLI", "OpenCode"}:
-            api_url = provider_defaults(provider)[0]
-        if not model:
-            model = provider_defaults(provider)[1]
-        if not executable and provider in {"AntigravityCLI", "ClaudeCode", "ChatGPTAccount", "CopilotCLI", "OpenCode"}:
-            executable = provider_defaults(provider)[2]
-
-        cfg = {
-            "provider": provider,
-            "api_url": api_url,
-            "api_key": api_key,
-            "model": model,
-            "executable": executable,
-        }
-    else:
-        cfg = {
-            "provider": app_settings.provider,
-            "api_url": app_settings.api_url,
-            "api_key": api_key,
-            "model": app_settings.model,
-            "executable": app_settings.executable,
-        }
-
-    try:
-        mod = _load_auth_cli_module(RUNTIME_DIR)
-        if mod and hasattr(mod, "test_connection"):
-            res = mod.test_connection(cfg)
-            if isinstance(res, dict):
-                return res
-    except Exception:
-        pass
-
-    script = auth_script(RUNTIME_DIR)
-    try:
-        proc = subprocess.run(
-            [sys.executable, str(script), "test-connection", "-"],
-            input=json.dumps(cfg),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=50,
-        )
-        for line in proc.stdout.splitlines():
-            try:
-                candidate = json.loads(line.strip())
-                if isinstance(candidate, dict):
-                    return candidate
-            except ValueError:
-                continue
-        err = proc.stderr.strip() or proc.stdout.strip() or "No response from test probe."
-        return {"ok": False, "message": err}
-    except Exception as exc:
-        return {"ok": False, "message": str(exc)}
+    Never saves settings, never borrows unrelated credentials, and never bypasses TLS.
+    """
+    resolved_scope = scope_id or _ap_storage.SCOPE_WORKSTATION
+    normalized = dict(payload or {})
+    if "api_url" in normalized and "endpoint" not in normalized:
+        normalized["endpoint"] = normalized["api_url"]
+    if "executable" in normalized and "executable_path" not in normalized:
+        normalized["executable_path"] = normalized["executable"]
+    if normalized.get("api_key") == "••••••••":
+        normalized["api_key"] = _ap_storage.MASK
+    return _ap_test_connection(
+        resolved_scope,
+        _ap_storage.PROFILE_BINARY_LAB,
+        normalized,
+        is_admin=is_admin,
+    )
 
 
 def _update_job(job_id: str, mutator) -> Dict[str, Any]:
@@ -1163,10 +1404,18 @@ def cancel_job(job_id: str) -> Dict[str, Any]:
     return {}
 
 
-def resume_job(job_id: str) -> Dict[str, Any]:
+def resume_job(
+    job_id: str,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     job = get_job(job_id)
     if job.get("status") in {"queued", "running", "cancelling"}:
         raise ValueError("Binary Lab job is already active.")
+    job_scope = str(job.get("scope_id") or scope_id or _ap_storage.SCOPE_WORKSTATION)
+    if deployment_config.is_server_mode() and scope_id and not is_admin and job_scope != scope_id:
+        raise AISecurityError("You do not have permission to resume another user's Binary Lab job.")
     samples = []
     for item in job.get("samples") or []:
         path = Path(str(item.get("path") or ""))
@@ -1180,9 +1429,16 @@ def resume_job(job_id: str) -> Dict[str, Any]:
     if not samples:
         raise ValueError("Original samples are unavailable; this job cannot be resumed.")
     effective = {**DEFAULT_SETTINGS, **(job.get("settings") or {})}
+    effective["scope_id"] = job_scope
+    effective["is_admin"] = is_admin
     def reset(current: Dict[str, Any]) -> None:
         current["status"] = "queued"
         current["finished_at"] = ""
+        for s in current.get("samples") or []:
+            if s.get("status") != "complete":
+                s["status"] = "queued"
+                s["stage"] = "Queued for resume"
+                s["message"] = ""
         current["summary"] = {"total": len(samples), "succeeded": 0, "failed": 0, "cancelled": False}
         _append_event(current, "resume_requested", {"message": "Resuming binary analysis from existing output."})
     updated = _update_job(job_id, reset)

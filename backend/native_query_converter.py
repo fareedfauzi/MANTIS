@@ -381,7 +381,9 @@ def improve_query(
     notes: str = "",
     custom_schema: Optional[Dict[str, Any]] = None,
     provider: Optional[str] = None,
-    model: Optional[str] = None
+    model: Optional[str] = None,
+    *,
+    scope_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Executes Stage 4: Refines or adapts an existing query, computes unified diff,
@@ -390,13 +392,15 @@ def improve_query(
     current_spec = HUNTING_PLATFORMS.get(platform.lower(), HUNTING_PLATFORMS["splunk"])
     dest_spec = HUNTING_PLATFORMS.get((target_platform or platform).lower(), current_spec)
 
-    settings = get_raw_ai_settings()
-    if provider:
-        settings["provider"] = provider
-    if model:
-        settings["model"] = model
-    settings["max_output_tokens"] = max(int(settings.get("max_output_tokens") or 0), JSON_OUTPUT_MIN_TOKENS)
-    settings["timeout_seconds"] = max(int(settings.get("timeout_seconds") or 0), JSON_OUTPUT_TIMEOUT_SECONDS)
+    try:
+        import ai_service as _ai_svc
+    except ImportError:
+        from backend import ai_service as _ai_svc
+    settings = _ai_svc._settings_raw(
+        scope_id=scope_id,
+        provider_override=provider or None,
+        model_override=model or None,
+    )
 
     if not _settings_available(settings):
         raise AIProviderError(f"AI Provider '{settings.get('provider')}' is not configured.")

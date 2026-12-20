@@ -1848,59 +1848,23 @@ def _heuristic_synthesize_parser(sample_text: str, hint_family: str = "") -> Dic
     raise ValueError("Could not automatically infer a credential pattern from the provided snippet. Configure MANTIS AI in Settings or adjust sample lines.")
 
 
-def get_mantis_ai_status() -> Dict[str, Any]:
+def get_mantis_ai_status(*, scope_id: Optional[str] = None) -> Dict[str, Any]:
     """Checks whether MANTIS AI has an active, configured provider."""
     try:
         import ai_service as ai_mod
 
-        conn = ai_mod._connect()
-        try:
-            row_count = int(conn.execute("SELECT COUNT(*) FROM ai_settings").fetchone()[0])
-        finally:
-            conn.close()
-
-        if row_count == 0:
-            return {
-                "available": False,
-                "provider": "",
-                "provider_label": "",
-                "model": "",
-                "reason": "No AI provider is configured in MANTIS AI Settings.",
-            }
-
-        raw = ai_mod._settings_raw()
-        pub = ai_mod.get_settings(mask=True)
+        pub = ai_mod.get_settings(mask=True, scope_id=scope_id)
         provider = str(pub.get("provider") or "").strip()
         provider_label = str(pub.get("provider_label") or provider or "MANTIS AI")
         model = str(pub.get("model") or "").strip()
-
-        if not pub.get("available") or not ai_mod._settings_available(raw):
-            meta = ai_mod.AI_PROVIDER_PRESETS.get(provider, {})
-            adapter = meta.get("adapter", "openai_compatible")
-            if not raw.get("enabled", True) or provider.lower() in ("", "none", "disabled"):
-                reason = "MANTIS AI is currently disabled in Settings."
-            elif adapter == "chatgpt_account":
-                reason = "Not signed in to ChatGPT Account in MANTIS AI."
-            elif adapter in {"cli", "antigravity", "claude_code", "opencode", "copilot"}:
-                reason = f"CLI executable not found for {provider_label} in MANTIS AI."
-            elif meta.get("api_key_required", True) and not raw.get("api_key"):
-                reason = f"API key is not configured for {provider_label} in MANTIS AI."
-            else:
-                reason = f"Incomplete AI configuration for {provider_label} in MANTIS AI."
-            return {
-                "available": False,
-                "provider": provider,
-                "provider_label": provider_label,
-                "model": model,
-                "reason": reason,
-            }
-
+        available = bool(pub.get("available"))
+        reason = "" if available else str(pub.get("unavailable_reason") or f"Incomplete AI configuration for {provider_label} in MANTIS AI.")
         return {
-            "available": True,
+            "available": available,
             "provider": provider,
             "provider_label": provider_label,
             "model": model,
-            "reason": "",
+            "reason": reason,
         }
     except Exception as exc:
         return {
@@ -1912,9 +1876,9 @@ def get_mantis_ai_status() -> Dict[str, Any]:
         }
 
 
-def ai_generate_parser(sample_snippet: str, hint_family: str = "") -> Dict[str, Any]:
+def ai_generate_parser(sample_snippet: str, hint_family: str = "", *, scope_id: Optional[str] = None) -> Dict[str, Any]:
     """Uses MANTIS AI to generate and test a named-group Python regex (requires configured MANTIS AI)."""
-    ai_status = get_mantis_ai_status()
+    ai_status = get_mantis_ai_status(scope_id=scope_id)
     if not ai_status.get("available"):
         raise ValueError(ai_status.get("reason") or "AI Agent Parser is disabled because no AI provider is configured in MANTIS AI.")
 
@@ -1929,7 +1893,7 @@ def ai_generate_parser(sample_snippet: str, hint_family: str = "") -> Dict[str, 
 
     try:
         import ai_service as ai_mod
-        settings = ai_mod._settings_raw()
+        settings = ai_mod._settings_raw(scope_id=scope_id)
         if ai_mod._settings_available(settings):
             model_used = str(settings.get("model") or "mantis-ai")
             system_prompt = (
@@ -1950,11 +1914,9 @@ def ai_generate_parser(sample_snippet: str, hint_family: str = "") -> Dict[str, 
             raw_out = ai_mod.AIProvider(settings).generate([
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
-            ])
-            cleaned = (raw_out or "").strip()
-            cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-            cleaned = re.sub(r"\s*```$", "", cleaned)
-            parsed_json = json.loads(cleaned)
+            ], response_format="json_object")
+            parsed_json = ai_mod.parse_structured_json(raw_out, expect_array=False)
+            ai_mod.log_audit(settings.get("model"), "credential_stealer", "ai_generate_parser", None, False, "ok", "")
             if isinstance(parsed_json, dict) and parsed_json.get("pattern"):
                 mode = parsed_json.get("mode", "block_regex")
                 if mode not in ("line_regex", "block_regex"):

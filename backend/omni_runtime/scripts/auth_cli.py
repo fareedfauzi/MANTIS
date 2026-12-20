@@ -509,21 +509,13 @@ def test_connection(cfg):
             ssl_ctx = None
 
         def _open_url(request, timeout):
-            try:
-                if ssl_ctx is not None:
-                    try:
-                        return urllib.request.urlopen(request, timeout=timeout, context=ssl_ctx)
-                    except TypeError:
-                        return urllib.request.urlopen(request, timeout=timeout)
-                return urllib.request.urlopen(request, timeout=timeout)
-            except urllib.error.URLError as err:
-                if "certificate" in str(err).lower() or "ssl" in str(err).lower():
-                    try:
-                        unverified = ssl._create_unverified_context()
-                        return urllib.request.urlopen(request, timeout=timeout, context=unverified)
-                    except Exception:
-                        pass
-                raise
+            # Strict TLS verification only — never downgrade to unverified SSL context
+            if ssl_ctx is not None:
+                try:
+                    return urllib.request.urlopen(request, timeout=timeout, context=ssl_ctx)
+                except TypeError:
+                    return urllib.request.urlopen(request, timeout=timeout)
+            return urllib.request.urlopen(request, timeout=timeout)
 
         for m_url in model_endpoints:
             try:
@@ -543,12 +535,19 @@ def test_connection(cfg):
 
         available_models = _sort_available_models(available_models)
         req_url = f"{base_url}/chat/completions"
-        probe_model = _select_probe_model(model, available_models, default_probe_map.get(provider, "gpt-5.1"))
+        probe_model = str(model or "").strip()
+        if not probe_model:
+            return {
+                "ok": False,
+                "message": f"Model identifier is required for {provider}.",
+                "model": "",
+                "available_models": available_models,
+            }
         body = {
             "model": probe_model,
             "messages": [{"role": "user", "content": "ping"}],
         }
-        if any(name in probe_model.lower() for name in ("o1", "o3", "gpt-5")):
+        if any(name in probe_model.lower() for name in ("o1", "o3", "o4", "gpt-5")):
             body["max_completion_tokens"] = 32
         else:
             body["max_tokens"] = 16
@@ -556,7 +555,7 @@ def test_connection(cfg):
         def _try_post(target_model):
             post_body = dict(body)
             post_body["model"] = target_model
-            if any(name in target_model.lower() for name in ("o1", "o3", "gpt-5")):
+            if any(name in target_model.lower() for name in ("o1", "o3", "o4", "gpt-5")):
                 post_body["max_completion_tokens"] = 32
                 post_body.pop("max_tokens", None)
             else:
@@ -581,14 +580,7 @@ def test_connection(cfg):
             return _try_post(probe_model)
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:160]
-            # If 404 / NotFound or route failure, attempt other chat-capable candidate models
-            if exc.code == 404 or "not found" in err_body.lower():
-                chat_candidates = [m for m in available_models if _is_chat_model(m) and m != probe_model]
-                for alt in chat_candidates[:3]:
-                    try:
-                        return _try_post(alt)
-                    except Exception:
-                        continue
+            # Never silently substitute another model when the configured model fails!
             return {
                 "ok": False,
                 "message": f"{provider} completion probe failed with HTTP {exc.code}: {err_body}",

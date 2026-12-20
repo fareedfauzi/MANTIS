@@ -260,7 +260,8 @@ _SERVER_MODE_PUBLIC_PATHS = {
     "/api/meta/startup-progress",
     "/api/meta/startup-status",
 }
-_SERVER_MODE_PUBLIC_PREFIXES = ("/api/auth/", "/api/ai/sso/")
+# Only MANTIS login/session endpoints are public in server mode; AI OAuth & settings MUST require auth.
+_SERVER_MODE_PUBLIC_PREFIXES = ("/api/auth/",)
 
 
 def _enforce_server_mode_auth(request: Request) -> None:
@@ -1462,76 +1463,166 @@ class TweetFeedRequest(BaseModel):
     limit: int = 50
 
 
+def _ai_user_ctx(current_user: Optional[Dict[str, Any]]) -> tuple:
+    from ai_providers import storage as _ap_storage
+    return _ap_storage.resolve_scope_id(current_user), _ap_storage.is_admin_user(current_user)
+
+
+def _raise_ai_http_error(exc: Exception, default_prefix: str = "AI operation failed") -> None:
+    if isinstance(exc, ai_mod.AISecurityError):
+        raise HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, ai_mod.AIAuthError):
+        raise HTTPException(status_code=401, detail=str(exc))
+    if isinstance(exc, ai_mod.AIRateLimitError):
+        raise HTTPException(status_code=429, detail=str(exc))
+    if isinstance(exc, ai_mod.AITimeoutError) or isinstance(exc, TimeoutError):
+        raise HTTPException(status_code=504, detail=str(exc))
+    if isinstance(exc, ai_mod.AICancelledError):
+        raise HTTPException(status_code=499, detail=str(exc))
+    if isinstance(exc, ai_mod.AIUnavailable) or isinstance(exc, ValueError):
+        raise HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, ai_mod.AIProviderError):
+        raise HTTPException(status_code=502, detail=str(exc))
+    raise HTTPException(status_code=500, detail=f"{default_prefix}: {str(exc)}")
+
+
 @app.get("/api/ai/settings")
-def ai_settings_get():
-    return ai_mod.get_settings(mask=True)
+def ai_settings_get(current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
+    return ai_mod.get_settings(mask=True, scope_id=scope_id, is_admin=is_admin)
 
 
 @app.post("/api/ai/settings")
-def ai_settings_save(req: dict):
+def ai_settings_save(req: dict, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.save_settings(req or {})
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        return ai_mod.save_settings(req or {}, scope_id=scope_id, is_admin=is_admin)
     except Exception as e:
-        logger.exception("MANTIS AI settings save failed")
-        raise HTTPException(status_code=500, detail="MANTIS AI settings save failed. Check backend logs for diagnostics.")
+        if not isinstance(e, (ValueError, ai_mod.AISecurityError, ai_mod.AIUnavailable)):
+            logger.exception("MANTIS AI settings save failed")
+        _raise_ai_http_error(e, "MANTIS AI settings save failed")
+
+
+@app.post("/api/ai/credentials/clear")
+def ai_credentials_clear(req: Optional[dict] = None, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
+    body = req or {}
+    provider = str(body.get("provider") or "").strip()
+    profile_name = str(body.get("profile") or "mantis_ai").strip()
+    if profile_name not in ("mantis_ai", "binary_lab"):
+        raise HTTPException(status_code=400, detail="Invalid AI profile name.")
+    if not provider:
+        raise HTTPException(status_code=400, detail="Provider is required.")
+    try:
+        return ai_mod.clear_provider_api_key(provider, scope_id=scope_id, is_admin=is_admin, profile_name=profile_name)
+    except Exception as e:
+        _raise_ai_http_error(e, "Failed to clear credential")
+
+
+@app.post("/api/ai/models/discover")
+def ai_models_discover(req: Optional[dict] = None, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
+    try:
+        return ai_mod.discover_provider_models(req or {}, scope_id=scope_id, is_admin=is_admin)
+    except Exception as e:
+        _raise_ai_http_error(e, "Model discovery failed")
 
 
 @app.post("/api/ai/test")
-def ai_test_connection(req: Optional[dict] = None):
+def ai_test_connection(req: Optional[dict] = None, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.test_connection(req or None)
-    except ai_mod.AIUnavailable as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except TimeoutError as e:
-        raise HTTPException(status_code=504, detail=str(e))
-    except ai_mod.AIProviderError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        return ai_mod.test_connection(req or None, scope_id=scope_id, is_admin=is_admin)
     except Exception as e:
-        logger.exception("AI test connection failed")
-        raise HTTPException(status_code=500, detail=f"AI connection test failed: {str(e)}")
+        if not isinstance(e, (ValueError, ai_mod.AIUnavailable, ai_mod.AIAuthError, ai_mod.AIRateLimitError, ai_mod.AISecurityError, ai_mod.AIProviderError, TimeoutError)):
+            logger.exception("AI test connection failed")
+        _raise_ai_http_error(e, "AI connection test failed")
 
 
 @app.get("/api/ai/detect-exe")
-def ai_detect_exe(provider: str = "antigravity"):
-    path = ai_mod.detect_cli_executable(provider)
-    if path:
-        return {"found": True, "path": path, "provider": provider}
-    return {"found": False, "path": "", "provider": provider}
+def ai_detect_exe(
+    provider: str = "antigravity",
+    path: str = "",
+    include_version: bool = False,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    _, is_admin = _ai_user_ctx(current_user)
+    if deployment_config.is_server_mode() and not is_admin:
+        raise HTTPException(status_code=403, detail="CLI executable detection requires administrator privileges in Team Server mode.")
+    res = ai_mod.validate_cli_executable(provider, custom_path=path, include_version=include_version)
+    return {
+        "found": bool(res.get("executable_found")),
+        "executable_found": bool(res.get("executable_found")),
+        "path": res.get("path", ""),
+        "detected_path": res.get("detected_path", ""),
+        "source": res.get("source", ""),
+        "version": res.get("version", ""),
+        "error": res.get("error", ""),
+        "provider": res.get("provider", provider),
+    }
 
 
+def _resolve_oauth_profile(profile: str) -> str:
+    p = str(profile or "mantis_ai").strip().lower()
+    return "binary_lab" if p == "binary_lab" else "mantis_ai"
+
+
+@app.get("/api/ai/oauth/status")
 @app.get("/api/ai/sso/status")
-def ai_sso_status(provider: str = "chatgpt_desktop"):
-    return ai_mod.get_sso_status(provider)
+def ai_sso_status(
+    provider: str = "chatgpt_oauth",
+    profile: str = "mantis_ai",
+    path: str = "",
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    scope_id, is_admin = _ai_user_ctx(current_user)
+    canonical = ai_mod.resolve_provider_id(provider or "chatgpt_oauth", strict=False) or provider
+    spec = ai_mod.get_provider_spec(canonical, strict=False)
+    if spec and spec.requires_executable and deployment_config.is_server_mode() and not is_admin:
+        raise HTTPException(status_code=403, detail="CLI status check requires administrator privileges in Team Server mode.")
+    return ai_mod.get_sso_status(
+        canonical,
+        scope_id=scope_id,
+        profile_name=_resolve_oauth_profile(profile),
+        custom_path=path,
+    )
 
 
+@app.post("/api/ai/oauth/connect")
 @app.post("/api/ai/sso/signin")
-async def ai_sso_signin(req: Optional[dict] = None):
+async def ai_sso_signin(req: Optional[dict] = None, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, _ = _ai_user_ctx(current_user)
     req = req or {}
-    provider = req.get("provider", "chatgpt_desktop")
-    if provider == "chatgpt_desktop":
-        # Refuse immediately on a host with no desktop session instead of
-        # holding the request open for the full sign-in timeout.
+    canonical = ai_mod.resolve_provider_id(req.get("provider") or "chatgpt_oauth", strict=False)
+    profile_name = _resolve_oauth_profile(req.get("profile") or "mantis_ai")
+    if canonical == "chatgpt_oauth":
         unsupported = ai_mod.sso_signin_unsupported_reason()
         if unsupported:
             raise HTTPException(status_code=400, detail=unsupported)
         try:
-            res = await asyncio.to_thread(ai_mod.sign_in_chatgpt, 180)
+            res = await asyncio.to_thread(
+                ai_mod.sign_in_chatgpt,
+                180,
+                scope_id=scope_id,
+                profile_name=profile_name,
+            )
             return {"ok": True, "data": res}
         except Exception as e:
-            logger.exception("ChatGPT SSO sign-in failed")
-            raise HTTPException(status_code=400, detail=str(e))
-    raise HTTPException(status_code=400, detail=f"SSO signin not supported for provider '{provider}'")
+            logger.exception("ChatGPT OAuth sign-in failed")
+            _raise_ai_http_error(e, "ChatGPT OAuth sign-in failed")
+    raise HTTPException(status_code=400, detail=f"Direct OAuth sign-in is not supported for provider '{req.get('provider')}'")
 
 
+@app.post("/api/ai/oauth/disconnect")
 @app.post("/api/ai/sso/signout")
-def ai_sso_signout(req: Optional[dict] = None):
+def ai_sso_signout(req: Optional[dict] = None, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, _ = _ai_user_ctx(current_user)
     req = req or {}
-    provider = req.get("provider", "chatgpt_desktop")
-    if provider == "chatgpt_desktop":
-        return ai_mod.sign_out_chatgpt()
-    return {"ok": True, "signed_in": False}
+    canonical = ai_mod.resolve_provider_id(req.get("provider") or "chatgpt_oauth", strict=False)
+    profile_name = _resolve_oauth_profile(req.get("profile") or "mantis_ai")
+    if canonical == "chatgpt_oauth":
+        return ai_mod.sign_out_chatgpt(scope_id=scope_id, profile_name=profile_name)
+    return {"ok": True, "connected": False, "signed_in": False}
 
 
 _DASH_BUILD_LOCK = threading.Semaphore(1)
@@ -2063,25 +2154,13 @@ def download_vt_samples_zip(req: VTSampleZipRequest):
 
 @app.post("/api/ai/chat")
 def ai_chat(req: AiChatRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
-    user_ai_key = ""
-    user_id = current_user.get("id") if isinstance(current_user, dict) else ""
-    if user_id:
-        try:
-            user_keys = auth_service.get_all_user_api_keys(user_id, mask=False)
-            user_ai_key = user_keys.get("ai") or user_keys.get("deepseek") or user_keys.get("openai") or user_keys.get("gemini") or ""
-        except Exception:
-            pass
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.chat(req.dict(), user_api_key=user_ai_key)
-    except ai_mod.AIUnavailable as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except TimeoutError as e:
-        raise HTTPException(status_code=504, detail=str(e))
-    except ai_mod.AIProviderError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        return ai_mod.chat(req.dict(), scope_id=scope_id, is_admin=is_admin)
     except Exception as e:
-        logger.exception("MANTIS AI chat failed")
-        raise HTTPException(status_code=500, detail="MANTIS AI chat failed. Check backend logs for diagnostics.")
+        if not isinstance(e, (ai_mod.AIUnavailable, ai_mod.AIAuthError, ai_mod.AIRateLimitError, ai_mod.AIProviderError, TimeoutError)):
+            logger.exception("MANTIS AI chat failed")
+        _raise_ai_http_error(e, "MANTIS AI chat failed")
 
 
 @app.post("/api/ai/tool/execute")
@@ -2192,20 +2271,14 @@ def ai_case_report(case_id: str):
 
 
 @app.post("/api/ai/agent/start")
-def ai_agent_start(req: AiAgentStartRequest):
+def ai_agent_start(req: AiAgentStartRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.start_agent(req.dict())
-    except ai_mod.AIUnavailable as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except TimeoutError as e:
-        raise HTTPException(status_code=504, detail=str(e))
-    except ai_mod.AIProviderError as e:
-        raise HTTPException(status_code=502, detail=str(e))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        return ai_mod.start_agent(req.dict(), scope_id=scope_id, is_admin=is_admin)
     except Exception as e:
-        logger.exception("MANTIS AI agent start failed")
-        raise HTTPException(status_code=500, detail="MANTIS AI agent start failed. Check backend logs for diagnostics.")
+        if not isinstance(e, (ai_mod.AIUnavailable, ai_mod.AIProviderError, ValueError, TimeoutError)):
+            logger.exception("MANTIS AI agent start failed")
+        _raise_ai_http_error(e, "MANTIS AI agent start failed")
 
 
 @app.post("/api/ai/agent/next")
@@ -2243,9 +2316,10 @@ def ai_agent_status(agent_run_id: str):
 
 
 @app.post("/api/ai/correlation/compare")
-def ai_correlation_compare(req: AiCorrelationRequest):
+def ai_correlation_compare(req: AiCorrelationRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.compare_correlation(req.dict())
+        return ai_mod.compare_correlation(req.dict(), scope_id=scope_id, is_admin=is_admin)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -2265,9 +2339,10 @@ def ai_correlation_mark(req: AiCorrelationMarkRequest):
 
 
 @app.post("/api/ai/attribution/assess")
-def ai_attribution_assess(req: AiAttributionRequest):
+def ai_attribution_assess(req: AiAttributionRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.assess_attribution(req.dict())
+        return ai_mod.assess_attribution(req.dict(), scope_id=scope_id, is_admin=is_admin)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -2276,9 +2351,10 @@ def ai_attribution_assess(req: AiAttributionRequest):
 
 
 @app.post("/api/ai/yara/explain")
-def ai_yara_explain(req: AiYaraRequest):
+def ai_yara_explain(req: AiYaraRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.yara_explain(req.dict())
+        return ai_mod.yara_explain(req.dict(), scope_id=scope_id, is_admin=is_admin)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -2287,9 +2363,10 @@ def ai_yara_explain(req: AiYaraRequest):
 
 
 @app.post("/api/ai/yara/analyze-error")
-def ai_yara_analyze_error(req: AiYaraRequest):
+def ai_yara_analyze_error(req: AiYaraRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.yara_analyze_error(req.dict())
+        return ai_mod.yara_analyze_error(req.dict(), scope_id=scope_id, is_admin=is_admin)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -2298,9 +2375,10 @@ def ai_yara_analyze_error(req: AiYaraRequest):
 
 
 @app.post("/api/ai/yara/suggest-fix")
-def ai_yara_suggest_fix(req: AiYaraRequest):
+def ai_yara_suggest_fix(req: AiYaraRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.yara_suggest_fix(req.dict())
+        return ai_mod.yara_suggest_fix(req.dict(), scope_id=scope_id, is_admin=is_admin)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -2309,9 +2387,10 @@ def ai_yara_suggest_fix(req: AiYaraRequest):
 
 
 @app.post("/api/ai/yara/auto-fix")
-def ai_yara_auto_fix(req: AiYaraRequest):
+def ai_yara_auto_fix(req: AiYaraRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.yara_auto_fix(req.dict())
+        return ai_mod.yara_auto_fix(req.dict(), scope_id=scope_id, is_admin=is_admin)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -2320,9 +2399,10 @@ def ai_yara_auto_fix(req: AiYaraRequest):
 
 
 @app.post("/api/ai/yara/analyze-test")
-def ai_yara_analyze_test(req: AiYaraRequest):
+def ai_yara_analyze_test(req: AiYaraRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.yara_analyze_test(req.dict())
+        return ai_mod.yara_analyze_test(req.dict(), scope_id=scope_id, is_admin=is_admin)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -2474,6 +2554,8 @@ def start_threat_assessment_summary(req: ThreatAssessmentSummaryRequest, current
         with _ASSESSMENT_SUMMARY_JOBS_LOCK:
             _ASSESSMENT_SUMMARY_JOBS[job_id].update(done=done, total=total, stage=stage)
 
+    scope_id, is_admin = _ai_user_ctx(current_user)
+
     def worker():
         try:
             import threat_assessment
@@ -2481,10 +2563,16 @@ def start_threat_assessment_summary(req: ThreatAssessmentSummaryRequest, current
             assessment = req.assessment
             if not assessment or not assessment.get("three_questions"):
                 assessment = threat_assessment.enrich_ioc_query(req.indicator, req.type, req.results, pivot)
-            user_keys = auth_service.get_all_user_api_keys(owner, mask=False)
-            ai_key = user_keys.get("ai") or user_keys.get("deepseek") or user_keys.get("openai") or user_keys.get("gemini") or ""
             result = ai_mod.generate_threat_assessment_summary(
-                req.indicator, req.type, assessment, req.results, pivot, ai_key, progress_callback=update)
+                req.indicator,
+                req.type,
+                assessment,
+                req.results,
+                pivot,
+                progress_callback=update,
+                scope_id=scope_id,
+                is_admin=is_admin,
+            )
             with _ASSESSMENT_SUMMARY_JOBS_LOCK:
                 _ASSESSMENT_SUMMARY_JOBS[job_id].update(status=result.get("status", "error"), result=result)
         except Exception as exc:
@@ -2519,21 +2607,15 @@ def query_threat_assessment_summary(req: ThreatAssessmentSummaryRequest, current
         assessment = req.assessment
         if not assessment or not assessment.get("three_questions"):
             assessment = threat_assessment.enrich_ioc_query(req.indicator, req.type, req.results, pivot)
-        user_ai_key = ""
-        user_id = current_user.get("id") if isinstance(current_user, dict) else ""
-        if user_id:
-            try:
-                user_keys = auth_service.get_all_user_api_keys(user_id, mask=False)
-                user_ai_key = user_keys.get("ai") or user_keys.get("deepseek") or user_keys.get("openai") or user_keys.get("gemini") or ""
-            except Exception:
-                pass
+        scope_id, is_admin = _ai_user_ctx(current_user)
         return ai_mod.generate_threat_assessment_summary(
             indicator=req.indicator,
             ioc_type=req.type,
             assessment=assessment,
             results=req.results,
             pivot=pivot,
-            user_api_key=user_ai_key,
+            scope_id=scope_id,
+            is_admin=is_admin,
         )
     except Exception as exc:
         logger.exception("Threat assessment AI summarization endpoint error")
@@ -5495,34 +5577,23 @@ def cti_article(article_id: int):
 
 
 @app.post("/api/cti/article/{article_id}/ai-summary")
-def cti_article_ai_summary(article_id: int):
+def cti_article_ai_summary(article_id: int, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.summarize_cti_article(int(article_id))
-    except (TypeError, ValueError) as e:
-        raise HTTPException(status_code=400, detail=str(e) or "Invalid article id")
-    except ai_mod.AIUnavailable as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except TimeoutError as e:
-        raise HTTPException(status_code=504, detail=str(e))
-    except ai_mod.AIProviderError as e:
-        raise HTTPException(status_code=502, detail=str(e))
-    except Exception:
-        logger.exception("CTI article AI summary failed")
-        raise HTTPException(status_code=500, detail="CTI article AI summary failed. Check backend logs for diagnostics.")
+        return ai_mod.summarize_cti_article(int(article_id), scope_id=scope_id, is_admin=is_admin)
+    except Exception as e:
+        if not isinstance(e, (TypeError, ValueError, ai_mod.AIUnavailable, ai_mod.AIProviderError, TimeoutError)):
+            logger.exception("CTI article AI summary failed")
+        _raise_ai_http_error(e, "CTI article AI summary failed")
 
 
 @app.post("/api/cti/article/{article_id}/ai-iocs")
-def cti_article_ai_iocs(article_id: int):
+def cti_article_ai_iocs(article_id: int, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.extract_cti_article_iocs(int(article_id))
-    except (TypeError, ValueError) as e:
-        raise HTTPException(status_code=400, detail=str(e) or "Invalid article id")
-    except ai_mod.AIUnavailable as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except TimeoutError as e:
-        raise HTTPException(status_code=504, detail=str(e))
-    except ai_mod.AIProviderError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        return ai_mod.extract_cti_article_iocs(int(article_id), scope_id=scope_id, is_admin=is_admin)
+    except Exception as e:
+        _raise_ai_http_error(e, "CTI article IOC extraction failed")
     except Exception:
         logger.exception("CTI article AI IOC extraction failed")
         raise HTTPException(status_code=500, detail="CTI AI IOC extraction failed. Check backend logs for diagnostics.")
@@ -6790,24 +6861,48 @@ def binary_lab_tools_install(req: ToolInstallRequest, admin: Dict[str, Any] = De
 
 
 @app.get("/api/binary-lab/settings")
-def binary_lab_settings():
-    return binary_lab_mod.get_settings(mask=True)
+def binary_lab_settings(current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
+    return binary_lab_mod.get_settings(mask=True, scope_id=scope_id, is_admin=is_admin)
 
 
 @app.post("/api/binary-lab/settings")
-def binary_lab_settings_save(req: dict):
+def binary_lab_settings_save(req: dict, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return binary_lab_mod.save_settings(req or {})
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        return binary_lab_mod.save_settings(req or {}, scope_id=scope_id, is_admin=is_admin)
+    except Exception as exc:
+        _raise_ai_http_error(exc, "Binary Lab settings save failed")
+
+
+@app.post("/api/binary-lab/credentials/clear")
+def binary_lab_credentials_clear(req: Optional[dict] = None, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
+    provider = str((req or {}).get("provider") or "").strip()
+    if not provider:
+        raise HTTPException(status_code=400, detail="Provider is required.")
+    try:
+        return binary_lab_mod.clear_provider_api_key(provider, scope_id=scope_id, is_admin=is_admin)
+    except Exception as exc:
+        _raise_ai_http_error(exc, "Failed to clear Binary Lab credential")
+
+
+@app.post("/api/binary-lab/models/discover")
+def binary_lab_models_discover(req: Optional[dict] = None, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
+    try:
+        return binary_lab_mod.discover_provider_models(req or {}, scope_id=scope_id, is_admin=is_admin)
+    except Exception as exc:
+        _raise_ai_http_error(exc, "Binary Lab model discovery failed")
 
 
 @app.post("/api/binary-lab/test-provider")
-def binary_lab_test_provider(req: dict = None):
+def binary_lab_test_provider(req: dict = None, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return binary_lab_mod.test_provider_connection(req or {})
+        return binary_lab_mod.test_provider_connection(req or {}, scope_id=scope_id, is_admin=is_admin)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        _raise_ai_http_error(exc, "Binary Lab connection test failed")
 
 
 @app.get("/api/binary-reversing/jobs/{job_id}/samples/{sample_index}")
@@ -6864,18 +6959,24 @@ def binary_lab_job_ida_log(job_id: str, sample_index: int = 0):
 
 
 @app.post("/api/binary-lab/jobs/path")
-def binary_lab_start_path(payload: dict):
+def binary_lab_start_path(payload: dict, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     path = str(payload.get("path") or "").strip()
     if not path:
         raise HTTPException(status_code=400, detail="Missing path")
     try:
-        return binary_lab_mod.create_job_from_path(path, payload.get("settings") or {})
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        return binary_lab_mod.create_job_from_path(path, payload.get("settings") or {}, scope_id=scope_id, is_admin=is_admin)
+    except Exception as exc:
+        _raise_ai_http_error(exc, "Binary Lab job start failed")
 
 
 @app.post("/api/binary-lab/jobs/upload")
-def binary_lab_start_upload(files: List[UploadFile] = File(...), config: str = Form(None)):
+def binary_lab_start_upload(
+    files: List[UploadFile] = File(...),
+    config: str = Form(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded")
     try:
@@ -6883,9 +6984,9 @@ def binary_lab_start_upload(files: List[UploadFile] = File(...), config: str = F
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid config JSON: {exc}")
     try:
-        return binary_lab_mod.create_job_from_uploads(files, overrides)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        return binary_lab_mod.create_job_from_uploads(files, overrides, scope_id=scope_id, is_admin=is_admin)
+    except Exception as exc:
+        _raise_ai_http_error(exc, "Binary Lab upload job failed")
 
 
 @app.post("/api/binary-lab/jobs/{job_id}/cancel")
@@ -6900,11 +7001,12 @@ def binary_lab_cancel_job(job_id: str):
 
 
 @app.post("/api/binary-lab/jobs/{job_id}/resume")
-def binary_lab_resume_job(job_id: str):
+def binary_lab_resume_job(job_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return binary_lab_mod.resume_job(job_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        return binary_lab_mod.resume_job(job_id, scope_id=scope_id, is_admin=is_admin)
+    except Exception as exc:
+        _raise_ai_http_error(exc, "Binary Lab job resume failed")
 
 
 @app.delete("/api/binary-lab/jobs/{job_id}")

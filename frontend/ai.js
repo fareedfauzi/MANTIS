@@ -2822,245 +2822,55 @@
 
 
 
-    const DEFAULT_PROVIDERS = [
+    let settingsController = null;
 
-        { id: 'antigravity', label: 'SSO Antigravity (agy CLI)', endpoint: '', executable_path: 'C:\\Users\\hp\\AppData\\Local\\agy\\bin\\agy.exe', model: 'gemini-3.8-flash-low', models_url: 'https://antigravity.google/docs/models', api_key_required: false, adapter: 'antigravity' },
+    // Purge any legacy insecure browser-storage backups of AI keys/settings
+    try {
+        localStorage.removeItem('mantis_ai_key');
+        localStorage.removeItem('mantis_ai_provider');
+        localStorage.removeItem('mantis_ai_model');
+        localStorage.removeItem('mantis_ai_endpoint');
+    } catch {}
 
-        { id: 'chatgpt_desktop', label: 'ChatGPT / Codex (Sign-in)', endpoint: '', model: 'auto', models_url: 'https://developers.openai.com/api/docs/models', api_key_required: false, adapter: 'chatgpt_account' },
-
-        { id: 'claude_desktop', label: 'Claude Desktop / Claude Code CLI', endpoint: '', model: 'sonnet', models_url: 'https://code.claude.com/docs/en/model-config', api_key_required: false, adapter: 'claude_code' },
-
-        { id: 'deepseek', label: 'DeepSeek', endpoint: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', models_url: 'https://api-docs.deepseek.com/quick_start/pricing', api_key_required: true, adapter: 'openai_compatible' },
-
-        { id: 'anthropic', label: 'Anthropic Claude', endpoint: 'https://api.anthropic.com/v1/messages', model: 'claude-3-5-sonnet-latest', models_url: 'https://platform.claude.com/docs/en/about-claude/models/overview', api_key_required: true, adapter: 'anthropic' },
-
-        { id: 'gemini', label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', model: 'gemini-3.8-flash', models_url: 'https://aistudio.google.com/docs/models', api_key_required: true, adapter: 'gemini' },
-
-        { id: 'openai', label: 'OpenAI', endpoint: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4o-mini', models_url: 'https://developers.openai.com/api/docs/models', api_key_required: true, adapter: 'openai_compatible' },
-
-        { id: 'openrouter', label: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1/chat/completions', model: 'deepseek/deepseek-chat', models_url: 'https://openrouter.ai/models', api_key_required: true, adapter: 'openai_compatible' },
-
-        { id: 'groq', label: 'Groq', endpoint: 'https://api.groq.com/openai/v1/chat/completions', model: 'llama-3.3-70b-versatile', models_url: 'https://console.groq.com/docs/models', api_key_required: true, adapter: 'openai_compatible' },
-
-        { id: 'together', label: 'Together AI', endpoint: 'https://api.together.xyz/v1/chat/completions', model: 'deepseek-ai/DeepSeek-V3', models_url: 'https://docs.together.ai/docs/serverless-models', api_key_required: true, adapter: 'openai_compatible' },
-
-        { id: 'mistral', label: 'Mistral', endpoint: 'https://api.mistral.ai/v1/chat/completions', model: 'mistral-small-latest', models_url: 'https://docs.mistral.ai/models', api_key_required: true, adapter: 'openai_compatible' },
-
-        { id: 'xai', label: 'xAI', endpoint: 'https://api.x.ai/v1/chat/completions', model: 'grok-2-1212', models_url: 'https://docs.x.ai/developers/models', api_key_required: true, adapter: 'openai_compatible' },
-
-        { id: 'ollama', label: 'Ollama', endpoint: 'http://localhost:11434/api/chat', model: 'llama3.3', models_url: 'https://ollama.com/library', api_key_required: false, adapter: 'ollama' },
-
-        { id: 'lmstudio', label: 'LM Studio', endpoint: 'http://localhost:1234/v1/chat/completions', model: 'local-model', models_url: 'https://lmstudio.ai/models', api_key_required: false, adapter: 'openai_compatible' },
-
-        { id: 'litellm', label: 'LiteLLM Proxy', endpoint: 'http://localhost:4000/v1/chat/completions', model: 'deepseek-chat', models_url: 'https://docs.litellm.ai/docs/providers', api_key_required: false, adapter: 'openai_compatible' },
-
-        { id: 'copilot', label: 'GitHub Copilot CLI', endpoint: '', model: 'default', models_url: 'https://docs.github.com/en/copilot/reference/ai-models/supported-models', api_key_required: false, adapter: 'copilot' },
-
-        { id: 'opencode', label: 'OpenCode CLI', endpoint: '', model: 'default', models_url: 'https://docs.opencode.ai/docs/models', api_key_required: false, adapter: 'opencode' },
-
-        { id: 'azure_openai', label: 'Azure OpenAI', endpoint: 'https://YOUR-RESOURCE.openai.azure.com/openai/deployments/YOUR-DEPLOYMENT/chat/completions?api-version=2024-06-01', model: 'YOUR-DEPLOYMENT', models_url: 'https://learn.microsoft.com/en-us/azure/ai-foundry/foundry-models/concepts/models-sold-directly-by-azure', api_key_required: true, adapter: 'azure_openai' },
-
-
-        { id: 'openai_compatible', label: 'Custom OpenAI-compatible', endpoint: 'http://localhost:8000/v1/chat/completions', model: 'default', api_key_required: false, adapter: 'openai_compatible' }
-    ];
-
-    function getModelsUrlForProvider(providerId) {
-        const meta = getProvidersList().find(p => p.id === providerId);
-        if (meta && meta.models_url) return meta.models_url;
-        // Fallback to the bundled defaults when an older backend payload has no models_url yet.
-        const builtin = DEFAULT_PROVIDERS.find(p => p.id === providerId);
-        return (builtin && builtin.models_url) || '';
-    }
-
-    function updateModelSuggestions(providerId) {
-        // MANTIS no longer suggests model IDs (provider catalogs change often and stale suggestions caused 403s).
-        // Show a link to the provider's own models list instead.
-        const pId = providerId || document.getElementById('ai-provider')?.value || 'openai';
-        const url = getModelsUrlForProvider(pId);
-        const link = document.getElementById('ai-model-models-link');
-        const empty = document.getElementById('ai-model-no-link');
-        if (link) {
-            if (url) {
-                link.href = url;
-                link.style.display = '';
-                if (empty) empty.style.display = 'none';
-            } else {
-                link.style.display = 'none';
-                link.removeAttribute('href');
-                if (empty) empty.style.display = '';
-            }
-        }
-    }
-
-
-
-    function getProvidersList() {
-
-        if (Array.isArray(state.settings?.providers) && state.settings.providers.length > 0) {
-
-            return state.settings.providers;
-
-        }
-
-        return DEFAULT_PROVIDERS;
-
-    }
-
-
-
-    let activeAiCategory = 'api_key';
-
-    // Categories: api_key | local | cli | account. The backend sends "category"
-    // per provider (ai_service.AI_PROVIDER_CATEGORIES); the table is a fallback
-    // for an older backend payload.
-    const FALLBACK_PROVIDER_CATEGORIES = {
-        ollama: 'local', lmstudio: 'local', litellm: 'local',
-        antigravity: 'cli', claude_desktop: 'cli', copilot: 'cli', opencode: 'cli',
-        chatgpt_desktop: 'account'
-    };
-
-    // All tabs a provider appears in (ChatGPT Desktop is in both CLI Tools and Account).
-    function getCategoriesForProvider(providerId) {
-        const meta = getProvidersList().find(p => p.id === providerId);
-        if (meta && Array.isArray(meta.categories) && meta.categories.length) return meta.categories;
-        return [getCategoryForProvider(providerId)];
-    }
-
-    function getCategoryForProvider(providerId) {
-        const meta = getProvidersList().find(p => p.id === providerId);
-        if (meta && meta.category) return meta.category;
-        if (FALLBACK_PROVIDER_CATEGORIES[providerId]) return FALLBACK_PROVIDER_CATEGORIES[providerId];
-        return 'api_key';
-    }
-
-    // Account / OAuth providers MANTIS cannot connect to directly, with reason and alternative.
-    // The list comes from the backend so the reasons stay in one place.
-    function renderAccountUnavailable() {
-        const box = document.getElementById('ai-account-unavailable');
-        if (!box) return;
-        const items = state.settings?.account_unavailable || [];
-        if (activeAiCategory !== 'account' || !items.length) {
-            box.style.display = 'none';
-            box.innerHTML = '';
-            return;
-        }
-        box.innerHTML = '<strong>Not available as direct sign-in:</strong>' + items.map(i =>
-            `<div style="margin-top: 4px;"><span>${aiEsc(i.label)}</span>: ${aiEsc(i.reason)} <em>${aiEsc(i.alternative)}</em></div>`
-        ).join('');
-        box.style.display = '';
-    }
-
-    function renderProviderOptions(selectedId) {
-
-        const select = document.getElementById('ai-provider');
-
-        if (!select) return;
-
-        const allProviders = getProvidersList();
-
-        // If selectedId provided, sync activeAiCategory
-        if (selectedId) {
-            activeAiCategory = getCategoryForProvider(selectedId);
-        }
-
-        // Filter providers by activeAiCategory
-        const filteredProviders = allProviders.filter(p => getCategoriesForProvider(p.id).includes(activeAiCategory));
-
-        select.innerHTML = filteredProviders.map(p => {
-            return `<option value="${aiEsc(p.id)}">${aiEsc(p.label)}</option>`;
-        }).join('');
-
-        const curVal = selectedId || select.value;
-        if (curVal && filteredProviders.some(p => p.id === curVal)) {
-            select.value = curVal;
-        } else if (filteredProviders.length > 0) {
-            select.value = filteredProviders[0].id;
-        }
-
-        renderAccountUnavailable();
-
-        // Sync category pills in UI
-        const catTabs = document.getElementById('ai-category-tabs');
-        if (catTabs) {
-            catTabs.querySelectorAll('.ai-category-pill').forEach(btn => {
-                btn.classList.toggle('active', btn.dataset.category === activeAiCategory);
-            });
-        }
-
-    }
-
-
-
-    async function loadSettings() {
-
+    async function loadSettings(opts = {}) {
+        const preserveDirty = Boolean(opts && opts.preserveDirty);
         try {
-
             state.settings = await fetchJson(`${API_BASE}/api/ai/settings`);
-
-            // Client-side backup sync: if server has no key but client stored one, auto-sync
-            if (!state.settings?.available) {
-                const localKey = localStorage.getItem('mantis_ai_key');
-                if (localKey && localKey !== '********') {
-                    const localProv = localStorage.getItem('mantis_ai_provider') || 'deepseek';
-                    const localModel = localStorage.getItem('mantis_ai_model') || '';
-                    const localEndpoint = localStorage.getItem('mantis_ai_endpoint') || '';
-                    try {
-                        state.settings = await fetchJson(`${API_BASE}/api/ai/settings`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                enabled: true,
-                                provider: localProv,
-                                endpoint: localEndpoint,
-                                model: localModel,
-                                api_key: localKey
-                            })
-                        });
-                    } catch {}
-                }
+            if (settingsController) {
+                settingsController.update(state.settings, { forceReset: !preserveDirty && !settingsController.isDirty() });
             }
-
-            hydrateSettingsForm();
-
             const status = document.getElementById('ai-status');
-
-            if (status) status.textContent = state.settings.available ? 'Ready' : 'Not configured';
-
+            if (status) {
+                const verStatus = state.settings?.verification?.status;
+                status.textContent = state.settings.available
+                    ? (verStatus === 'verified' ? 'Verified' : 'Configured')
+                    : 'Not configured';
+            }
             updateStatusBadge();
-
         } catch (e) {
-
             state.settings = { available: false };
-
             const status = document.getElementById('ai-status');
-
             if (status) status.textContent = 'Not configured';
-
             updateStatusBadge();
-
         }
-
     }
-
-
 
     function updateStatusBadge() {
         const pill = document.getElementById('ai-status-pill');
         if (!pill) return;
-        const isReady = Boolean(state.settings?.available);
+        const s = state.settings || {};
+        const isReady = Boolean(s.available);
+        const verStatus = (s.verification && s.verification.status) || 'unverified';
         if (isReady) {
             pill.className = 'free-card-count';
             pill.style.borderColor = '';
             pill.style.color = '';
             pill.style.background = '';
-            const provName = state.settings.provider_label || state.settings.provider || 'Ready';
-            const modelName = state.settings.model || '';
-            pill.innerHTML = `<i class="fa-solid fa-circle-check" style="font-size: 10px; margin-right: 4px;"></i> AI Engine Ready (${escapeHtml(provName)}${modelName ? ' - ' + escapeHtml(modelName) : ''})`;
-            const statusBox = document.getElementById('ai-settings-status');
-            if (statusBox && !statusBox.classList.contains('testing')) {
-                statusBox.className = 'ai-status-container success';
-                statusBox.innerHTML = `<i class="fa-solid fa-circle-check"></i> Ready (${escapeHtml(provName)}${modelName ? ' - ' + escapeHtml(modelName) : ''})`;
-            }
+            const provName = s.provider_label || s.provider || 'Configured';
+            const modelName = s.model || '';
+            const stateText = verStatus === 'verified' ? 'AI Verified' : 'AI Configured (Unverified)';
+            const icon = verStatus === 'verified' ? 'fa-circle-check' : 'fa-circle-dot';
+            pill.innerHTML = `<i class="fa-solid ${icon}" style="font-size: 10px; margin-right: 4px;"></i> ${stateText} (${escapeHtml(provName)}${modelName ? ' · ' + escapeHtml(modelName) : ''})`;
         } else {
             pill.className = 'free-card-count';
             pill.style.borderColor = 'rgba(255,255,255,0.15)';
@@ -3070,440 +2880,22 @@
         }
     }
 
-
-
-    function hydrateSettingsForm() {
-
-        const s = state.settings || {};
-
-        renderProviderOptions(s.provider || 'openai');
-
-        const map = {
-
-            'ai-provider': s.provider || 'openai',
-
-            'ai-endpoint': s.endpoint || '',
-
-            'ai-exe-path': s.provider === 'chatgpt_desktop' ? '' : (s.executable_path || (!s.endpoint?.startsWith('http') ? s.endpoint : '') || ''),
-
-            'ai-model': s.model || '',
-
-            'ai-key': s.api_key || '',
-
-            'ai-timeout': s.timeout_seconds || 30,
-
-            'ai-max-tokens': s.max_output_tokens || 2200
-
-        };
-
-        Object.entries(map).forEach(([id, value]) => {
-
-            const input = document.getElementById(id);
-
-            if (!input) return;
-
-            if (input.type === 'checkbox') input.checked = !!value;
-
-            else input.value = value;
-
-        });
-
-        const hydMeta = (getProvidersList().find(p => p.id === (s.provider || 'openai')) || {});
-        const clearBtn0 = document.getElementById('ai-clear-key');
-        if (clearBtn0) {
-            const noKey = ['antigravity','claude_code','chatgpt_account','cli','opencode','copilot'].includes(hydMeta.adapter)
-                || hydMeta.id === 'chatgpt_desktop';
-            clearBtn0.style.display = noKey ? 'none' : '';
-        }
-
-        const keyInput = document.getElementById('ai-key');
-        if (keyInput) keyInput.dataset.clearApiKey = 'false';
-
-        updateProviderHint();
-        updateModelSuggestions(s.provider || 'openai');
-        updateStatusBadge();
-
-    }
-
-
-
-    function selectedProviderMeta() {
-
-        const id = document.getElementById('ai-provider')?.value || state.settings?.provider || 'openai';
-
-        const providers = getProvidersList();
-
-        return providers.find(p => p.id === id) || null;
-
-    }
-
-
-
-    async function checkChatGPTOAuthStatus() {
-        const badge = document.getElementById('chatgpt-sso-badge');
-        const signinBtn = document.getElementById('ai-btn-chatgpt-signin');
-        const signoutBtn = document.getElementById('ai-btn-chatgpt-signout');
-        if (!badge) return;
-        try {
-            const data = await fetchJson(`${API_BASE}/api/ai/sso/status?provider=chatgpt_desktop`);
-            if (data?.signed_in) {
-                const userEmail = data.email || 'Active Account';
-                badge.className = 'ai-sso-badge signed-in';
-                badge.innerHTML = `<i class="fa-solid fa-circle-check"></i> Signed in as <strong>${aiEsc(userEmail)}</strong>`;
-                if (signinBtn) signinBtn.style.display = 'none';
-                if (signoutBtn) signoutBtn.style.display = 'inline-flex';
-            } else {
-                badge.className = 'ai-sso-badge not-signed-in';
-                badge.innerHTML = `<i class="fa-solid fa-circle-question"></i> Not signed in to ChatGPT Account`;
-                if (signinBtn) {
-                    signinBtn.style.display = 'inline-flex';
-                    signinBtn.disabled = false;
-                    signinBtn.innerHTML = '<i class="fa-solid fa-arrow-right-to-bracket"></i> Sign In with ChatGPT';
-                }
-                if (signoutBtn) signoutBtn.style.display = 'none';
-            }
-        } catch {
-            badge.className = 'ai-sso-badge not-signed-in';
-            badge.innerHTML = `<i class="fa-solid fa-circle-question"></i> Not signed in to ChatGPT Account`;
-        }
-    }
-
-    async function startChatGPTSignIn() {
-        const signinBtn = document.getElementById('ai-btn-chatgpt-signin');
-        const badge = document.getElementById('chatgpt-sso-badge');
-        if (signinBtn) {
-            signinBtn.disabled = true;
-            signinBtn.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Authorizing in browser...';
-        }
-        if (badge) {
-            badge.className = 'ai-sso-badge not-signed-in';
-            badge.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Complete sign-in in your browser...';
-        }
-        try {
-            const res = await fetchJson(`${API_BASE}/api/ai/sso/signin`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ provider: 'chatgpt_desktop' })
-            });
-            if (res?.ok) {
-                notify('Successfully signed in to ChatGPT Account!');
-                await checkChatGPTOAuthStatus();
-                await saveSettings();
-            } else {
-                notify('Sign-in failed: ' + (res?.error || 'Unknown error'));
-                await checkChatGPTOAuthStatus();
-            }
-        } catch (e) {
-            notify('Sign-in error: ' + (e.message || 'Failed'));
-            await checkChatGPTOAuthStatus();
-        }
-    }
-
-    async function startChatGPTSignOut() {
-        try {
-            await fetchJson(`${API_BASE}/api/ai/sso/signout`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ provider: 'chatgpt_desktop' })
-            });
-            notify('Signed out of ChatGPT Account.');
-            await checkChatGPTOAuthStatus();
-        } catch (e) {
-            notify('Sign-out error: ' + (e.message || 'Failed'));
-        }
-    }
-
-    async function validateCliExePath(providerId, pathValue) {
-        const pill = document.getElementById('ai-exe-status-pill');
-        if (!pill) return;
-        const pId = providerId || document.getElementById('ai-provider')?.value;
-        const val = (pathValue !== undefined ? pathValue : document.getElementById('ai-exe-path')?.value || '').trim();
-        if (!val) {
-            pill.innerHTML = '';
-            return;
-        }
-        try {
-            const res = await fetchJson(`${API_BASE}/api/ai/detect-exe?provider=${encodeURIComponent(pId)}`);
-            if (res?.found && (res.path.toLowerCase() === val.toLowerCase() || val === 'agy' || val === 'claude')) {
-                pill.className = 'ai-path-status-badge valid';
-                pill.innerHTML = `<i class="fa-solid fa-circle-check"></i> Executable detected: <code>${aiEsc(res.path)}</code>`;
-            } else {
-                pill.className = 'ai-path-status-badge valid';
-                pill.innerHTML = `<i class="fa-solid fa-terminal"></i> Configured path: <code>${aiEsc(val)}</code>`;
-            }
-        } catch {
-            pill.innerHTML = '';
-        }
-    }
-
-    function updateProviderHint() {
-
-        const meta = selectedProviderMeta();
-
-        if (!meta) return;
-
-        const isCli = ['antigravity', 'claude_code', 'chatgpt_account', 'cli', 'opencode', 'copilot'].includes(meta.adapter);
-        const isChatGPT = meta.id === 'chatgpt_desktop' || meta.adapter === 'chatgpt_account';
-
-        const endpointRow = document.getElementById('ai-field-endpoint-row');
-        const cliRow = document.getElementById('ai-field-cli-row');
-        const chatgptRow = document.getElementById('ai-field-chatgpt-sso-row');
-        const exeInput = document.getElementById('ai-exe-path');
-
-        if (isChatGPT) {
-            if (endpointRow) endpointRow.style.display = 'none';
-            if (cliRow) cliRow.style.display = 'none';
-            if (chatgptRow) chatgptRow.style.display = 'grid';
-            checkChatGPTOAuthStatus();
-        } else if (isCli) {
-            if (endpointRow) endpointRow.style.display = 'none';
-            if (chatgptRow) chatgptRow.style.display = 'none';
-            if (cliRow) cliRow.style.display = 'grid';
-
-            if (meta.id === 'antigravity') {
-                if (exeInput && !exeInput.value) exeInput.value = meta.detected_executable_path || meta.executable_path || 'C:\\Users\\hp\\AppData\\Local\\agy\\bin\\agy.exe';
-                if (exeInput) exeInput.placeholder = 'e.g. C:\\Users\\hp\\AppData\\Local\\agy\\bin\\agy.exe or agy';
-            } else if (meta.id === 'claude_desktop') {
-                if (exeInput && !exeInput.value && (meta.detected_executable_path || meta.executable_path)) exeInput.value = meta.detected_executable_path || meta.executable_path;
-                if (exeInput) exeInput.placeholder = 'e.g. C:\\Users\\hp\\AppData\\Roaming\\npm\\claude.cmd or claude';
-            } else if (meta.id === 'copilot') {
-                if (exeInput && !exeInput.value && (meta.detected_executable_path || meta.executable_path)) exeInput.value = meta.detected_executable_path || meta.executable_path;
-                if (exeInput) exeInput.placeholder = 'e.g. C:\\Program Files\\GitHub CLI\\gh.exe or copilot';
-            } else {
-                if (exeInput && !exeInput.value && (meta.detected_executable_path || meta.executable_path)) exeInput.value = meta.detected_executable_path || meta.executable_path;
-                if (exeInput) exeInput.placeholder = 'e.g. path/to/application.exe or command';
-            }
-            validateCliExePath(meta.id, exeInput?.value);
-        } else {
-            if (endpointRow) endpointRow.style.display = 'grid';
-            if (cliRow) cliRow.style.display = 'none';
-            if (chatgptRow) chatgptRow.style.display = 'none';
-        }
-
-        const keyText = meta.api_key_required ? 'API key required' : (isCli ? 'Uses local CLI / signed-in session (No API key needed)' : 'API key optional / local');
-
-        const hint = document.getElementById('ai-provider-hint');
-        if (hint) {
-            hint.innerHTML = `<i class="fa-solid fa-circle-info"></i> <div><strong>${aiEsc(meta.label)}</strong> uses the <code>${aiEsc(meta.adapter || 'openai_compatible')}</code> adapter. ${aiEsc(keyText)}.</div>`;
-        }
-
-        const keyInput = document.getElementById('ai-key');
-
-        if (keyInput) {
-
-            keyInput.placeholder = meta.api_key_required ? 'Stored server-side only' : 'Optional for this provider';
-
-            keyInput.disabled = false;
-
-        }
-
-        const endpointInput = document.getElementById('ai-endpoint');
-
-        if (endpointInput) {
-
-            endpointInput.placeholder = 'https://api.example.com/v1/chat/completions';
-
-            endpointInput.disabled = false;
-
-        }
-
-    }
-
-
-
-    function applyProviderPreset(opts = {}) {
-
-        const meta = selectedProviderMeta();
-
-        if (!meta) return;
-
-        // Switching tabs only re-lists providers. Restoring the saved provider keeps its saved
-        // model and executable path; picking a different provider starts from its own blank state.
-        const savedFor = state.settings?.provider === meta.id ? state.settings : null;
-        if (opts.fromTab && savedFor) {
-            const exeInput0 = document.getElementById('ai-exe-path');
-            const modelInput0 = document.getElementById('ai-model');
-            if (modelInput0) modelInput0.value = savedFor.model || '';
-            if (exeInput0 && savedFor.executable_path) exeInput0.value = savedFor.executable_path;
-            updateProviderHint();
-            updateModelSuggestions(meta.id);
-            return;
-        }
-
-        const isCli = ['antigravity', 'claude_code', 'chatgpt_account', 'cli', 'opencode', 'copilot'].includes(meta.adapter);
-        const isChatGPT = meta.id === 'chatgpt_desktop' || meta.adapter === 'chatgpt_account';
-
-        const endpointInput = document.getElementById('ai-endpoint');
-
-        const modelInput = document.getElementById('ai-model');
-
-        const exeInput = document.getElementById('ai-exe-path');
-
-        // Endpoint is blank by default; only a value the user saved for this provider is shown.
-        // CLI providers keep their detected executable path (set below).
-        if (endpointInput && !isCli) {
-            const saved = state.settings || {};
-            endpointInput.value = saved.provider === meta.id ? (saved.endpoint || '') : '';
-        } else if (endpointInput) {
-            endpointInput.value = meta.endpoint || '';
-        }
-
-        if (modelInput) modelInput.value = '';
-
-        // Clear Stored Key only applies to providers that store an API key (not CLI/SSO).
-        const clearBtn = document.getElementById('ai-clear-key');
-        if (clearBtn) clearBtn.style.display = (isCli || isChatGPT) ? 'none' : '';
-
-        if (isChatGPT) {
-            if (exeInput) exeInput.value = '';
-        } else if (isCli && exeInput) {
-            exeInput.value = meta.detected_executable_path || meta.executable_path || '';
-        }
-
-        updateProviderHint();
-
-        updateModelSuggestions(meta.id);
-
-    }
-
-
-
     async function saveSettings() {
-
-        const keyInput = document.getElementById('ai-key');
-        const apiKey = keyInput?.value?.trim() || '';
-        const exeInput = document.getElementById('ai-exe-path');
-        const exePath = exeInput?.value?.trim() || '';
-        const meta = selectedProviderMeta();
-        const isCli = ['antigravity', 'claude_code', 'chatgpt_account', 'cli', 'opencode', 'copilot'].includes(meta?.adapter);
-        const isChatGPT = meta?.id === 'chatgpt_desktop' || meta?.adapter === 'chatgpt_account';
-        const isExplicitClear = keyInput?.dataset.clearApiKey === 'true';
-
-        const payload = {
-
-            enabled: true,
-
-            provider: document.getElementById('ai-provider')?.value || 'openai',
-
-            endpoint: isChatGPT ? '' : (isCli ? exePath : (document.getElementById('ai-endpoint')?.value?.trim() || '')),
-
-            executable_path: isChatGPT ? '' : exePath,
-
-            model: document.getElementById('ai-model')?.value?.trim() || '',
-
-            api_key: apiKey,
-
-            clear_api_key: isExplicitClear,
-
-            timeout_seconds: Number(document.getElementById('ai-timeout')?.value || 30),
-
-            max_output_tokens: Number(document.getElementById('ai-max-tokens')?.value || 2200)
-
-        };
-
-        state.settings = await fetchJson(`${API_BASE}/api/ai/settings`, {
-
-            method: 'POST',
-
-            headers: { 'Content-Type': 'application/json' },
-
-            body: JSON.stringify(payload)
-
-        });
-
-        // Backup to localStorage for cross-session/reconnection safety
-        if (apiKey && apiKey !== '********') {
-            localStorage.setItem('mantis_ai_key', apiKey);
-        } else if (isExplicitClear) {
-            localStorage.removeItem('mantis_ai_key');
+        if (settingsController) {
+            await settingsController.save();
+            return state.settings;
         }
-        localStorage.setItem('mantis_ai_provider', payload.provider);
-        localStorage.setItem('mantis_ai_model', payload.model);
-        if (payload.endpoint) localStorage.setItem('mantis_ai_endpoint', payload.endpoint);
-
-        // Also save to personal vault if authenticated in Team Server
-        if (apiKey && apiKey !== '********' && window.MantisAuth?.savePersonalKey) {
-            window.MantisAuth.savePersonalKey('ai', apiKey).catch(() => {});
-            window.MantisAuth.savePersonalKey(payload.provider, apiKey).catch(() => {});
-        }
-
-        hydrateSettingsForm();
-
-        const box = document.getElementById('ai-settings-status');
-        if (box) {
-            box.className = 'ai-status-container success';
-            box.innerHTML = '<i class="fa-solid fa-circle-check"></i> Settings Saved';
-            setTimeout(() => { if (box && box.classList.contains('success')) box.innerHTML = ''; }, 3500);
-        }
-
-        notify('MANTIS AI settings saved');
-        return state.settings;
-
+        return null;
     }
-
-
 
     async function testConnection() {
-
-        const box = document.getElementById('ai-settings-status');
-
-        if (box) {
-            box.className = 'ai-status-container testing';
-            box.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Testing connection...';
+        if (settingsController) {
+            await settingsController.test();
         }
-
-        try {
-
-            const keyInput = document.getElementById('ai-key');
-            const exeInput = document.getElementById('ai-exe-path');
-            const exePath = exeInput?.value?.trim() || '';
-            const meta = selectedProviderMeta();
-            const isCli = ['antigravity', 'claude_code', 'chatgpt_account', 'cli', 'opencode', 'copilot'].includes(meta?.adapter);
-            const isChatGPT = meta?.id === 'chatgpt_desktop' || meta?.adapter === 'chatgpt_account';
-
-            await fetchJson(`${API_BASE}/api/ai/test`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    provider: document.getElementById('ai-provider')?.value || 'openai',
-                    endpoint: isChatGPT ? '' : (isCli ? exePath : (document.getElementById('ai-endpoint')?.value?.trim() || '')),
-                    executable_path: isChatGPT ? '' : exePath,
-                    model: document.getElementById('ai-model')?.value?.trim() || '',
-                    api_key: keyInput?.value?.trim() || '',
-                    clear_api_key: keyInput?.dataset.clearApiKey === 'true',
-                    timeout_seconds: Number(document.getElementById('ai-timeout')?.value || 30),
-                    max_output_tokens: Number(document.getElementById('ai-max-tokens')?.value || 2200)
-                })
-            });
-
-            // Auto-persist verified configuration so testing automatically saves it to server/workstation!
-            await saveSettings();
-
-            if (box) {
-                box.className = 'ai-status-container success';
-                box.innerHTML = '<i class="fa-solid fa-circle-check"></i> Connection Verified &amp; Saved (Ready)';
-            }
-            notify('MANTIS AI connection verified & settings saved!');
-            updateStatusBadge();
-
-        } catch (e) {
-
-            if (box) {
-                box.className = 'ai-status-container error';
-                box.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${aiEsc(e.message || 'Connection failed')}`;
-            }
-            notify('Connection test failed: ' + (e.message || 'Error'));
-
-        }
-
     }
 
-
-
     function injectSettings() {
-
         const settings = document.getElementById('settings-ai-mount') || document.getElementById('settings-view');
-
         if (!settings || document.getElementById('mantis-ai-settings')) return;
 
         settings.innerHTML = `
@@ -3513,20 +2905,12 @@
                         <i class="fa-solid fa-wand-magic-sparkles"></i>
                         <div>
                             <h4>MANTIS AI Engine</h4>
-                            <p>Configure local LLMs, cloud models, or signed-in CLI sessions for automated intelligence synthesis, IOC extraction, and MITRE ATT&CK mapping</p>
+                            <p>Unified provider configuration for MANTIS AI investigations, CTI briefs, YARA assistance, reporting, and Binary Analysis Lab.</p>
                         </div>
                     </div>
                     <span id="ai-status-pill" class="free-card-count">
-                        <i class="fa-solid fa-circle-check" style="font-size: 10px; margin-right: 4px;"></i> Not configured
+                        <i class="fa-solid fa-circle-exclamation" style="font-size: 10px; margin-right: 4px;"></i> Not Configured
                     </span>
-                </div>
-                <div class="free-sources-chips">
-                    <div class="free-source-pill"><i class="fa-solid fa-terminal"></i> Antigravity (agy CLI)</div>
-                    <div class="free-source-pill"><i class="fa-solid fa-cube"></i> Ollama / Local Models</div>
-                    <div class="free-source-pill"><i class="fa-solid fa-bolt"></i> OpenAI / DeepSeek / Groq</div>
-                    <div class="free-source-pill"><i class="fa-solid fa-brain"></i> Anthropic Claude</div>
-                    <div class="free-source-pill"><i class="fa-brands fa-google"></i> Google Gemini</div>
-                    <div class="free-source-pill"><i class="fa-solid fa-microchip"></i> LiteLLM / LM Studio</div>
                 </div>
             </div>
 
@@ -3535,230 +2919,40 @@
                     <div class="ai-settings-card-title">
                         <i class="fa-solid fa-sliders"></i>
                         <div>
-                            <h4>Provider & Model Configuration</h4>
-                            <p>Configure inference backend, endpoint URL, credentials, and query constraints</p>
-                        </div>
-                    </div>
-                    <div id="ai-settings-status" class="ai-status-container"></div>
-                </div>
-
-                <div class="ai-config-sections">
-                    <!-- Step 0: Provider Category Selection -->
-                    <div class="ai-field">
-                        <label>Provider Category</label>
-                        <div class="ai-category-pills" id="ai-category-tabs">
-                            <button type="button" class="ai-category-pill active" data-category="api_key">
-                                <i class="fa-solid fa-key"></i> API Key Based
-                            </button>
-                            <button type="button" class="ai-category-pill" data-category="local">
-                                <i class="fa-solid fa-server"></i> Local-Hosted LLM
-                            </button>
-                            <button type="button" class="ai-category-pill" data-category="cli">
-                                <i class="fa-solid fa-terminal"></i> CLI Tools
-                            </button>
-                            <button type="button" class="ai-category-pill" data-category="account">
-                                <i class="fa-solid fa-user-shield"></i> Account / OAuth
-                            </button>
-                        </div>
-                    </div>
-
-                    <!-- Section 1: Provider & Model -->
-                    <div class="ai-field-group">
-                        <div class="ai-field">
-                            <label for="ai-provider">LLM Provider / Adapter</label>
-                            <select id="ai-provider"></select>
-                            <div id="ai-account-unavailable" class="ai-model-list-hint" style="display: none;"></div>
-                        </div>
-                        <div class="ai-field">
-                            <label for="ai-model">Model Identifier</label>
-                            <div class="ai-model-wrapper">
-                                <input type="text" id="ai-model" placeholder="Paste a model ID from the provider's models list" class="ai-mono-input" autocomplete="off">
-                                <div class="ai-model-list-hint">
-                                    <a id="ai-model-models-link" href="#" target="_blank" rel="noopener noreferrer">
-                                        <i class="fa-solid fa-arrow-up-right-from-square" style="font-size: 11px; margin-right: 5px;"></i>See available models for this provider
-                                    </a>
-                                    <span id="ai-model-no-link" style="display: none;">Check your provider's documentation for the list of available model IDs.</span>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Section 2: Endpoint & API Key -->
-                    <div class="ai-field-group" id="ai-field-endpoint-row">
-                        <div class="ai-field">
-                            <label for="ai-endpoint">API Endpoint URL</label>
-                            <input type="text" id="ai-endpoint" placeholder="https://api.openai.com/v1/chat/completions" class="ai-mono-input">
-                        </div>
-                        <div class="ai-field">
-                            <label for="ai-key">API Key / Access Token</label>
-                            <div class="api-input-wrapper">
-                                <input type="password" id="ai-key" placeholder="Stored server-side only" autocomplete="off" class="ai-mono-input">
-                                <button type="button" class="btn-toggle-key-mask" id="btn-toggle-ai-key-mask" title="Show / Hide API Key">
-                                    <i class="fa-solid fa-eye"></i>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Section 2B: Application / Executable Path (CLI & Desktop Apps) -->
-                    <div class="ai-field-group" id="ai-field-cli-row" style="display: none;">
-                        <div class="ai-field" style="grid-column: span 2;">
-                            <label for="ai-exe-path"><i class="fa-solid fa-terminal"></i> Application / CLI Executable Path (.exe / .cmd)</label>
-                            <div class="ai-path-wrapper">
-                                <input type="text" id="ai-exe-path" placeholder="e.g. C:\Users\hp\AppData\Local\agy\bin\agy.exe or 'agy'" class="ai-mono-input" autocomplete="off">
-                                <input type="file" id="ai-exe-file-input" accept=".exe,.cmd,.bat,.bin,*" style="display: none;">
-                                <button type="button" class="btn-secondary ai-path-btn" id="ai-btn-browse-exe" title="Browse for application .exe or .cmd file">
-                                    <i class="fa-solid fa-folder-open"></i> Browse...
-                                </button>
-                            </div>
-                            <div id="ai-exe-status-pill"></div>
-                        </div>
-                    </div>
-
-                    <!-- Section 2C: ChatGPT Account Desktop SSO -->
-                    <div class="ai-field-group" id="ai-field-chatgpt-sso-row" style="display: none;">
-                        <div class="ai-field" style="grid-column: span 2;">
-                            <label><i class="fa-solid fa-user-shield"></i> ChatGPT Account Session & SSO</label>
-                            <div class="ai-sso-card">
-                                <div class="ai-sso-status">
-                                    <span id="chatgpt-sso-badge" class="ai-sso-badge not-signed-in">
-                                        <i class="fa-solid fa-circle-question"></i> Not signed in to ChatGPT Account
-                                    </span>
-                                </div>
-                                <div class="ai-sso-actions">
-                                    <button type="button" class="btn-primary ai-path-btn" id="ai-btn-chatgpt-signin">
-                                        <i class="fa-solid fa-arrow-right-to-bracket"></i> Sign In with ChatGPT
-                                    </button>
-                                    <button type="button" class="btn-secondary ai-path-btn" id="ai-btn-chatgpt-signout" style="display: none;">
-                                        <i class="fa-solid fa-arrow-right-from-bracket"></i> Sign Out
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Section 3: Limits -->
-                    <div class="ai-field-group ai-field-group-narrow">
-                        <div class="ai-field">
-                            <label for="ai-timeout"><i class="fa-solid fa-stopwatch"></i> Request Timeout (seconds)</label>
-                            <input type="number" id="ai-timeout" min="5" max="180" step="1" placeholder="30">
-                        </div>
-                        <div class="ai-field">
-                            <label for="ai-max-tokens"><i class="fa-solid fa-coins"></i> Max Output Tokens</label>
-                            <input type="number" id="ai-max-tokens" min="128" max="16000" step="128" placeholder="2200">
+                            <h4>Provider &amp; Model Configuration</h4>
+                            <p>Each provider stores its configuration and encrypted credentials independently on the server.</p>
                         </div>
                     </div>
                 </div>
-
-                <!-- Action Bar -->
-                <div class="ai-settings-actions">
-                    <button type="button" id="ai-save-settings" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> Save AI Settings</button>
-                    <button type="button" id="ai-test-settings" class="btn-secondary"><i class="fa-solid fa-plug-circle-check"></i> Test Connection</button>
-                    <button type="button" id="ai-clear-key" class="btn-secondary"><i class="fa-solid fa-trash-can"></i> Clear Stored Key</button>
-                </div>
+                <div id="mantis-ai-provider-mount"></div>
             </div>
         `;
 
-        renderProviderOptions();
-
-        const catTabs = document.getElementById('ai-category-tabs');
-        if (catTabs) {
-            catTabs.querySelectorAll('.ai-category-pill').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const cat = btn.dataset.category;
-                    if (cat === activeAiCategory) return;
-                    activeAiCategory = cat;
-                    catTabs.querySelectorAll('.ai-category-pill').forEach(b => b.classList.remove('active'));
-                    btn.classList.add('active');
-
-                    // Keep the saved provider when it belongs to this tab; otherwise the first
-                    // provider in the tab is selected. A tab switch does not wipe the form.
-                    const saved = state.settings?.provider;
-                    renderProviderOptions(saved && getCategoriesForProvider(saved).includes(cat) ? saved : undefined);
-                    applyProviderPreset({ fromTab: true });
-                });
+        const mountEl = document.getElementById('mantis-ai-provider-mount');
+        if (mountEl && window.MantisAIProviderUI) {
+            settingsController = window.MantisAIProviderUI.createController({
+                profile: 'mantis_ai',
+                prefix: 'ai',
+                showSaveButton: true,
+                showInheritToggle: false,
+                showAdvancedLimits: true,
+                onChange: (updated) => {
+                    state.settings = updated;
+                    updateStatusBadge();
+                    const status = document.getElementById('ai-status');
+                    if (status) {
+                        status.textContent = updated?.available
+                            ? (updated?.verification?.status === 'verified' ? 'Verified' : 'Configured')
+                            : 'Not configured';
+                    }
+                },
+                onTestComplete: () => {
+                    loadSettings({ preserveDirty: true });
+                },
             });
+            settingsController.mount(mountEl, state.settings && state.settings.providers ? state.settings : null);
         }
-
-        document.getElementById('ai-provider')?.addEventListener('change', applyProviderPreset);
-
-
-
-        document.getElementById('ai-save-settings')?.addEventListener('click', () => saveSettings().catch(e => {
-
-            const box = document.getElementById('ai-settings-status');
-
-            if (box) {
-                box.className = 'ai-status-container error';
-                box.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${aiEsc(e.message || 'Save failed')}`;
-            }
-
-        }));
-
-        document.getElementById('ai-test-settings')?.addEventListener('click', testConnection);
-
-        document.getElementById('ai-clear-key')?.addEventListener('click', () => {
-            const keyInput = document.getElementById('ai-key');
-            if (!keyInput) return;
-            keyInput.value = '';
-            keyInput.dataset.clearApiKey = 'true';
-            const box = document.getElementById('ai-settings-status');
-            if (box) {
-                box.className = 'ai-status-container testing';
-                box.innerHTML = '<i class="fa-solid fa-circle-info"></i> Click Save Settings to purge stored key';
-            }
-        });
-
-        document.getElementById('ai-key')?.addEventListener('input', event => {
-            if (event.target.value.trim()) event.target.dataset.clearApiKey = 'false';
-        });
-
-        // Eye toggle for AI Key
-        document.getElementById('btn-toggle-ai-key-mask')?.addEventListener('click', () => {
-            const keyInput = document.getElementById('ai-key');
-            const eyeBtn = document.getElementById('btn-toggle-ai-key-mask');
-            if (!keyInput || !eyeBtn) return;
-            if (keyInput.type === 'password') {
-                keyInput.type = 'text';
-                eyeBtn.innerHTML = '<i class="fa-solid fa-eye-slash"></i>';
-            } else {
-                keyInput.type = 'password';
-                eyeBtn.innerHTML = '<i class="fa-solid fa-eye"></i>';
-            }
-        });
-
-        // ChatGPT SSO Buttons
-        document.getElementById('ai-btn-chatgpt-signin')?.addEventListener('click', startChatGPTSignIn);
-        document.getElementById('ai-btn-chatgpt-signout')?.addEventListener('click', startChatGPTSignOut);
-
-        // Real-time executable path validation
-        document.getElementById('ai-exe-path')?.addEventListener('input', (e) => {
-            validateCliExePath(null, e.target.value);
-        });
-
-        // Browse button for CLI / Desktop application executable
-        const browseBtn = document.getElementById('ai-btn-browse-exe');
-        const fileInput = document.getElementById('ai-exe-file-input');
-        if (browseBtn && fileInput) {
-            browseBtn.addEventListener('click', () => {
-                fileInput.click();
-            });
-            fileInput.addEventListener('change', (e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                const fullPath = file.path || file.name;
-                const exeInput = document.getElementById('ai-exe-path');
-                if (exeInput) {
-                    exeInput.value = fullPath;
-                    validateCliExePath(null, fullPath);
-                }
-                notify(`Selected executable: ${file.name}`);
-            });
-        }
-
-        hydrateSettingsForm();
         updateStatusBadge();
-
     }
 
 
@@ -4171,7 +3365,7 @@
 
         updateContextNotice();
 
-        loadSettings();
+        loadSettings({ preserveDirty: true });
 
     }
 

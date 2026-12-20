@@ -17283,3 +17283,133 @@ i.spinner {
     .threatAssessment-action-priority { order: 3; margin-left: 33px; }
     .threatAssessment-action-content { padding-left: 14px; }
 }
+
+/* === Unified AI Provider Settings Component (MANTIS AI & Binary Lab) === */
+.ai-inline-link-btn {
+    margin-left: auto;
+    background: none;
+    border: none;
+    color: var(--accent, #FFCC00);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    padding: 0 4px;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+.ai-inline-link-btn:hover {
+    color: var(--accent-hover, #FFD633);
+}
+.ai-inline-link-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+.ai-field label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.ai-optional-tag {
+    color: var(--text-muted, #94a3b8);
+    font-size: 11px;
+    font-weight: 400;
+}
+.ai-discovered-select {
+    margin-top: 6px;
+    width: 100%;
+    font-family: var(--font-mono, monospace);
+    font-size: 12px;
+}
+.ai-status-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+}
+.ai-state-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-muted, #94a3b8);
+}
+.ai-state-chip.verified {
+    color: #4ade80;
+    border-color: rgba(74, 222, 128, 0.35);
+    background: rgba(34, 197, 94, 0.1);
+}
+.ai-state-chip.active {
+    color: var(--accent, #FFCC00);
+    border-color: rgba(255, 204, 0, 0.35);
+    background: rgba(255, 204, 0, 0.1);
+}
+.ai-state-chip.failed {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.35);
+    background: rgba(239, 68, 68, 0.1);
+}
+.ai-capability-banner {
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    background: rgba(245, 158, 11, 0.09);
+    color: #fcd34d;
+    font-size: 12.5px;
+    line-height: 1.45;
+}
+.ai-capability-note {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--text-muted, #94a3b8);
+}
+.ai-account-unavailable {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 12px;
+    color: var(--text-muted, #94a3b8);
+}
+.ai-account-unavailable-head {
+    font-weight: 600;
+    color: var(--text-main, #f8fafc);
+    margin-bottom: 6px;
+}
+.ai-account-unavailable ul {
+    margin: 0;
+    padding-left: 18px;
+    display: grid;
+    gap: 5px;
+}
+.ai-account-alt {
+    display: block;
+    color: var(--accent, #FFCC00);
+    opacity: 0.9;
+    margin-top: 1px;
+}
+.ai-config-sections .api-input-wrapper {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.ai-config-sections .api-input-wrapper input {
+    flex: 1 1 auto;
+}
+.ai-config-sections .api-input-wrapper .btn-toggle-key-mask {
+    position: static;
+    transform: none;
+    flex: 0 0 auto;
+    height: 36px;
+    width: 36px;
+}
+.ai-clear-key-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}

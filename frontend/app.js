@@ -2898,13 +2898,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         if (activeSettingsSection === 'ai') {
-
-
-
-            window.mantisAI?.reloadSettings?.();
-
-
-
+            window.mantisAI?.reloadSettings?.({ preserveDirty: true });
         }
 
 
@@ -3082,10 +3076,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
             if (mispVerifySslInput) localStorage.setItem('ioc_misp_verify_ssl', mispVerifySslInput.checked ? 'true' : 'false');
-
-            if (window.mantisAI?.saveSettings) {
-                window.mantisAI.saveSettings().catch(() => {});
-            }
 
             showNotification('Settings saved successfully!');
             const saveFeedback = document.getElementById('api-save-feedback'); if (saveFeedback) { saveFeedback.style.display = 'inline-flex'; setTimeout(() => { saveFeedback.style.display = 'none'; }, 3500); }

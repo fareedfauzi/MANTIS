@@ -612,16 +612,14 @@
         return response;
     };
 
-    // Auto-hook settings API key inputs so changes save to personal user vault
+    // Auto-hook TI provider API key inputs (excludes AI provider inputs, which manage encrypted storage explicitly)
     function hookApiKeyInputs() {
         document.querySelectorAll('input[id$="-key"], input[id^="ioc-"]').forEach(input => {
+            if (input.id === 'ai-key' || input.dataset.mantisAiKey === 'true' || input.id.startsWith('bl-')) return;
             input.addEventListener('change', (e) => {
                 const val = e.target.value.trim();
                 let prov = e.target.id.replace(/-key$/, '').replace(/^ioc-/, '');
                 savePersonalKey(prov, val);
-                if (e.target.id === 'ai-key' && window.mantisAI?.saveSettings) {
-                    window.mantisAI.saveSettings().catch(() => {});
-                }
             });
         });
     }

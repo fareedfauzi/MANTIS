@@ -78,22 +78,16 @@ def _window_clause(days: int) -> str:
     return "COALESCE(NULLIF(a.published_at, ''), a.fetched_at) >= datetime('now', ?)"
 
 
-def ai_status() -> Dict[str, Any]:
+def ai_status(*, scope_id: Optional[str] = None) -> Dict[str, Any]:
     """Whether the AI provider is configured and the last tagging call succeeded."""
     import ai_service as ai
     try:
-        settings = ai._settings_raw()
-        configured = ai._settings_available(settings)
+        settings = ai._settings_raw(scope_id=scope_id)
+        configured, reason = ai.check_config_ready(settings)
         model = settings.get("model", "")
         provider = settings.get("provider", "")
     except Exception as exc:  # settings DB unreadable
         return {"available": False, "reason": f"AI settings unavailable: {exc}", "provider": "", "model": ""}
-    # Only "not configured" disables the section. A failed call is reported as a
-    # warning (last_error) and clears on the next successful call or "Check again".
-    if not configured:
-        reason = "AI is not configured. Add a provider, endpoint, model and API key in AI settings."
-    else:
-        reason = ""
     return {"available": configured, "configured": configured,
             "reason": reason, "provider": provider, "model": model,
             "last_error": _state["last_error"], "last_error_at": _state["last_error_at"]}
@@ -217,11 +211,11 @@ def tag_pending(days: int = 30, limit: int = 24) -> Dict[str, Any]:
                 batch = pending[start:start + BATCH_SIZE]
                 ids = {int(a["id"]) for a in batch}
                 try:
-                    request_settings = dict(settings, max_output_tokens=max(INTEL_MIN_OUTPUT_TOKENS, int(settings.get("max_output_tokens") or 0)))
-                    content = ai.AIProvider(request_settings).generate(_prompt(batch))
+                    content = ai.AIProvider(settings).generate(_prompt(batch), response_format="json_object")
                     parsed = _parse_batch(content, ids)
                 except Exception as exc:  # AI unavailable, provider error, timeout, bad JSON
                     _set_error(str(exc) or exc.__class__.__name__)
+                    ai.log_audit(model, "intel_reports", "intel_reports_tag", None, False, "error", str(exc)[:300])
                     return {"ok": False, "tagged": tagged, "remaining": untagged_count(days), "error": _state["last_error"]}
                 now = _now_iso()
                 for aid in ids:
@@ -359,10 +353,12 @@ def ai_brief(kind: str, value: str, days: int = 30) -> Dict[str, Any]:
         {"role": "user", "content": f"Subject: {detail['name']} ({kind})\nArticles JSON:\n" + json.dumps(items, ensure_ascii=True)},
     ]
     try:
-        content = ai.AIProvider(dict(settings, max_output_tokens=max(INTEL_MIN_OUTPUT_TOKENS, int(settings.get("max_output_tokens") or 0)))).generate(messages)
+        content = ai.AIProvider(settings).generate(messages, response_format="json_object")
         data = ai._parse_cti_json(content)
         _clear_error()
+        ai.log_audit(settings.get("model"), "intel_reports", "intel_reports_brief", None, False, "ok", f"{kind}:{value}")
     except Exception as exc:
         _set_error(str(exc) or exc.__class__.__name__)
+        ai.log_audit(settings.get("model"), "intel_reports", "intel_reports_brief", None, False, "error", str(exc)[:300])
         raise
     return {"brief": str(data.get("brief") or "").strip(), "articles_used": len(arts)}

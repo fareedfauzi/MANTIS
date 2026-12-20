@@ -103,13 +103,18 @@ Return strict JSON matching this schema:
 """
 
 
-def discover_candidate_pivots(case: Dict[str, Any], max_candidates: int = 5) -> List[Dict[str, Any]]:
+def discover_candidate_pivots(case: Dict[str, Any], max_candidates: int = 5, *, scope_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     DISCOVER Stage:
     Evaluates enriched relationships and evidence in the case state and proposes
     high-value candidate passive pivots.
     """
-    settings = _settings_raw()
+    import logging
+    from ai_service import _settings_available, parse_structured_json
+
+    settings = _settings_raw(scope_id=scope_id)
+    if not _settings_available(settings):
+        return _deterministic_candidate_pivots(case, max_candidates=max_candidates)
     provider = AIProvider(settings)
 
     relationships = case.get("relationships", [])
@@ -152,16 +157,13 @@ def discover_candidate_pivots(case: Dict[str, Any], max_candidates: int = 5) -> 
     ]
 
     try:
-        response = provider.generate(messages)
-        start = response.find("{")
-        end = response.rfind("}")
-        if start != -1 and end != -1:
-            data = json.loads(response[start:end+1])
-            candidates = data.get("candidate_pivots") or []
-            if isinstance(candidates, list) and candidates:
-                return candidates[:max_candidates]
-    except Exception:
-        pass
+        response = provider.generate(messages, response_format="json_object")
+        data = parse_structured_json(response, expect_array=False)
+        candidates = data.get("candidate_pivots") or []
+        if isinstance(candidates, list) and candidates:
+            return candidates[:max_candidates]
+    except Exception as exc:
+        logging.getLogger("mantis.ai.case").warning("Case pivot discovery AI call failed: %s", exc)
 
     # Deterministic fallback: extract valuable candidate pivots directly from relationships
     return _deterministic_candidate_pivots(case, max_candidates=max_candidates)
@@ -266,13 +268,17 @@ def _deterministic_candidate_pivots(case: Dict[str, Any], max_candidates: int = 
     return candidates
 
 
-def analyze_case_hypotheses(case: Dict[str, Any]) -> Dict[str, Any]:
+def analyze_case_hypotheses(case: Dict[str, Any], *, scope_id: Optional[str] = None) -> Dict[str, Any]:
     """
     ANALYZE Stage:
     Correlates full evidence graph, builds hypotheses, and assigns evidence strength.
     """
-    settings = _settings_raw()
-    provider = AIProvider(settings)
+    import logging
+    from ai_service import _settings_available, parse_structured_json
+
+    settings = _settings_raw(scope_id=scope_id)
+    ai_ready = _settings_available(settings)
+    provider = AIProvider(settings) if ai_ready else None
 
     observations = case.get("observations") or []
     claims = case.get("claims") or []
@@ -355,12 +361,11 @@ def analyze_case_hypotheses(case: Dict[str, Any]) -> Dict[str, Any]:
         {"role": "user", "content": f"Case Evidence State:\n{json.dumps(state, indent=2)}\n\nPerform full evidence analysis, correlation, and hypothesis synthesis."}
     ]
 
-    try:
-        response = provider.generate(messages)
-        start = response.find("{")
-        end = response.rfind("}")
-        if start != -1 and end != -1:
-            data = json.loads(response[start:end+1])
+    ai_error = ""
+    if provider is not None:
+        try:
+            response = provider.generate(messages, response_format="json_object")
+            data = parse_structured_json(response, expect_array=False)
             if not data.get("verdict"):
                 data["verdict"] = fallback_verdict
                 data["verdict_label"] = fallback_label
@@ -375,8 +380,9 @@ def analyze_case_hypotheses(case: Dict[str, Any]) -> Dict[str, Any]:
             if not isinstance(data.get("mitre_techniques"), list):
                 data["mitre_techniques"] = []
             return data
-    except Exception:
-        pass
+        except Exception as exc:
+            ai_error = str(exc)
+            logging.getLogger("mantis.ai.case").warning("Case hypothesis analysis AI call failed: %s", exc)
 
     return {
         "verdict": fallback_verdict,
@@ -386,7 +392,10 @@ def analyze_case_hypotheses(case: Dict[str, Any]) -> Dict[str, Any]:
         "confidence_level": fallback_level,
         "threat_classification": "Automated CTI Analysis",
         "mitre_techniques": [],
-        "assessment_text": f"AI assessment unavailable. Retained {obs_count} candidate observation(s) across {sources_with_data} sources with findings or context.",
+        "ai_error": ai_error,
+        "assessment_text": (
+            f"AI assessment failed ({ai_error}). " if ai_error else "AI assessment unavailable. "
+        ) + f"Retained {obs_count} candidate observation(s) across {sources_with_data} sources with findings or context.",
         "hypotheses": fallback_hypotheses,
         "corroborating_evidence": [f"{sources_with_data} provider source(s) returned active technical telemetry."],
         "contradictions": [],
@@ -394,11 +403,20 @@ def analyze_case_hypotheses(case: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def plan_agent_next_step(case: Dict[str, Any], allowed_sources: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+def plan_agent_next_step(
+    case: Dict[str, Any],
+    allowed_sources: Optional[List[Dict[str, Any]]] = None,
+    *,
+    scope_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     Backwards-compatible wrapper for single-step planning.
     """
-    settings = _settings_raw()
+    from ai_service import _settings_available, parse_structured_json
+
+    settings = _settings_raw(scope_id=scope_id)
+    if not _settings_available(settings):
+        return {"decision": "stop", "stop_reason": "MANTIS AI is not configured."}
     provider = AIProvider(settings)
 
     state = {
@@ -418,16 +436,10 @@ def plan_agent_next_step(case: Dict[str, Any], allowed_sources: Optional[List[Di
     ]
 
     try:
-        response = provider.generate(messages)
-        start = response.find("{")
-        end = response.rfind("}")
-        if start != -1 and end != -1:
-            decision_json = json.loads(response[start:end+1])
-            return decision_json
+        response = provider.generate(messages, response_format="json_object")
+        return parse_structured_json(response, expect_array=False)
     except Exception as e:
         return {"decision": "stop", "stop_reason": f"Agent planning failed: {str(e)}"}
-
-    return {"decision": "stop", "stop_reason": "Failed to parse agent decision."}
 
 
 def generate_case_assessment(case: Dict[str, Any]) -> Dict[str, Any]:

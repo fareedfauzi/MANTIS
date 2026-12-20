@@ -1449,7 +1449,7 @@ def source_health(cti: Dict[str, Any], kev: Dict[str, Any], pocs: Dict[str, Any]
     health.append(_health_item("RansomLook", "available" if ransom_sources else "no data", "", bool(ransom_sources or ransom.get("items"))))
     health.append(_health_item("ransomware.live", "key configured" if rwlive_key else "key missing", "", rwlive_key))
     ai_settings = ai_service._settings_raw()
-    ai_ready = bool(ai_settings.get("api_key") and ai_settings.get("endpoint") and ai_settings.get("model"))
+    ai_ready = ai_service._settings_available(ai_settings)
     health.append(_health_item("AI", "ready" if ai_ready else "not configured", ai_settings.get("model") or "", ai_ready))
     for key, label in (
         ("regional_certs", "CERTs"),
@@ -1965,12 +1965,19 @@ def _parse_ai_json_response(
         ) from exc
 
 
-def ai_brief(snapshot: Dict[str, Any]) -> Dict[str, Any]:
-    settings = dict(ai_service._settings_raw())
+def _is_todays_ai_ready(settings: Dict[str, Any]) -> bool:
+    if settings.get("provider"):
+        return ai_service._settings_available(settings)
+    return bool(settings.get("api_key") and settings.get("endpoint") and settings.get("model"))
+
+
+def ai_brief(snapshot: Dict[str, Any], *, scope_id: Optional[str] = None) -> Dict[str, Any]:
+    raw_settings = ai_service._settings_raw(scope_id=scope_id) if scope_id else ai_service._settings_raw()
+    settings = dict(raw_settings)
     settings["max_output_tokens"] = max(int(settings.get("max_output_tokens") or 0), BRIEF_MIN_OUTPUT_TOKENS)
-    if not (settings.get("api_key") and settings.get("endpoint") and settings.get("model")):
+    if not _is_todays_ai_ready(settings):
         ai_service.log_audit(settings.get("model"), "todays_intelligence", "todays_intel_brief", None, False, "missing_config", "")
-        raise ai_service.AIUnavailable("MANTIS AI is missing endpoint, model, or API key configuration.")
+        raise ai_service.AIUnavailable("MANTIS AI is not configured. Configure a provider and model in Settings.")
     compact = {
         "date": snapshot.get("date"),
         "stats": snapshot.get("stats"),
@@ -2028,12 +2035,13 @@ def ai_brief(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-def ai_report(snapshot: Dict[str, Any]) -> Dict[str, Any]:
-    settings = dict(ai_service._settings_raw())
+def ai_report(snapshot: Dict[str, Any], *, scope_id: Optional[str] = None) -> Dict[str, Any]:
+    raw_settings = ai_service._settings_raw(scope_id=scope_id) if scope_id else ai_service._settings_raw()
+    settings = dict(raw_settings)
     settings["max_output_tokens"] = max(int(settings.get("max_output_tokens") or 0), REPORT_MIN_OUTPUT_TOKENS)
-    if not (settings.get("api_key") and settings.get("endpoint") and settings.get("model")):
+    if not _is_todays_ai_ready(settings):
         ai_service.log_audit(settings.get("model"), "todays_intelligence", "todays_intel_report", None, False, "missing_config", "")
-        raise ai_service.AIUnavailable("MANTIS AI is missing endpoint, model, or API key configuration.")
+        raise ai_service.AIUnavailable("MANTIS AI is not configured. Configure a provider and model in Settings.")
 
     compact = {
         "date": snapshot.get("date"),

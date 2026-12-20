@@ -12,9 +12,11 @@ from __future__ import annotations
 import base64
 import datetime
 import hashlib
+import hmac
 import json
 import os
 import secrets
+import tempfile
 import threading
 import time
 import uuid
@@ -27,6 +29,7 @@ from urllib.error import HTTPError
 
 AUTH_ENDPOINT = "https://auth.openai.com/api/accounts/authorize"
 TOKEN_ENDPOINT = "https://auth.openai.com/api/accounts/oauth/token"
+REVOKE_ENDPOINT = "https://auth.openai.com/oauth/revoke"
 JWKS_ENDPOINT = "https://auth.openai.com/.well-known/jwks.json"
 API_RESOURCE = "https://api.openai.com/v1"
 MODELS_ENDPOINT = "https://api.openai.com/v1/models"
@@ -76,17 +79,16 @@ def _decode_jwt_payload(token):
         return {}
 
 
-def _validated_id_claims(token, client_id, expected_nonce=None):
-    """Return (claims, signature_verified).
-
-    PyJWT is optional because Genesect's base install intentionally stays light.
-    When available, verify against OpenAI's JWKS. Otherwise perform the local
-    issuer/audience/expiry/nonce checks below on the decoded payload and record
-    that signature verification was not performed.
-    """
+def _validated_id_claims(token, client_id, expected_nonce=None, verify_exp=True):
+    """Validate ID token signature via PyJWT + OpenAI JWKS and require nonce match."""
+    if not token or not str(token).strip():
+        raise ChatGPTSignInError("OAuth response did not include an ID token.")
     try:
         import jwt
         from jwt import PyJWKClient
+    except ImportError as exc:
+        raise ChatGPTSignInError("PyJWT is required to verify OpenAI ID token signatures.") from exc
+    try:
         signing_key = PyJWKClient(JWKS_ENDPOINT).get_signing_key_from_jwt(token)
         claims = jwt.decode(
             token,
@@ -94,34 +96,46 @@ def _validated_id_claims(token, client_id, expected_nonce=None):
             algorithms=["RS256", "ES256"],
             audience=client_id,
             issuer="https://auth.openai.com",
+            options={"verify_exp": verify_exp, "require": ["iss", "sub", "aud", "exp"]},
         )
-        if expected_nonce and claims.get("nonce") and claims.get("nonce") != expected_nonce:
-            raise ChatGPTSignInError("ID token nonce does not match the sign-in attempt.")
-        return claims, True
-    except ImportError:
-        pass
-    except ChatGPTSignInError:
-        raise
     except Exception as exc:
         raise ChatGPTSignInError("ID token signature validation failed: %s" % exc)
-    return _decode_jwt_payload(token), False
+    if expected_nonce:
+        actual_nonce = str(claims.get("nonce") or "")
+        if not actual_nonce or not hmac.compare_digest(actual_nonce, expected_nonce):
+            raise ChatGPTSignInError("ID token nonce is missing or does not match the sign-in attempt.")
+    return claims, True
 
 
 def _atomic_write_json(path, data):
     directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as stream:
-        json.dump(data, stream, indent=2, sort_keys=True)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    if os.name == "posix":
+        try:
+            os.chmod(directory, 0o700)
+        except OSError:
+            pass
+    fd, tmp = tempfile.mkstemp(prefix=".account-", suffix=".tmp", dir=directory)
     try:
-        os.chmod(tmp, 0o600)
+        if os.name == "posix":
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, indent=2, sort_keys=True)
+        os.replace(tmp, path)
+        if os.name == "posix":
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
     except Exception:
-        pass
-    os.replace(tmp, path)
-    try:
-        os.chmod(path, 0o600)
-    except Exception:
-        pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _read_json(path):
@@ -166,6 +180,16 @@ def credential_status():
 
 
 def sign_out():
+    data = _read_json(_credentials_path())
+    if data:
+        cid = str(data.get("client_id") or "")
+        for tok_field, hint in (("refresh_token", "refresh_token"), ("access_token", "access_token")):
+            tok_val = str(data.get(tok_field) or "")
+            if cid and tok_val:
+                try:
+                    _post_form(REVOKE_ENDPOINT, {"client_id": cid, "token": tok_val, "token_type_hint": hint})
+                except Exception:
+                    pass
     path = _credentials_path()
     try:
         os.remove(path)
@@ -198,30 +222,55 @@ class _CallbackHandler(BaseHTTPRequestHandler):
     def log_message(self, _fmt, *_args):
         return
 
+    def _send_html(self, status, body):
+        encoded = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'none'")
+        self.end_headers()
+        self.wfile.write(encoded)
+
     def do_GET(self):
+        port = int(self.server.server_address[1])
+        host = str(self.headers.get("Host") or "").strip().lower()
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            self._send_html(403, "<html><body><h3>Invalid Host header.</h3></body></html>")
+            return
         parsed = urlparse(self.path)
         if parsed.path != CALLBACK_PATH:
-            self.send_response(404)
-            self.end_headers()
+            self._send_html(404, "<html><body><h3>Not Found</h3></body></html>")
             return
-        self.server.callback_query = parse_qs(parsed.query)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(
-            b"<html><body><h3>Genesect ChatGPT sign-in complete.</h3>"
-            b"<p>You can return to IDA.</p></body></html>"
+        query = parse_qs(parsed.query)
+        expected = getattr(self.server, "expected_state", "")
+        returned = (query.get("state") or [""])[0]
+        if expected and (not returned or not hmac.compare_digest(returned, expected)):
+            self._send_html(400, "<html><body><h3>Invalid OAuth state.</h3></body></html>")
+            return
+        with self.server.callback_lock:
+            if self.server.callback_query is None:
+                self.server.callback_query = query
+                self.server.callback_done.set()
+        self._send_html(
+            200,
+            "<html><body><h3>Genesect ChatGPT sign-in complete.</h3>"
+            "<p>You can return to MANTIS / IDA.</p></body></html>",
         )
 
 
 def _wait_for_callback(server, timeout_seconds):
-    deadline = time.time() + timeout_seconds
-    while time.time() < deadline:
-        server.handle_request()
-        query = getattr(server, "callback_query", None)
-        if query is not None:
-            return query
-    raise ChatGPTSignInError("Timed out waiting for ChatGPT sign-in callback.")
+    serve_thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True)
+    serve_thread.start()
+    try:
+        if not server.callback_done.wait(timeout=timeout_seconds):
+            raise ChatGPTSignInError("Timed out waiting for ChatGPT sign-in callback.")
+        return server.callback_query
+    finally:
+        server.shutdown()
+        serve_thread.join(timeout=2)
 
 
 def sign_in_interactive(timeout_seconds=300):
@@ -237,7 +286,11 @@ def sign_in_interactive(timeout_seconds=300):
     challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), _CallbackHandler)
-    server.timeout = 1.0
+    server.daemon_threads = True
+    server.expected_state = state
+    server.callback_query = None
+    server.callback_lock = threading.Lock()
+    server.callback_done = threading.Event()
     redirect_uri = "http://127.0.0.1:%d%s" % (int(server.server_address[1]), CALLBACK_PATH)
 
     params = {
@@ -270,7 +323,7 @@ def sign_in_interactive(timeout_seconds=300):
         server.server_close()
 
     returned_state = (query.get("state") or [""])[0]
-    if returned_state != state:
+    if not returned_state or not hmac.compare_digest(returned_state, state):
         raise ChatGPTSignInError("OAuth state validation failed.")
     if query.get("error"):
         raise ChatGPTSignInError("OAuth sign-in failed: %s" % (query.get("error_description") or query.get("error")))
@@ -296,37 +349,40 @@ def sign_in_interactive(timeout_seconds=300):
     return _save_token_response(token, issued_client_id, host_id, nonce)
 
 
-def _save_token_response(token, client_id, host_id, expected_nonce=None):
-    id_claims, signature_verified = _validated_id_claims(token.get("id_token", ""), client_id, expected_nonce)
-    if id_claims:
-        if id_claims.get("iss") != "https://auth.openai.com":
-            raise ChatGPTSignInError("ID token issuer is not OpenAI.")
-        audience = id_claims.get("aud")
-        if isinstance(audience, list):
-            aud_ok = client_id in audience
-        else:
-            aud_ok = audience == client_id
-        if not aud_ok:
-            raise ChatGPTSignInError("ID token audience does not match the issued client_id.")
-        if expected_nonce and id_claims.get("nonce") and id_claims.get("nonce") != expected_nonce:
-            raise ChatGPTSignInError("ID token nonce does not match the sign-in attempt.")
-        if int(id_claims.get("exp", 0) or 0) <= _now_ts():
-            raise ChatGPTSignInError("ID token is expired.")
+def _save_token_response(token, client_id, host_id, expected_nonce=None, previous_data=None, is_refresh=False):
+    raw_id_token = str(token.get("id_token") or "").strip()
+    if raw_id_token:
+        id_claims, signature_verified = _validated_id_claims(
+            raw_id_token,
+            client_id,
+            expected_nonce=expected_nonce if not is_refresh else None,
+            verify_exp=True,
+        )
+    elif is_refresh and previous_data:
+        id_claims = {
+            "email": previous_data.get("email", ""),
+            "iss": previous_data.get("issuer", "https://auth.openai.com"),
+            "sub": previous_data.get("subject", ""),
+        }
+        raw_id_token = previous_data.get("id_token", "")
+        signature_verified = bool(previous_data.get("id_token_signature_verified", True))
+    else:
+        raise ChatGPTSignInError("OAuth response did not include a valid ID token.")
 
-    scopes = str(token.get("scope", "")).split()
+    scopes = str(token.get("scope", "")).split() or list((previous_data or {}).get("scopes") or [])
     if "chatgpt.tokens.use.direct" not in scopes:
         raise ChatGPTSignInError("ChatGPT plan usage scope was not granted.")
 
     saved_at = _now_ts()
     data = {
-        "email": id_claims.get("email", ""),
+        "email": id_claims.get("email", (previous_data or {}).get("email", "")),
         "issuer": id_claims.get("iss", "https://auth.openai.com"),
-        "subject": id_claims.get("sub", ""),
+        "subject": id_claims.get("sub", (previous_data or {}).get("subject", "")),
         "client_id": client_id,
         "ext_agent_host_id": host_id,
-        "id_token": token.get("id_token", ""),
+        "id_token": raw_id_token,
         "access_token": token.get("access_token", ""),
-        "refresh_token": token.get("refresh_token", ""),
+        "refresh_token": token.get("refresh_token") or (previous_data or {}).get("refresh_token", ""),
         "token_type": token.get("token_type", "Bearer"),
         "expires_in": int(token.get("expires_in", 3600) or 3600),
         "expires_at": saved_at + int(token.get("expires_in", 3600) or 3600),
@@ -339,25 +395,33 @@ def _save_token_response(token, client_id, host_id, expected_nonce=None):
     return data
 
 
+_REFRESH_LOCK = threading.Lock()
+
+
 def refresh_credentials(force=False):
-    data = _read_json(_credentials_path())
-    if not data:
-        raise ChatGPTSignInError("ChatGPT account is not signed in.")
-    if not force and int(data.get("expires_at", 0) or 0) > _now_ts() + 180:
-        return data
-    refresh_token = data.get("refresh_token")
-    client_id = data.get("client_id")
-    if not refresh_token or not client_id:
-        raise ChatGPTSignInError("Saved ChatGPT credentials cannot be refreshed; sign in again.")
-    token = _post_form(TOKEN_ENDPOINT, {
-        "grant_type": "refresh_token",
-        "client_id": client_id,
-        "refresh_token": refresh_token,
-        "resource": API_RESOURCE,
-    })
-    if not token.get("id_token"):
-        token["id_token"] = data.get("id_token", "")
-    return _save_token_response(token, client_id, data.get("ext_agent_host_id") or get_host_id())
+    with _REFRESH_LOCK:
+        data = _read_json(_credentials_path())
+        if not data:
+            raise ChatGPTSignInError("ChatGPT account is not signed in.")
+        if not force and int(data.get("expires_at", 0) or 0) > _now_ts() + 180:
+            return data
+        refresh_token = data.get("refresh_token")
+        client_id = data.get("client_id")
+        if not refresh_token or not client_id:
+            raise ChatGPTSignInError("Saved ChatGPT credentials cannot be refreshed; sign in again.")
+        token = _post_form(TOKEN_ENDPOINT, {
+            "grant_type": "refresh_token",
+            "client_id": client_id,
+            "refresh_token": refresh_token,
+            "resource": API_RESOURCE,
+        })
+        return _save_token_response(
+            token,
+            client_id,
+            data.get("ext_agent_host_id") or get_host_id(),
+            previous_data=data,
+            is_refresh=True,
+        )
 
 
 def get_access_token():
@@ -395,16 +459,20 @@ def list_models():
 
 
 def resolve_model(requested_model=""):
-    """Return an account-accessible model, replacing stale saved slugs."""
+    """Validate requested model against account-accessible models without silent substitution."""
     models = list_models()
     slugs = [str(item.get("slug") or "").strip() for item in models]
     slugs = [slug for slug in slugs if slug]
     if not slugs:
         raise ChatGPTSignInError("The signed-in ChatGPT account returned no available models.")
     requested = str(requested_model or "").strip()
-    if requested and requested.lower() not in ("auto", "default") and requested in slugs:
-        return requested, models
-    return slugs[0], models
+    if not requested or requested.lower() in ("auto", "default"):
+        raise ChatGPTSignInError("An explicit model identifier is required for ChatGPT Account.")
+    if requested not in slugs:
+        raise ChatGPTSignInError(
+            "Requested model '%s' is not available on the signed-in ChatGPT account." % requested
+        )
+    return requested, models
 
 
 def _response_output_text(response):
@@ -446,59 +514,63 @@ def create_response(
     if max_output_tokens is not None:
         body["max_output_tokens"] = int(max_output_tokens)
 
-    request = Request(
-        RESPONSES_ENDPOINT,
-        data=json.dumps(body).encode("utf-8"),
-        method="POST",
-        headers={
-            "Authorization": "Bearer %s" % get_access_token(),
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-        },
-    )
-    parts = []
-    completed = False
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            for raw_line in response:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if not data or data == "[DONE]":
-                    continue
-                try:
-                    event = json.loads(data)
-                except Exception:
-                    continue
-                event_type = str(event.get("type") or "")
-                if event_type == "response.output_text.delta":
-                    delta = str(event.get("delta") or "")
-                    if delta:
-                        parts.append(delta)
-                        if on_chunk:
-                            on_chunk(delta)
-                elif event_type == "response.completed":
-                    completed = True
-                    if not parts:
-                        text = _response_output_text(event.get("response") or {})
-                        if text:
-                            parts.append(text)
-                            if on_chunk:
-                                on_chunk(text)
-                elif event_type in ("response.failed", "error"):
-                    error = event.get("error") or (event.get("response") or {}).get("error") or {}
-                    if isinstance(error, dict):
-                        detail = error.get("message") or error.get("code") or json.dumps(error)
-                    else:
-                        detail = str(error)
-                    raise ChatGPTSignInError("ChatGPT account response failed: %s" % detail)
-    except HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise ChatGPTSignInError(
-            "Responses API failed HTTP %s: %s" % (exc.code, detail[:1000])
+    for attempt in range(2):
+        token = refresh_credentials(force=(attempt == 1)).get("access_token") if attempt == 1 else get_access_token()
+        request = Request(
+            RESPONSES_ENDPOINT,
+            data=json.dumps(body).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": "Bearer %s" % token,
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+            },
         )
-
-    if not completed:
-        raise ChatGPTSignInError("ChatGPT account response stream ended before completion.")
-    return "".join(parts)
+        parts = []
+        completed = False
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                for raw_line in response:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data or data == "[DONE]":
+                        continue
+                    try:
+                        event = json.loads(data)
+                    except Exception:
+                        continue
+                    event_type = str(event.get("type") or "")
+                    if event_type == "response.output_text.delta":
+                        delta = str(event.get("delta") or "")
+                        if delta:
+                            parts.append(delta)
+                            if on_chunk:
+                                on_chunk(delta)
+                    elif event_type == "response.completed":
+                        completed = True
+                        if not parts:
+                            text = _response_output_text(event.get("response") or {})
+                            if text:
+                                parts.append(text)
+                                if on_chunk:
+                                    on_chunk(text)
+                    elif event_type in ("response.failed", "error"):
+                        error = event.get("error") or (event.get("response") or {}).get("error") or {}
+                        if isinstance(error, dict):
+                            detail = error.get("message") or error.get("code") or json.dumps(error)
+                        else:
+                            detail = str(error)
+                        raise ChatGPTSignInError("ChatGPT account response failed: %s" % detail)
+            if not completed:
+                raise ChatGPTSignInError("ChatGPT account response stream ended before completion.")
+            return "".join(parts)
+        except HTTPError as exc:
+            if exc.code == 401 and attempt == 0:
+                continue
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise ChatGPTSignInError(
+                "Responses API failed HTTP %s: %s" % (exc.code, detail[:1000])
+            )
+    raise ChatGPTSignInError("Responses API failed after token refresh.")

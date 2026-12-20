@@ -726,12 +726,30 @@ def extract_structured_json(text: str) -> Optional[Dict[str, Any]]:
 # AI Conversion & Repair Implementations
 # ---------------------------------------------------------------------------
 
+def _resolve_sigma_ai_settings(
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    scope_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    try:
+        import ai_service as _ai_svc
+    except ImportError:
+        from backend import ai_service as _ai_svc
+    return _ai_svc._settings_raw(
+        scope_id=scope_id,
+        provider_override=provider or None,
+        model_override=model or None,
+    )
+
+
 def ai_convert_sigma(
     raw_yaml: str,
     target: str = "splunk",
     provider: Optional[str] = None,
     model: Optional[str] = None,
     rule_dict: Optional[Dict[str, Any]] = None,
+    *,
+    scope_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Direct AI-powered Sigma conversion using configured LLM.
@@ -745,11 +763,7 @@ def ai_convert_sigma(
         except Exception:
             rule_dict = {}
 
-    settings = get_raw_ai_settings()
-    if provider:
-        settings["provider"] = provider
-    if model:
-        settings["model"] = model
+    settings = _resolve_sigma_ai_settings(provider=provider, model=model, scope_id=scope_id)
 
     # Check if AI provider is available
     try:
@@ -866,6 +880,8 @@ def ai_repair_sigma(
     provider: Optional[str] = None,
     model: Optional[str] = None,
     rule_dict: Optional[Dict[str, Any]] = None,
+    *,
+    scope_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Dedicated AI-Assisted Repair workflow:
@@ -881,11 +897,7 @@ def ai_repair_sigma(
         except Exception:
             rule_dict = {}
 
-    settings = get_raw_ai_settings()
-    if provider:
-        settings["provider"] = provider
-    if model:
-        settings["model"] = model
+    settings = _resolve_sigma_ai_settings(provider=provider, model=model, scope_id=scope_id)
 
     try:
         from backend.ai_service import _settings_available

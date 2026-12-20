@@ -28,9 +28,41 @@ from misp_galaxy import search_scope
 from yara_repos import search_rules as yara_search_rules
 
 
+import deployment_config
+import ai_providers as _ap
+from ai_providers import (
+    ACCOUNT_OAUTH_UNAVAILABLE,
+    AIAuthError,
+    AICancelledError,
+    AIProviderError,
+    AIRateLimitError,
+    AISecurityError,
+    AITimeoutError,
+    AIUnavailable,
+    CATEGORIES as AI_PROVIDER_CATEGORIES_LIST,
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_PROVIDER_ID,
+    DEFAULT_TIMEOUT_SECONDS,
+    PROVIDERS_ORDERED,
+    UnifiedAIAdapter,
+    check_config_ready,
+    cli_exec as _cli_exec,
+    discover_models as _discover_models,
+    get_provider_spec,
+    oauth as _oauth,
+    oauth_interactive_signin_reason,
+    parse_structured_json,
+    provider_category as _registry_provider_category,
+    provider_host_capability,
+    resolve_provider_id,
+    storage as _ai_storage,
+    strip_special_tokens as _ap_strip_special_tokens,
+    test_provider_connection as _test_provider_connection,
+)
+
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 AI_DB_PATH = os.environ.get("MANTIS_AI_DB") or os.path.join(DATA_DIR, "mantis_ai.db")
-MASK = "********"
+MASK = _ai_storage.MASK
 MAX_CONTEXT_BYTES = 24000
 MAX_HISTORY_MESSAGES = 10
 MAX_AGENT_EVIDENCE_ITEMS = 80
@@ -45,170 +77,19 @@ TOOL_PASSIVE_APPROVAL = "PASSIVE_APPROVAL"
 
 DEFAULT_SETTINGS = {
     "enabled": True,
-    # Unconfigured installs open on OpenAI (API Key Based tab, models link);
-    # saved settings are never overwritten by these defaults.
-    "provider": "openai",
+    "provider": DEFAULT_PROVIDER_ID,
     "endpoint": "",
     "model": "",
     "api_key": "",
     "executable_path": "",
-    "timeout_seconds": 30,
-    "max_output_tokens": 2200,
+    "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
+    "max_output_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
 }
 
+# Derived view over the single source of truth (`ai_providers.registry`) for backwards compatibility
 AI_PROVIDER_PRESETS = {
-    "openai": {
-        "label": "OpenAI",
-        "endpoint": "https://api.openai.com/v1/chat/completions",
-        "model": "gpt-4o-mini",
-        "api_key_required": True,
-        "adapter": "openai_compatible",
-        "models_url": "https://developers.openai.com/api/docs/models",
-    },
-    "openrouter": {
-        "label": "OpenRouter",
-        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
-        "model": "deepseek/deepseek-chat",
-        "api_key_required": True,
-        "adapter": "openai_compatible",
-        "models_url": "https://openrouter.ai/models",
-    },
-    "groq": {
-        "label": "Groq",
-        "endpoint": "https://api.groq.com/openai/v1/chat/completions",
-        "model": "llama-3.3-70b-versatile",
-        "api_key_required": True,
-        "adapter": "openai_compatible",
-        "models_url": "https://console.groq.com/docs/models",
-    },
-    "together": {
-        "label": "Together AI",
-        "endpoint": "https://api.together.xyz/v1/chat/completions",
-        "model": "deepseek-ai/DeepSeek-V3",
-        "api_key_required": True,
-        "adapter": "openai_compatible",
-        "models_url": "https://docs.together.ai/docs/serverless-models",
-    },
-    "deepseek": {
-        "label": "DeepSeek",
-        "endpoint": "https://api.deepseek.com/chat/completions",
-        "model": "deepseek-flash",
-        "api_key_required": True,
-        "adapter": "openai_compatible",
-        "models_url": "https://api-docs.deepseek.com/quick_start/pricing",
-    },
-    "mistral": {
-        "label": "Mistral",
-        "endpoint": "https://api.mistral.ai/v1/chat/completions",
-        "model": "mistral-small-latest",
-        "api_key_required": True,
-        "adapter": "openai_compatible",
-        "models_url": "https://docs.mistral.ai/models",
-    },
-    "xai": {
-        "label": "xAI",
-        "endpoint": "https://api.x.ai/v1/chat/completions",
-        "model": "grok-2-1212",
-        "api_key_required": True,
-        "adapter": "openai_compatible",
-        "models_url": "https://docs.x.ai/developers/models",
-    },
-    "anthropic": {
-        "label": "Anthropic Claude",
-        "endpoint": "https://api.anthropic.com/v1/messages",
-        "model": "claude-3-7-sonnet-20250219",
-        "api_key_required": True,
-        "adapter": "anthropic",
-        "models_url": "https://platform.claude.com/docs/en/about-claude/models/overview",
-    },
-    "gemini": {
-        "label": "Google Gemini",
-        "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        "model": "gemini-3.8-flash",
-        "api_key_required": True,
-        "adapter": "gemini",
-        "models_url": "https://aistudio.google.com/docs/models",
-    },
-    "azure_openai": {
-        "label": "Azure OpenAI",
-        "endpoint": "https://YOUR-RESOURCE.openai.azure.com/openai/deployments/YOUR-DEPLOYMENT/chat/completions?api-version=2024-06-01",
-        "model": "YOUR-DEPLOYMENT",
-        "api_key_required": True,
-        "adapter": "azure_openai",
-        "models_url": "https://learn.microsoft.com/en-us/azure/ai-foundry/foundry-models/concepts/models-sold-directly-by-azure",
-    },
-    "ollama": {
-        "label": "Ollama",
-        "endpoint": "http://localhost:11434/api/chat",
-        "model": "llama3.3",
-        "api_key_required": False,
-        "adapter": "ollama",
-        "models_url": "https://ollama.com/library",
-    },
-    "lmstudio": {
-        "label": "LM Studio",
-        "endpoint": "http://localhost:1234/v1/chat/completions",
-        "model": "local-model",
-        "api_key_required": False,
-        "adapter": "openai_compatible",
-        "models_url": "https://lmstudio.ai/models",
-    },
-    "litellm": {
-        "label": "LiteLLM Proxy",
-        "endpoint": "http://localhost:4000/v1/chat/completions",
-        "model": "deepseek-chat",
-        "api_key_required": False,
-        "adapter": "openai_compatible",
-        "models_url": "https://docs.litellm.ai/docs/providers",
-    },
-    "antigravity": {
-        "label": "SSO Antigravity (agy CLI)",
-        "endpoint": os.path.expanduser(r"~\AppData\Local\agy\bin\agy.exe") if os.path.exists(os.path.expanduser(r"~\AppData\Local\agy\bin\agy.exe")) else "",
-        "executable_path": os.path.expanduser(r"~\AppData\Local\agy\bin\agy.exe") if os.path.exists(os.path.expanduser(r"~\AppData\Local\agy\bin\agy.exe")) else "",
-        "model": "gemini-3.8-flash-low",
-        "api_key_required": False,
-        "adapter": "antigravity",
-        "models_url": "https://antigravity.google/docs/models",
-    },
-    "chatgpt_desktop": {
-        "label": "ChatGPT / Codex (Sign-in)",
-        "endpoint": "",
-        "model": "auto",
-        "api_key_required": False,
-        "adapter": "chatgpt_account",
-        "models_url": "https://developers.openai.com/api/docs/models",
-    },
-    "claude_desktop": {
-        "label": "Claude Desktop / Claude Code CLI",
-        "endpoint": "",
-        "model": "sonnet",
-        "api_key_required": False,
-        "adapter": "claude_code",
-        "models_url": "https://code.claude.com/docs/en/model-config",
-    },
-    "copilot": {
-        "label": "GitHub Copilot CLI",
-        "endpoint": "",
-        "model": "default",
-        "api_key_required": False,
-        "adapter": "copilot",
-        "models_url": "https://docs.github.com/en/copilot/reference/ai-models/supported-models",
-    },
-    "opencode": {
-        "label": "OpenCode CLI",
-        "endpoint": "",
-        "model": "default",
-        "api_key_required": False,
-        "adapter": "opencode",
-        "models_url": "https://docs.opencode.ai/docs/models",
-    },
-    "openai_compatible": {
-        "label": "Custom OpenAI-compatible",
-        "endpoint": "http://localhost:8000/v1/chat/completions",
-        "model": "default",
-        "api_key_required": False,
-        "adapter": "openai_compatible",
-    },
+    spec.id: spec.to_public_dict()
+    for spec in PROVIDERS_ORDERED
 }
 
 SECRET_KEY_RE = re.compile(r"(api[_-]?key|token|secret|password|cookie|authorization|auth[_-]?header)", re.I)
@@ -289,301 +170,211 @@ SOURCE_RELIABILITY = {
 }
 
 
-class AIUnavailable(Exception):
-    pass
-
-
-class AIProviderError(Exception):
-    pass
-
-
 def _connect() -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(AI_DB_PATH), exist_ok=True)
-    conn = sqlite3.connect(AI_DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS ai_settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        )
-        """
+    return _ai_storage.connect()
+
+
+def _resolve_scope(scope_id: Optional[str] = None, user: Optional[Dict[str, Any]] = None) -> str:
+    if scope_id:
+        return str(scope_id)
+    return _ai_storage.resolve_scope_id(user)
+
+
+def _settings_raw(
+    scope_id: Optional[str] = None,
+    *,
+    provider_override: Optional[str] = None,
+    model_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
+    return _ai_storage.resolve_effective_config(
+        resolved_scope,
+        _ai_storage.PROFILE_MANTIS_AI,
+        provider_override=provider_override,
+        model_override=model_override,
+        mask=False,
     )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS ai_audit (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts TEXT NOT NULL,
-            model TEXT,
-            page TEXT,
-            operation TEXT,
-            proposed_tool TEXT,
-            approved INTEGER NOT NULL DEFAULT 0,
-            status TEXT NOT NULL,
-            detail TEXT
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS ai_intel_memory (
-            artifact_key TEXT PRIMARY KEY,
-            artifact_type TEXT NOT NULL,
-            artifact_value TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            confidence_json TEXT NOT NULL,
-            graph_json TEXT NOT NULL,
-            facts_json TEXT NOT NULL,
-            gaps_json TEXT NOT NULL
-        )
-        """
-    )
-    conn.commit()
-    return conn
-
-
-def _settings_raw() -> Dict[str, Any]:
-    settings = dict(DEFAULT_SETTINGS)
-    conn = _connect()
-    try:
-        for row in conn.execute("SELECT key, value FROM ai_settings"):
-            key = row["key"]
-            if key in settings:
-                if key == "enabled":
-                    settings[key] = str(row["value"]).lower() == "true"
-                elif key in {"timeout_seconds", "max_output_tokens"}:
-                    try:
-                        settings[key] = int(row["value"])
-                    except (TypeError, ValueError):
-                        settings[key] = DEFAULT_SETTINGS[key]
-                else:
-                    settings[key] = row["value"]
-    finally:
-        conn.close()
-    return settings
-
-
-def _cli_executable_available(settings: Dict[str, Any], provider_id: str) -> bool:
-    custom = str(settings.get("executable_path") or "").strip()
-    if custom and not custom.startswith(("http://", "https://")):
-        expanded = os.path.expanduser(custom)
-        if os.path.exists(expanded) or shutil.which(expanded):
-            return True
-    detected = detect_cli_executable(provider_id)
-    return bool(detected and (os.path.exists(detected) or shutil.which(detected)))
-
-
-# Desktop/CLI sign-in adapters drive Windows desktop apps (.exe) on the user's
-# machine. They cannot run on the Linux server, so they are disabled there.
-DESKTOP_SSO_ADAPTERS = {"antigravity", "chatgpt_account", "claude_code", "copilot", "opencode"}
-
-
-# Single source of truth for the Settings category tabs (mirrored in the
-# frontend via the "category" field of get_settings()["providers"]).
-#   api_key  - direct API key / endpoint providers
-#   local    - self-hosted local servers (Ollama, LM Studio, LiteLLM)
-#   cli      - command-line tools started on this host (no account OAuth here)
-#   account  - ChatGPT account sign-in (Genesect OAuth, loopback PKCE)
-# Providers without a direct, officially permitted account-OAuth integration
-# (Anthropic consumer plans, Qwen, MiniMax, xAI) are deliberately absent here.
-AI_PROVIDER_CATEGORIES = {
-    "ollama": "local",
-    "lmstudio": "local",
-    "litellm": "local",
-    "antigravity": "cli",
-    "claude_desktop": "cli",
-    "copilot": "cli",
-    "opencode": "cli",
-    "chatgpt_desktop": "account",
-}
-
-# Account / OAuth providers MANTIS does not connect to directly, with the reason and the
-# supported alternative. Shown in the Account / OAuth tab so the gap is explicit.
-ACCOUNT_OAUTH_UNAVAILABLE = [
-    {"id": "minimax", "label": "MiniMax (OAuth)",
-     "reason": "MiniMax OAuth is only documented inside partner agents (Hermes, OpenClaw) with their registered client. MANTIS has no MiniMax developer registration.",
-     "alternative": "Use an M Plan API key with an OpenAI-compatible endpoint (API Key Based)."},
-    {"id": "xai_oauth", "label": "xAI Grok (SuperGrok OAuth)",
-     "reason": "Grok OAuth is offered through partner integrations (Hermes, OpenCode). No public developer OAuth registration for MANTIS.",
-     "alternative": "Use an xAI API key (API Key Based, provider xAI)."},
-    {"id": "qwen_oauth", "label": "Qwen (OAuth)",
-     "reason": "The Qwen OAuth free tier was discontinued on 2026-04-15. Qwen's current sign-in is Qwen Code's own CLI flow, not a third-party integration.",
-     "alternative": "Use a Qwen Coding Plan or DashScope API key with an OpenAI-compatible endpoint."},
-    {"id": "anthropic_oauth", "label": "Anthropic Claude (Claude.ai login)",
-     "reason": "Anthropic does not permit third-party apps to offer Claude.ai login or use Free, Pro, Max, or Ultra credentials.",
-     "alternative": "Use an Anthropic API key (API Key Based, provider Anthropic Claude)."},
-]
-
-
-# Providers that also appear in a second tab. ChatGPT Desktop is listed in both
-# Account / OAuth (its sign-in) and CLI Tools (the desktop app).
-AI_PROVIDER_EXTRA_CATEGORIES = {
-    "chatgpt_desktop": ["cli"],
-}
 
 
 def provider_category(provider_id: str) -> str:
-    return AI_PROVIDER_CATEGORIES.get(str(provider_id or ""), "api_key")
+    return _registry_provider_category(provider_id)
 
 
-def provider_categories(provider_id: str) -> list:
-    """All tabs a provider appears in; the first is its primary category."""
-    pid = str(provider_id or "")
-    return [provider_category(pid)] + list(AI_PROVIDER_EXTRA_CATEGORIES.get(pid, []))
+def _settings_available(settings: Dict[str, Any], *, is_admin: bool = True) -> bool:
+    ready, _ = check_config_ready(settings, is_admin=is_admin)
+    return ready
 
 
-def desktop_sso_unsupported_reason(settings: Dict[str, Any]) -> str:
-    """Return a reason when the configured provider is a desktop/CLI SSO one that
-    cannot run on this host (Linux server), otherwise an empty string."""
-    if not sys.platform.startswith("linux"):
-        return ""
-    provider = str(settings.get("provider") or "").strip()
-    meta = AI_PROVIDER_PRESETS.get(provider, {})
-    if meta.get("adapter", "") in DESKTOP_SSO_ADAPTERS:
-        return (f"{meta.get('label', provider)} needs a desktop app sign-in and is not available "
-                "on the Linux server. Choose an API key or local-hosted provider.")
-    return ""
-
-
-def _settings_available(settings: Dict[str, Any]) -> bool:
-    if not settings.get("enabled", True):
-        return False
-    provider = str(settings.get("provider") or "").strip()
-    if not provider or provider.lower() in {"none", "disabled"}:
-        return False
-    if desktop_sso_unsupported_reason(settings):
-        return False
-    provider_meta = AI_PROVIDER_PRESETS.get(provider, AI_PROVIDER_PRESETS["openai_compatible"])
-    adapter = provider_meta.get("adapter", "openai_compatible")
-    if adapter == "chatgpt_account":
-        try:
-            sso_ok = bool(get_sso_status("chatgpt_desktop").get("signed_in"))
-        except Exception:
-            sso_ok = False
-        return bool(settings.get("model") and sso_ok)
-    if adapter in {"cli", "antigravity", "claude_code", "opencode", "copilot"}:
-        return bool(settings.get("model") and _cli_executable_available(settings, provider))
-    has_endpoint = bool(settings.get("endpoint"))
-    has_key = bool(settings.get("api_key")) or not provider_meta.get("api_key_required", True)
-    return bool(has_endpoint and settings.get("model") and has_key)
-
-
-def is_ai_available() -> bool:
+def is_ai_available(scope_id: Optional[str] = None, *, is_admin: bool = True) -> bool:
     try:
-        settings = _settings_raw()
-        return _settings_available(settings)
+        settings = _settings_raw(scope_id=scope_id)
+        return _settings_available(settings, is_admin=is_admin)
     except Exception:
         return False
 
 
-def get_settings(mask: bool = True) -> Dict[str, Any]:
-    settings = _settings_raw()
-    out = {k: v for k, v in settings.items() if k != "api_key"}
-    provider_meta = AI_PROVIDER_PRESETS.get(str(settings.get("provider") or ""), AI_PROVIDER_PRESETS["openai_compatible"])
-    out["api_key_set"] = bool(settings.get("api_key"))
-    out["account_unavailable"] = [dict(item) for item in ACCOUNT_OAUTH_UNAVAILABLE]
-    if mask:
-        out["api_key"] = MASK if settings.get("api_key") else ""
-    else:
-        out["api_key"] = settings.get("api_key", "")
-    out["enabled"] = bool(settings.get("enabled", True))
-    out["api_key_required"] = bool(provider_meta.get("api_key_required", True))
-    out["provider_label"] = provider_meta.get("label", settings.get("provider"))
-    curr_provider = str(settings.get("provider") or "")
-    detected_exe = detect_cli_executable(curr_provider)
-    out["executable_path"] = settings.get("executable_path") or (detected_exe if curr_provider in {"antigravity", "claude_desktop", "copilot", "opencode"} else "") or ""
-    out["providers"] = [
-        {
-            "id": pid,
-            "label": meta.get("label", pid),
-            "endpoint": meta.get("endpoint", ""),
-            "model": meta.get("model", ""),
-            "api_key_required": bool(meta.get("api_key_required", True)),
-            "adapter": meta.get("adapter", "openai_compatible"),
-            "models_url": meta.get("models_url", ""),
-            "category": provider_category(pid),
-            "categories": provider_categories(pid),
-            "executable_path": detect_cli_executable(pid) or meta.get("executable_path", ""),
-            "detected_executable_path": detect_cli_executable(pid) or "",
-        }
-        for pid, meta in AI_PROVIDER_PRESETS.items()
-    ]
-    out["available"] = _settings_available(settings)
-    return out
+def get_settings(
+    mask: bool = True,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+    profile_name: str = _ai_storage.PROFILE_MANTIS_AI,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
+    profile_state = _ai_storage.get_profile_state(resolved_scope, profile_name)
+    active_pid = profile_state["active_provider"]
+    all_configs = _ai_storage.get_all_provider_configs(resolved_scope, profile_name, mask=mask)
+    active_cfg = _ai_storage.resolve_effective_config(resolved_scope, profile_name, mask=False)
+    active_spec = get_provider_spec(active_cfg["provider"], strict=True)
+    ready, unavailable_reason = check_config_ready(active_cfg, is_admin=is_admin)
 
+    oauth_status = _oauth.credential_status(resolved_scope, profile_name)
+    cli_statuses: Dict[str, Dict[str, Any]] = {}
+    providers_payload: List[Dict[str, Any]] = []
+    provider_configs_payload: Dict[str, Dict[str, Any]] = {}
 
-def _settings_candidate(payload: Dict[str, Any], current: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    current = dict(current or _settings_raw())
-    provider = str(payload.get("provider") or current.get("provider") or "openai_compatible").strip()
-    if provider not in AI_PROVIDER_PRESETS:
-        provider = "openai_compatible"
-    provider_meta = AI_PROVIDER_PRESETS[provider]
-    is_cli = provider_meta.get("adapter") in {"cli", "antigravity", "claude_code", "opencode", "copilot", "chatgpt_account"}
-    
-    if provider == "chatgpt_desktop":
-        executable_path = ""
-    elif "executable_path" in payload:
-        executable_path = str(payload.get("executable_path") or "").strip()
-    elif current.get("provider") == provider:
-        executable_path = str(current.get("executable_path", "")).strip()
-    else:
-        executable_path = detect_cli_executable(provider) or ""
+    for spec in PROVIDERS_ORDERED:
+        cap = provider_host_capability(spec, is_admin=is_admin)
+        saved_cfg = all_configs.get(spec.id)
+        if not saved_cfg:
+            saved_cfg = {
+                "provider": spec.id,
+                "endpoint": "",
+                "model": "",
+                "executable_path": "",
+                "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
+                "max_output_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
+                "extra": {},
+                "api_key_set": False,
+                "api_key": "",
+                "saved": False,
+                "verification": {
+                    "status": "unverified",
+                    "verified_at": "",
+                    "verified_model": "",
+                    "error": "",
+                    "latency_ms": 0,
+                },
+                "updated_at": "",
+            }
+        provider_configs_payload[spec.id] = saved_cfg
 
-    raw_enabled = payload.get("enabled", current.get("enabled", True))
-    clean_enabled = raw_enabled.lower() == "true" if isinstance(raw_enabled, str) else bool(raw_enabled)
+        entry = spec.to_public_dict()
+        entry["capability"] = cap
+        entry["saved"] = bool(saved_cfg.get("saved"))
+        entry["api_key_set"] = bool(saved_cfg.get("api_key_set"))
+        entry["verification"] = saved_cfg.get("verification") or {}
 
-    clean = {
-        "enabled": clean_enabled,
-        "provider": provider,
-        # Endpoint is never pre-filled from a preset: blank unless the user enters and saves one
-        # (CLI providers keep their executable path, handled below).
-        "endpoint": str(payload.get("endpoint") if "endpoint" in payload else (current["endpoint"] if current.get("provider") == provider else "")).strip(),
-        "model": str(payload.get("model") if "model" in payload else (current["model"] if current.get("provider") == provider else provider_meta.get("model", ""))).strip(),
-        "api_key": current.get("api_key", ""),
-        "executable_path": executable_path,
-        "timeout_seconds": max(5, min(int(payload.get("timeout_seconds") or current.get("timeout_seconds", 30)), 120)),
-        "max_output_tokens": max(128, min(int(payload.get("max_output_tokens") or current.get("max_output_tokens", 2200)), 8000)),
-    }
-    if is_cli:
-        if provider == "chatgpt_desktop":
-            clean["executable_path"] = ""
-            clean["endpoint"] = ""
+        if spec.requires_executable:
+            if cap.get("supported"):
+                exe_status = _cli_exec.validate_cli_executable(
+                    spec.id,
+                    saved_cfg.get("executable_path", ""),
+                    include_version=False,
+                )
+            else:
+                exe_status = {
+                    "provider": spec.id,
+                    "executable_found": False,
+                    "source": "restricted",
+                    "path": "",
+                    "detected_path": "",
+                    "custom_path": saved_cfg.get("executable_path", ""),
+                    "version": "",
+                    "error": cap.get("reason", ""),
+                }
+            cli_statuses[spec.id] = exe_status
+            entry["detected_executable_path"] = exe_status.get("detected_path", "")
+            entry["executable_status"] = exe_status
         else:
-            if not clean["executable_path"]:
-                clean["executable_path"] = detect_cli_executable(provider) or ""
-            clean["endpoint"] = clean["executable_path"]
+            entry["detected_executable_path"] = ""
 
-    incoming_key = str(payload.get("api_key") or "").strip()
-    if incoming_key and incoming_key != MASK:
-        clean["api_key"] = incoming_key
-    elif payload.get("clear_api_key"):
-        clean["api_key"] = ""
-    else:
-        # Retain existing API key if not explicitly cleared
-        clean["api_key"] = current.get("api_key", "")
+        if spec.requires_oauth:
+            entry["account_status"] = oauth_status
 
-    if not is_cli and not clean["endpoint"].startswith(("http://", "https://")):
-        raise ValueError("AI endpoint must be an http(s) URL.")
-    if not clean["model"]:
-        raise ValueError("AI model is required.")
-    return clean
+        providers_payload.append(entry)
+
+    out_active_key = (MASK if active_cfg.get("api_key") else "") if mask else active_cfg.get("api_key", "")
+    active_exe_status = cli_statuses.get(active_spec.id) if active_spec.requires_executable else None
+    active_account_status = oauth_status if active_spec.requires_oauth else None
+
+    return {
+        "enabled": bool(active_cfg.get("enabled", True)),
+        "provider": active_spec.id,
+        "provider_label": active_spec.label,
+        "category": active_spec.category,
+        "auth_method": active_spec.auth_method,
+        "transport": active_spec.transport,
+        "endpoint": active_cfg.get("endpoint", ""),
+        "model": active_cfg.get("model", ""),
+        "executable_path": active_cfg.get("executable_path", ""),
+        "timeout_seconds": int(active_cfg.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS),
+        "max_output_tokens": int(active_cfg.get("max_output_tokens") or DEFAULT_MAX_OUTPUT_TOKENS),
+        "api_key": out_active_key,
+        "api_key_set": bool(active_cfg.get("api_key")),
+        "api_key_required": active_spec.requires_api_key,
+        "accepts_api_key": active_spec.accepts_api_key,
+        "available": ready,
+        "unavailable_reason": unavailable_reason,
+        "verification": active_cfg.get("verification") or {"status": "unverified"},
+        "account_status": active_account_status,
+        "executable_status": active_exe_status,
+        "active_provider": active_pid,
+        "configured": bool(profile_state.get("configured")),
+        "categories": [dict(c) for c in AI_PROVIDER_CATEGORIES_LIST],
+        "providers": providers_payload,
+        "provider_configs": provider_configs_payload,
+        "account_unavailable": [dict(item) for item in ACCOUNT_OAUTH_UNAVAILABLE],
+        "deployment": {
+            "mode": deployment_config.get_deployment_mode(),
+            "is_server_mode": deployment_config.is_server_mode(),
+            "is_admin": is_admin,
+            "platform": "windows" if sys.platform.startswith("win") else ("macos" if sys.platform == "darwin" else "linux"),
+        },
+    }
 
 
-def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
-    clean = _settings_candidate(payload)
+def save_settings(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
+    saved = _ai_storage.save_profile_settings(
+        resolved_scope,
+        _ai_storage.PROFILE_MANTIS_AI,
+        payload,
+        is_admin=is_admin,
+        set_active=True,
+    )
+    log_audit(saved.get("model"), "", "settings_save", None, False, "saved", f"provider={saved.get('provider')}")
+    return get_settings(mask=True, scope_id=resolved_scope, is_admin=is_admin)
 
-    conn = _connect()
-    try:
-        for key, value in clean.items():
-            conn.execute(
-                "INSERT INTO ai_settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, "true" if value is True else "false" if value is False else str(value)),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-    log_audit(clean.get("model"), "", "settings_save", None, False, "saved", "")
-    return get_settings(mask=True)
+
+def clear_provider_api_key(
+    provider_id: str,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+    profile_name: str = _ai_storage.PROFILE_MANTIS_AI,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
+    canonical = resolve_provider_id(provider_id, strict=True)
+    removed = _ai_storage.clear_credential(resolved_scope, profile_name, canonical, _ai_storage.CRED_API_KEY)
+    log_audit("", "", "credentials_clear", None, False, "cleared" if removed else "noop", f"provider={canonical}")
+    return get_settings(mask=True, scope_id=resolved_scope, is_admin=is_admin, profile_name=profile_name)
+
+
+def discover_provider_models(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+    profile_name: str = _ai_storage.PROFILE_MANTIS_AI,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
+    return _discover_models(resolved_scope, profile_name, payload, is_admin=is_admin)
 
 
 def log_audit(model: str, page: str, operation: str, proposed_tool: str, approved: bool, status: str, detail: str = "") -> None:
@@ -2098,526 +1889,96 @@ def _agent_system_prompt() -> str:
     )
 
 
-CLI_SEARCH_PATHS = {
-    "antigravity": [
-        "~\\AppData\\Local\\agy\\bin\\agy.exe",
-        "~\\AppData\\Local\\agy\\bin\\agy.cmd",
-        "agy",
-        "agy.cmd",
-        "agy.exe",
-        "agy-node",
-        "agy-node.cmd",
-        "~\\AppData\\Roaming\\Antigravity\\bin\\agy-node.cmd",
-        "~\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe",
-        "~\\AppData\\Local\\Programs\\Antigravity IDE\\bin\\antigravity-ide.cmd",
-        "C:\\Program Files\\Google\\Antigravity\\agy.exe",
-        "C:\\Program Files\\Antigravity\\agy.exe",
-        "~/.local/bin/agy",
-        "/usr/local/bin/agy",
-        "/opt/antigravity/bin/agy",
-    ],
-    "claude_desktop": [
-        "claude",
-        "claude.cmd",
-        "claude.exe",
-        "~/.local/bin/claude",
-        "~\\AppData\\Roaming\\npm\\claude.cmd",
-        "~\\AppData\\Local\\Programs\\Claude\\Claude.exe",
-        "/usr/local/bin/claude",
-    ],
-    "copilot": [
-        "copilot",
-        "copilot.cmd",
-        "copilot.exe",
-        "gh",
-        "gh.exe",
-        "C:\\Program Files\\GitHub CLI\\gh.exe",
-    ],
-    "opencode": [
-        "opencode",
-        "opencode.cmd",
-        "opencode.exe",
-        "~\\AppData\\Roaming\\npm\\opencode.cmd",
-        "~/.local/bin/opencode",
-    ],
-    "chatgpt_desktop": [
-        "~\\AppData\\Local\\Programs\\ChatGPT\\ChatGPT.exe",
-        "C:\\Program Files\\ChatGPT\\ChatGPT.exe",
-        "~\\AppData\\Local\\Programs\\OpenAI\\ChatGPT.exe",
-    ],
-}
-
-
 def detect_cli_executable(provider_id: str) -> Optional[str]:
-    candidates = CLI_SEARCH_PATHS.get(provider_id, [provider_id])
-    for item in candidates:
-        expanded = os.path.expanduser(item)
-        if os.path.isabs(expanded) and os.path.exists(expanded):
-            return expanded
-        resolved = shutil.which(expanded)
-        if resolved and os.path.exists(resolved):
-            return resolved
-    return None
+    return _cli_exec.detect_cli_executable(provider_id)
 
 
-def get_sso_status(provider: str = "chatgpt_desktop") -> Dict[str, Any]:
-    provider = (provider or "").strip()
-    if provider == "chatgpt_desktop":
-        try:
-            import sys
-            runtime_dir = str(Path(__file__).parent / "omni_runtime")
-            if runtime_dir not in sys.path:
-                sys.path.insert(0, runtime_dir)
-            from genesect import chatgpt_oauth
-            status = chatgpt_oauth.credential_status()
-            return {
-                "provider": "chatgpt_desktop",
-                "signed_in": bool(status.get("signed_in")),
-                "email": status.get("email", ""),
-                "expired": bool(status.get("expired")),
-                "expires_at": status.get("expires_at", 0),
-            }
-        except Exception as e:
-            return {
-                "provider": "chatgpt_desktop",
-                "signed_in": False,
-                "error": str(e),
-            }
+def validate_cli_executable(provider_id: str, custom_path: str = "", *, include_version: bool = False) -> Dict[str, Any]:
+    return _cli_exec.validate_cli_executable(provider_id, custom_path, include_version=include_version)
 
-    exe = detect_cli_executable(provider)
-    installed = bool(exe and (os.path.isabs(exe) and os.path.exists(exe) or shutil.which(exe)))
-    version = ""
-    if installed and provider == "antigravity":
-        try:
-            proc = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
-            version = (proc.stdout or proc.stderr or "").strip().split("\n")[0]
-        except Exception:
-            pass
-    elif installed and provider == "claude_desktop":
-        try:
-            proc = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
-            version = (proc.stdout or proc.stderr or "").strip().split("\n")[0]
-        except Exception:
-            pass
 
+def get_sso_status(
+    provider: str = "chatgpt_oauth",
+    *,
+    scope_id: Optional[str] = None,
+    profile_name: str = _ai_storage.PROFILE_MANTIS_AI,
+    custom_path: str = "",
+) -> Dict[str, Any]:
+    canonical = resolve_provider_id(provider or "chatgpt_oauth", strict=False) or str(provider or "").strip()
+    resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
+    spec = get_provider_spec(canonical, strict=False)
+    if spec and spec.requires_oauth:
+        return _oauth.credential_status(resolved_scope, profile_name)
+    exe_status = _cli_exec.validate_cli_executable(canonical, custom_path=custom_path, include_version=True)
     return {
-        "provider": provider,
-        "installed": installed,
-        "path": exe or "",
-        "version": version,
+        "provider": canonical,
+        "installed": bool(exe_status.get("executable_found")),
+        "executable_found": bool(exe_status.get("executable_found")),
+        "path": exe_status.get("path", ""),
+        "detected_path": exe_status.get("detected_path", ""),
+        "source": exe_status.get("source", ""),
+        "version": exe_status.get("version", ""),
+        "error": exe_status.get("error", ""),
     }
 
 
 def sso_signin_unsupported_reason() -> str:
-    """Reason a browser-based SSO sign-in cannot run here ("" when it can).
-
-    `sign_in_interactive` opens a browser on this host and then waits for the
-    redirect for the full timeout. On a headless server nothing can open, so the
-    request used to block for 180s and then fail anyway.
-    """
-    if sys.platform.startswith(("win", "darwin")):
-        return ""
-    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
-        return ""
-    return ("Sign in with ChatGPT opens a browser on this host and needs a desktop session. "
-            "On a headless Linux server use an API key or a local/self-hosted provider instead.")
+    return oauth_interactive_signin_reason()
 
 
-def sign_in_chatgpt(timeout_seconds: int = 180) -> Dict[str, Any]:
-    import sys
-    runtime_dir = str(Path(__file__).parent / "omni_runtime")
-    if runtime_dir not in sys.path:
-        sys.path.insert(0, runtime_dir)
-    from genesect import chatgpt_oauth
-    res = chatgpt_oauth.sign_in_interactive(timeout_seconds=timeout_seconds)
-    return {
-        "ok": True,
-        "signed_in": True,
-        "email": res.get("email", ""),
-        "client_id": res.get("client_id", ""),
-    }
+def sign_in_chatgpt(
+    timeout_seconds: int = 180,
+    *,
+    scope_id: Optional[str] = None,
+    profile_name: str = _ai_storage.PROFILE_MANTIS_AI,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
+    return _oauth.sign_in_interactive(resolved_scope, profile_name, timeout_seconds=timeout_seconds)
 
 
-def sign_out_chatgpt() -> Dict[str, Any]:
-    import sys
-    runtime_dir = str(Path(__file__).parent / "omni_runtime")
-    if runtime_dir not in sys.path:
-        sys.path.insert(0, runtime_dir)
-    from genesect import chatgpt_oauth
-    chatgpt_oauth.sign_out()
-    return {"ok": True, "signed_in": False}
+def sign_out_chatgpt(
+    *,
+    scope_id: Optional[str] = None,
+    profile_name: str = _ai_storage.PROFILE_MANTIS_AI,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
+    return _oauth.sign_out(resolved_scope, profile_name)
 
 
 class AIProvider:
-    def __init__(self, settings: Dict[str, Any]):
-        self.settings = settings
-        # "length" here means the provider cut the reply off at max_output_tokens,
-        # which is why a JSON answer can arrive truncated and unparseable.
+    """Thin adapter facade delegating to the unified `ai_providers.UnifiedAIAdapter`."""
+
+    def __init__(self, settings: Dict[str, Any], *, is_admin: bool = True):
+        self.settings = dict(settings)
+        self._adapter = UnifiedAIAdapter(self.settings, is_admin=is_admin)
         self.last_finish_reason = ""
+        self.last_usage: Dict[str, Any] = {}
 
-    def generate(self, messages: List[Dict[str, str]]) -> str:
-        reason = desktop_sso_unsupported_reason(self.settings)
-        if reason:
-            raise AIUnavailable(reason)
-        provider_meta = AI_PROVIDER_PRESETS.get(str(self.settings.get("provider") or ""), AI_PROVIDER_PRESETS["openai_compatible"])
-        adapter = provider_meta.get("adapter", "openai_compatible")
-        if adapter == "anthropic":
-            return self._generate_anthropic(messages)
-        if adapter == "gemini":
-            return self._generate_gemini(messages)
-        if adapter == "ollama":
-            return self._generate_ollama(messages)
-        if adapter == "antigravity":
-            return self._generate_antigravity(messages)
-        if adapter == "claude_code":
-            return self._generate_claude_code(messages)
-        if adapter == "chatgpt_account":
-            return self._generate_chatgpt_account(messages)
-        if adapter == "opencode":
-            return self._generate_opencode(messages)
-        if adapter == "copilot":
-            return self._generate_copilot(messages)
-        return self._generate_openai_compatible(messages, adapter=adapter)
-
-    def _resolve_cli_exe(self, provider_id: str, default_name: str) -> str:
-        custom = (self.settings.get("executable_path") or "").strip()
-        if custom and not custom.startswith(("http://", "https://")):
-            expanded = os.path.expanduser(custom)
-            if os.path.exists(expanded):
-                return expanded
-            resolved = shutil.which(expanded)
-            if resolved and os.path.exists(resolved):
-                return resolved
-
-        detected = detect_cli_executable(provider_id)
-        if detected:
-            return detected
-
-        return shutil.which(default_name) or default_name
-
-    def _format_messages_for_cli(self, messages: List[Dict[str, str]]) -> str:
-        system_prompts = [m.get("content", "") for m in messages if m.get("role") == "system"]
-        user_prompts = [m.get("content", "") for m in messages if m.get("role") in ("user", "assistant")]
-        combined = []
-        if system_prompts:
-            combined.append("INSTRUCTIONS:\n" + "\n\n".join(system_prompts))
-        combined.append("INPUT:\n" + "\n\n".join(user_prompts))
-        return "\n\n".join(combined)
-
-    def _generate_antigravity(self, messages: List[Dict[str, str]]) -> str:
-        prompt = self._format_messages_for_cli(messages)
-        exe = self._resolve_cli_exe("antigravity", "agy")
-        model = str(self.settings.get("model") or "").strip()
-
-        if not shutil.which(exe) and not os.path.exists(exe):
-            raise AIProviderError(
-                f"Antigravity executable '{exe}' was not found. "
-                "Please click 'Browse' in Settings to select your Antigravity or 'agy' application (.exe / .cmd)."
-            )
-
-        cmd = [exe, "--dangerously-skip-permissions", "-p", prompt]
-        if model and model.lower() not in ("default", "auto", "gemini-2.5-flash"):
-            cmd.extend(["--model", model])
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=int(self.settings.get("timeout_seconds", 60)),
-            )
-            if proc.returncode != 0:
-                err = (proc.stderr or proc.stdout or "").strip()
-                raise AIProviderError(f"Antigravity CLI failed (exit {proc.returncode}): {err[:300]}")
-            out = (proc.stdout or "").strip()
-            if not out:
-                raise AIProviderError("Antigravity CLI returned an empty response.")
-            return out
-        except FileNotFoundError:
-            raise AIProviderError(
-                f"Antigravity executable '{exe}' was not found. "
-                "Please click 'Browse' in Settings to select your Antigravity or 'agy' application (.exe / .cmd)."
-            )
-        except subprocess.TimeoutExpired:
-            raise TimeoutError("Antigravity CLI request timed out.")
-
-    def _generate_claude_code(self, messages: List[Dict[str, str]]) -> str:
-        prompt = self._format_messages_for_cli(messages)
-        exe = self._resolve_cli_exe("claude_desktop", "claude")
-        model = self.settings.get("model") or "sonnet"
-
-        if not shutil.which(exe) and not os.path.exists(exe):
-            raise AIProviderError(
-                f"Claude Code executable '{exe}' was not found. "
-                "Please click 'Browse' in Settings to select your Claude application (.exe / .cmd)."
-            )
-
-        cmd = [exe, "-p", prompt, "--dangerously-skip-permissions"]
-        if model and model.lower() not in ("default", "auto"):
-            cmd.extend(["--model", model])
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=int(self.settings.get("timeout_seconds", 60)),
-            )
-            if proc.returncode != 0:
-                err = (proc.stderr or proc.stdout or "").strip()
-                raise AIProviderError(f"Claude Code CLI failed (exit {proc.returncode}): {err[:300]}")
-            out = (proc.stdout or "").strip()
-            if not out:
-                raise AIProviderError("Claude Code CLI returned an empty response.")
-            return out
-        except FileNotFoundError:
-            raise AIProviderError(
-                f"Claude Code executable '{exe}' was not found. "
-                "Please click 'Browse' in Settings to select your Claude application (.exe / .cmd)."
-            )
-        except subprocess.TimeoutExpired:
-            raise TimeoutError("Claude Code CLI request timed out.")
-
-    def _generate_chatgpt_account(self, messages: List[Dict[str, str]]) -> str:
-        import sys
-        runtime_dir = str(Path(__file__).parent / "omni_runtime")
-        if runtime_dir not in sys.path:
-            sys.path.insert(0, runtime_dir)
-        try:
-            from genesect import chatgpt_oauth
-        except ImportError:
-            raise AIProviderError("ChatGPT Account module unavailable.")
-
-        status = chatgpt_oauth.credential_status()
-        if not status.get("signed_in"):
-            raise AIProviderError("Not signed in to ChatGPT Account. Click 'Sign In with ChatGPT' in Settings to connect your OpenAI account.")
-
-        model = self.settings.get("model") or "auto"
-        selected_model, _ = chatgpt_oauth.resolve_model(model)
-        system_parts = [m.get("content", "") for m in messages if m.get("role") == "system"]
-        instructions = "\n".join(system_parts)
-        user_inputs = [{"role": m.get("role", "user"), "content": m.get("content", "")} for m in messages if m.get("role") != "system"]
-
-        parts = []
-        try:
-            chatgpt_oauth.create_response(
-                selected_model,
-                user_inputs,
-                instructions=instructions,
-                timeout=int(self.settings.get("timeout_seconds", 60)),
-                on_chunk=lambda chunk: parts.append(chunk),
-            )
-            return "".join(parts).strip()
-        except Exception as exc:
-            raise AIProviderError(f"ChatGPT Account error: {exc}")
-
-    def _generate_opencode(self, messages: List[Dict[str, str]]) -> str:
-        prompt = self._format_messages_for_cli(messages)
-        exe = self._resolve_cli_exe("opencode", "opencode")
-        cmd = [exe, "run", prompt]
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=int(self.settings.get("timeout_seconds", 60)),
-            )
-            if proc.returncode != 0:
-                err = (proc.stderr or proc.stdout or "").strip()
-                raise AIProviderError(f"OpenCode CLI failed: {err[:300]}")
-            return (proc.stdout or "").strip() or "OK"
-        except FileNotFoundError:
-            raise AIProviderError(f"OpenCode executable '{exe}' was not found. Please click 'Browse' in Settings to select your OpenCode executable.")
-        except subprocess.TimeoutExpired:
-            raise TimeoutError("OpenCode CLI timed out.")
-
-    def _generate_copilot(self, messages: List[Dict[str, str]]) -> str:
-        prompt = self._format_messages_for_cli(messages)
-        cmd_exe = self._resolve_cli_exe("copilot", "copilot")
-        cmd = [cmd_exe, "copilot", "explain", prompt] if Path(cmd_exe).stem.lower() == "gh" else [cmd_exe, "-p", prompt, "-s"]
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=int(self.settings.get("timeout_seconds", 60)),
-            )
-            if proc.returncode != 0:
-                err = (proc.stderr or proc.stdout or "").strip()
-                raise AIProviderError(f"Copilot CLI failed: {err[:300]}")
-            return (proc.stdout or "").strip() or "OK"
-        except FileNotFoundError:
-            raise AIProviderError(f"Copilot executable '{cmd_exe}' was not found. Please click 'Browse' in Settings to select your Copilot or GitHub CLI executable.")
-        except subprocess.TimeoutExpired:
-            raise TimeoutError("Copilot CLI timed out.")
-
-    def _generate_openai_compatible(self, messages: List[Dict[str, str]], adapter: str = "openai_compatible") -> str:
-        payload = {
-            "model": self.settings["model"],
-            "messages": messages,
-            "temperature": 0.2,
-            "max_tokens": int(self.settings["max_output_tokens"]),
-            "response_format": {"type": "json_object"},
-        }
-        headers = {"Content-Type": "application/json"}
-        api_key = str(self.settings.get("api_key") or "").strip()
-        if adapter == "azure_openai":
-            if api_key:
-                headers["api-key"] = api_key
-        elif api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-        try:
-            resp = requests.post(
-                self.settings["endpoint"],
-                headers=headers,
-                json=payload,
-                timeout=int(self.settings["timeout_seconds"]),
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            choices = data.get("choices") or []
-            if not choices:
-                raise AIProviderError("AI provider returned no choices.")
-            self.last_finish_reason = str(choices[0].get("finish_reason") or "")
-            content = _strip_special_tokens(str((choices[0].get("message") or {}).get("content") or "")).strip()
-            if not content and self.last_finish_reason == "length":
-                # A reasoning model spends the output budget on reasoning tokens and
-                # returns empty content with finish_reason "length". Returning "" here
-                # made callers report a successful, empty analysis.
-                reasoning = ((data.get("usage") or {}).get("completion_tokens_details") or {}).get("reasoning_tokens")
-                spent = f" ({reasoning} reasoning tokens)" if reasoning else ""
-                raise AIProviderError(
-                    f"The AI provider used its whole {int(self.settings['max_output_tokens'])}-token output "
-                    f"budget{spent} before writing any answer. Increase Max Output Tokens in Settings."
-                )
-            return content
-        except requests.exceptions.Timeout as exc:
-            raise TimeoutError("AI provider timed out.") from exc
-        except requests.exceptions.RequestException as exc:
-            raise AIProviderError(f"AI provider request failed: {exc}") from exc
-        except ValueError as exc:
-            raise AIProviderError("AI provider returned malformed JSON.") from exc
-
-    def _generate_anthropic(self, messages: List[Dict[str, str]]) -> str:
-        system_parts = [m.get("content", "") for m in messages if m.get("role") == "system"]
-        anth_messages = []
-        for msg in messages:
-            role = msg.get("role")
-            if role == "system":
-                continue
-            anth_messages.append({
-                "role": "assistant" if role == "assistant" else "user",
-                "content": str(msg.get("content") or ""),
-            })
-        payload = {
-            "model": self.settings["model"],
-            "system": "\n\n".join(part for part in system_parts if part),
-            "messages": anth_messages,
-            "temperature": 0.2,
-            "max_tokens": int(self.settings["max_output_tokens"]),
-        }
-        headers = {
-            "Content-Type": "application/json",
-            "x-api-key": str(self.settings.get("api_key") or ""),
-            "anthropic-version": "2023-06-01",
-        }
-        try:
-            resp = requests.post(self.settings["endpoint"], headers=headers, json=payload, timeout=int(self.settings["timeout_seconds"]))
-            resp.raise_for_status()
-            data = resp.json()
-            parts = data.get("content") or []
-            text = "".join(str(part.get("text") or "") for part in parts if isinstance(part, dict) and part.get("type") == "text").strip()
-            if not text:
-                raise AIProviderError("Anthropic returned no text content.")
-            return text
-        except requests.exceptions.Timeout as exc:
-            raise TimeoutError("AI provider timed out.") from exc
-        except requests.exceptions.RequestException as exc:
-            raise AIProviderError(f"AI provider request failed: {exc}") from exc
-        except ValueError as exc:
-            raise AIProviderError("AI provider returned malformed JSON.") from exc
-
-    def _generate_gemini(self, messages: List[Dict[str, str]]) -> str:
-        model_path = urllib.parse.quote(str(self.settings["model"]).strip(), safe="")
-        endpoint = str(self.settings["endpoint"])
-        if "{model}" in endpoint:
-            endpoint = endpoint.replace("{model}", model_path)
-        else:
-            # A saved endpoint may have a model baked into its path (e.g. .../models/gemini-2.5-flash:generateContent).
-            # Always use the configured model identifier so changing the model takes effect.
-            endpoint = re.sub(r"/models/[^/:]+:(generateContent|streamGenerateContent)", lambda m: f"/models/{model_path}:{m.group(1)}", endpoint, count=1)
-        system_parts = [m.get("content", "") for m in messages if m.get("role") == "system"]
-        contents = []
-        for msg in messages:
-            role = msg.get("role")
-            if role == "system":
-                continue
-            contents.append({
-                "role": "model" if role == "assistant" else "user",
-                "parts": [{"text": str(msg.get("content") or "")}],
-            })
-        payload = {
-            "contents": contents,
-            "generationConfig": {
-                "temperature": 0.2,
-                "maxOutputTokens": int(self.settings["max_output_tokens"]),
-                "responseMimeType": "application/json",
-            },
-        }
-        if system_parts:
-            payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
-        headers = {"Content-Type": "application/json", "x-goog-api-key": str(self.settings.get("api_key") or "")}
-        try:
-            resp = requests.post(endpoint, headers=headers, json=payload, timeout=int(self.settings["timeout_seconds"]))
-            resp.raise_for_status()
-            data = resp.json()
-            parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-            text = "".join(str(part.get("text") or "") for part in parts if isinstance(part, dict)).strip()
-            if not text:
-                raise AIProviderError("Gemini returned no text content.")
-            return text
-        except requests.exceptions.Timeout as exc:
-            raise TimeoutError("AI provider timed out.") from exc
-        except requests.exceptions.RequestException as exc:
-            raise AIProviderError(f"AI provider request failed: {exc}") from exc
-        except ValueError as exc:
-            raise AIProviderError("AI provider returned malformed JSON.") from exc
-
-    def _generate_ollama(self, messages: List[Dict[str, str]]) -> str:
-        payload = {
-            "model": self.settings["model"],
-            "messages": messages,
-            "stream": False,
-            "format": "json",
-            "options": {
-                "temperature": 0.2,
-                "num_predict": int(self.settings["max_output_tokens"]),
-            },
-        }
-        headers = {"Content-Type": "application/json"}
-        api_key = str(self.settings.get("api_key") or "").strip()
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-        try:
-            resp = requests.post(self.settings["endpoint"], headers=headers, json=payload, timeout=int(self.settings["timeout_seconds"]))
-            resp.raise_for_status()
-            data = resp.json()
-            content = ((data.get("message") or {}).get("content") or data.get("response") or "").strip()
-            if not content:
-                raise AIProviderError("Ollama returned no message content.")
-            return content
-        except requests.exceptions.Timeout as exc:
-            raise TimeoutError("AI provider timed out.") from exc
-        except requests.exceptions.RequestException as exc:
-            raise AIProviderError(f"AI provider request failed: {exc}") from exc
-        except ValueError as exc:
-            raise AIProviderError("AI provider returned malformed JSON.") from exc
+    def generate(
+        self,
+        messages: List[Dict[str, str]],
+        *,
+        response_format: str = "json_object",
+        temperature: Optional[float] = 0.2,
+        max_output_tokens: Optional[int] = None,
+        timeout_seconds: Optional[int] = None,
+        stream: bool = False,
+        on_chunk=None,
+        cancel_event=None,
+    ) -> str:
+        res = self._adapter.generate(
+            messages,
+            response_format=response_format,
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            timeout_seconds=timeout_seconds,
+            stream=stream,
+            on_chunk=on_chunk,
+            cancel_event=cancel_event,
+        )
+        self.last_finish_reason = res.finish_reason
+        self.last_usage = res.usage
+        return res.content
 
 
 # A model in JSON mode sometimes replies with a bare "{}" (or nothing at all)
@@ -2657,16 +2018,21 @@ def _parse_model_response(content: str) -> Tuple[str, List[Dict[str, Any]], bool
         return text, [], True
 
 
-def chat(payload: Dict[str, Any], user_api_key: Optional[str] = None) -> Dict[str, Any]:
-    settings = dict(_settings_raw())
-    if user_api_key and not settings.get("api_key"):
-        settings["api_key"] = user_api_key
+def chat(
+    payload: Dict[str, Any],
+    user_api_key: Optional[str] = None,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
+    settings = dict(_settings_raw() if scope_id is None else _settings_raw(scope_id=scope_id))
     page_context = normalize_context(payload.get("page_context") or {})
     operation = str(payload.get("operation") or "chat")[:80]
     page = str(page_context.get("page") or payload.get("page") or "")[:80] if isinstance(page_context, dict) else ""
-    if not _settings_available(settings):
-        log_audit(settings.get("model"), page, operation, None, False, "missing_config", "")
-        raise AIUnavailable("MANTIS AI is missing endpoint, model, or API key configuration.")
+    ready, reason = check_config_ready(settings, is_admin=is_admin)
+    if not ready:
+        log_audit(settings.get("model"), page, operation, None, False, "missing_config", reason)
+        raise AIUnavailable(reason or "MANTIS AI is not configured.")
 
     messages = [
         {"role": "system", "content": _system_prompt(operation)},
@@ -2677,16 +2043,8 @@ def chat(payload: Dict[str, Any], user_api_key: Optional[str] = None) -> Dict[st
         },
     ]
     messages.extend(_bounded_messages(payload.get("messages") or []))
-    requested_floor = {
-        "draft_report": 2600,
-        "summarize": 1800,
-        "recommend_pivots": 1600,
-        "chat": 1600,
-    }.get(operation, 1200)
-    settings = dict(settings)
-    settings["max_output_tokens"] = max(int(settings.get("max_output_tokens") or 0), requested_floor)
     started = time.monotonic()
-    provider = AIProvider(settings)
+    provider = AIProvider(settings) if is_admin else AIProvider(settings, is_admin=is_admin)
     content = provider.generate(messages)
     answer, actions, malformed = _parse_model_response(content)
     if not answer:
@@ -2959,35 +2317,34 @@ def _ground_answer_with_summary(answer: str, context: Dict[str, Any], operation:
     return answer
 
 
-def test_connection(payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    settings = _settings_candidate(payload or {}, _settings_raw()) if payload is not None else _settings_raw()
-    if not _settings_available(settings):
-        raise AIUnavailable("MANTIS AI is missing endpoint, model, or required API key configuration.")
-    messages = [
-        {"role": "system", "content": "Return JSON only."},
-        {"role": "user", "content": "{\"answer\":\"ok\",\"proposed_actions\":[]}"},
-    ]
-    started = time.monotonic()
-    content = AIProvider(settings).generate(messages)
-    log_audit(settings.get("model"), "", "test_connection", None, False, "ok", f"{time.monotonic() - started:.2f}s")
-    return {"ok": True, "model": settings.get("model"), "raw": content[:500]}
+def test_connection(
+    payload: Optional[Dict[str, Any]] = None,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
+    result = _test_provider_connection(
+        resolved_scope,
+        _ai_storage.PROFILE_MANTIS_AI,
+        payload,
+        is_admin=is_admin,
+    )
+    log_audit(
+        result.get("model"),
+        "",
+        "test_connection",
+        None,
+        False,
+        "ok",
+        f"provider={result.get('provider')} {result.get('latency_ms', 0)}ms",
+    )
+    return result
 
 
 def _parse_cti_json(content: str) -> Dict[str, Any]:
     """Accept JSON objects, including fenced or prefaced provider responses."""
-    raw = (content or "").strip().lstrip("\ufeff")
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        data = None
-        for match in re.finditer(r"\{", raw):
-            try:
-                parsed, _ = json.JSONDecoder().raw_decode(raw[match.start():])
-            except ValueError:
-                continue
-            if isinstance(parsed, dict) and parsed:
-                data = parsed
-                break
+    data = parse_structured_json(content, expect_array=False)
     if not isinstance(data, dict) or not data:
         raise ValueError("AI response must be a nonempty JSON object")
     return data
@@ -3005,11 +2362,17 @@ def _cti_article_text(article_id: int, article: Dict[str, Any]) -> str:
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text)).strip()
 
 
-def summarize_cti_article(article_id: int) -> Dict[str, Any]:
-    settings = _settings_raw()
-    if not _settings_available(settings):
-        log_audit(settings.get("model"), "cti_articles", "cti_article_summary", None, False, "missing_config", "")
-        raise AIUnavailable("MANTIS AI is missing endpoint, model, or API key configuration.")
+def summarize_cti_article(
+    article_id: int,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
+    settings = _settings_raw(scope_id=scope_id)
+    ready, reason = check_config_ready(settings, is_admin=is_admin)
+    if not ready:
+        log_audit(settings.get("model"), "cti_articles", "cti_article_summary", None, False, "missing_config", reason)
+        raise AIUnavailable(reason or "MANTIS AI is not configured.")
 
     article = cti_query_mod.details(int(article_id))
     if article.get("error"):
@@ -3063,8 +2426,7 @@ def summarize_cti_article(article_id: int) -> Dict[str, Any]:
         },
     ]
     started = time.monotonic()
-    request_settings = dict(settings, max_output_tokens=max(4000, int(settings.get("max_output_tokens") or 0)))
-    content = AIProvider(request_settings).generate(messages)
+    content = AIProvider(settings, is_admin=is_admin).generate(messages, response_format="json_object")
     try:
         data = _parse_cti_json(content)
         if not any(key in data for key in ("summary", "key_judgments", "key_points", "attack_flow")):
@@ -3073,7 +2435,7 @@ def summarize_cti_article(article_id: int) -> Dict[str, Any]:
         # Some providers wrap JSON in prose or truncate a long response. Retry
         # once with a smaller shape before showing an error to the reader.
         messages.append({"role": "user", "content": "Your previous response was invalid JSON. Return one compact JSON object only. Keep each array to at most 3 short strings; close all brackets. No markdown."})
-        content = AIProvider(request_settings).generate(messages)
+        content = AIProvider(settings, is_admin=is_admin).generate(messages, response_format="json_object")
         try:
             data = _parse_cti_json(content)
             if not any(key in data for key in ("summary", "key_judgments", "key_points", "attack_flow")):
@@ -3322,21 +2684,23 @@ def generate_threat_assessment_summary(
     pivot: Optional[Dict[str, Any]] = None,
     user_api_key: Optional[str] = None,
     progress_callback=None,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
     """
     Synthesizes multi-source threat assessment evidence, comprehensive provider findings,
     and automated infrastructure pivoting graph results into an executive intelligence summary using MANTIS AI.
     Gracefully handles unconfigured or erroring AI APIs.
     """
-    settings = dict(_settings_raw())
-    if user_api_key and not settings.get("api_key"):
-        settings["api_key"] = user_api_key
-    if not _settings_available(settings):
+    settings = dict(_settings_raw(scope_id=scope_id))
+    ready, reason = check_config_ready(settings, is_admin=is_admin)
+    if not ready:
         return {
             "available": False,
             "status": "unavailable",
             "summary": None,
-            "reason": "MANTIS AI API is not configured or disabled.",
+            "reason": reason or "MANTIS AI is not configured or disabled.",
         }
 
     q1 = assessment.get("three_questions", {}).get("what", {}) if isinstance(assessment.get("three_questions"), dict) else {}
@@ -3374,8 +2738,7 @@ def generate_threat_assessment_summary(
                      for raw in [json.dumps(value, ensure_ascii=True, default=str)]]
     total_steps = sum(len(chunks) for _, chunks in source_chunks) + len(source_rows) + 3
     source_summaries = {}
-    provider = AIProvider(dict(settings, max_output_tokens=1200,
-                               timeout_seconds=max(45, int(settings.get("timeout_seconds") or 30))))
+    provider = AIProvider(settings, is_admin=is_admin)
     completed_steps = 0
     for n, ((name, value), (_, chunks)) in enumerate(zip(source_rows, source_chunks), 1):
         evidence = {"source": name, "parsed": sources_intel.get(name),
@@ -3388,7 +2751,7 @@ def generate_threat_assessment_summary(
                 partial = _clean_threat_assessment_summary_text(provider.generate([
                     {"role": "system", "content": "Summarize this part of a single IOC intelligence source in at most 120 words. Preserve concrete indicator links, actor mentions, dates, malware, contradictions, and provenance. Do not infer attribution. Return plain text."},
                     {"role": "user", "content": json.dumps(evidence, ensure_ascii=True, default=str) + "\nRaw result part:\n" + raw_chunk},
-                ]))
+                ], response_format="text", max_output_tokens=min(1200, int(settings.get("max_output_tokens") or 1200))))
                 if partial:
                     partials.append(partial)
             except Exception as exc:
@@ -3399,7 +2762,7 @@ def generate_threat_assessment_summary(
             source_summary = _clean_threat_assessment_summary_text(provider.generate([
                 {"role": "system", "content": "Merge these parts of one IOC intelligence source into at most 150 words. Retain unique, concrete findings and contradictions with provenance. Do not infer attribution. Return plain text."},
                 {"role": "user", "content": json.dumps({**evidence, "part_summaries": partials}, ensure_ascii=True, default=str)},
-            ]))
+            ], response_format="text", max_output_tokens=min(1200, int(settings.get("max_output_tokens") or 1200))))
             source_summaries[name] = source_summary or "No usable summary returned."
         except Exception as exc:
             logger.warning("Source %s synthesis failed: %s", name, exc)
@@ -3418,8 +2781,8 @@ def generate_threat_assessment_summary(
             search_plan = provider.generate([
                 {"role": "system", "content": "Choose up to 4 distinctive IOC, malware, campaign or actor names supported by the evidence for follow-up searches in indexed CTI articles. Return only a JSON array of search strings. Do not invent names."},
                 {"role": "user", "content": json.dumps({"indicator": indicator, "sources": source_summaries}, ensure_ascii=True)[:30000]},
-            ])
-            planned = json.loads(_clean_threat_assessment_summary_text(search_plan))
+            ], response_format="json_array", max_output_tokens=min(512, int(settings.get("max_output_tokens") or 512)))
+            planned = parse_structured_json(search_plan, expect_array=True)
             if isinstance(planned, list):
                 terms.extend(t for t in planned[:4] if isinstance(t, str) and 2 < len(t) < 100)
         except Exception as exc:
@@ -3446,7 +2809,7 @@ def generate_threat_assessment_summary(
         attribution_analysis = _clean_threat_assessment_summary_text(provider.generate([
             {"role": "system", "content": "Evaluate whether a named actor can be attributed to this IOC. An article found by actor name alone is background, not IOC attribution. Explain the exact supporting source evidence and uncertainty in one short paragraph. If insufficient, say no actor attribution is supported. Do not invent facts or URLs."},
             {"role": "user", "content": json.dumps(attribution_prompt, ensure_ascii=True, default=str)},
-        ]))
+        ], response_format="text", max_output_tokens=min(800, int(settings.get("max_output_tokens") or 800))))
     except Exception as exc:
         logger.info("AI attribution analysis unavailable: %s", exc)
         attribution_analysis = ""
@@ -3532,13 +2895,8 @@ def generate_threat_assessment_summary(
 
     try:
         started = time.monotonic()
-        req_settings = dict(
-            settings,
-            max_output_tokens=max(2000, int(settings.get("max_output_tokens") or 0)),
-            timeout_seconds=max(45, int(settings.get("timeout_seconds") or 30)),
-        )
-        provider = AIProvider(req_settings)
-        summary = provider.generate(messages)
+        provider = AIProvider(settings, is_admin=is_admin)
+        summary = provider.generate(messages, response_format="text")
         cleaned_summary = _clean_threat_assessment_summary_text(summary)
         if cleaned_summary and not _executive_summary_is_prose(cleaned_summary):
             progress(completed_steps, total_steps, "Rewriting executive brief as paragraphs")
@@ -3546,7 +2904,7 @@ def generate_threat_assessment_summary(
                 rewritten = _clean_threat_assessment_summary_text(provider.generate([
                     {"role": "system", "content": "Rewrite the supplied draft as exactly 2-3 connected, evidence-grounded paragraphs of 150-230 words in plain prose. Explain the IOC, multi-source findings, infrastructure, and attribution limits. No headings or bullets in these paragraphs. Then add the heading '### Recommended Defensive Actions' followed by 2-4 concise action bullets. Do not add facts."},
                     {"role": "user", "content": cleaned_summary[:18000]},
-                ]))
+                ], response_format="text"))
                 if _executive_summary_is_prose(rewritten):
                     cleaned_summary = rewritten
             except Exception as exc:
@@ -3597,11 +2955,17 @@ def generate_threat_assessment_summary(
         }
 
 
-def extract_cti_article_iocs(article_id: int) -> Dict[str, Any]:
+def extract_cti_article_iocs(
+    article_id: int,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     """Use AI to assess article-grounded candidates, never invent indicator values."""
-    settings = _settings_raw()
-    if not _settings_available(settings):
-        raise AIUnavailable("MANTIS AI is missing endpoint, model, or API key configuration.")
+    settings = _settings_raw(scope_id=scope_id)
+    ready, reason = check_config_ready(settings, is_admin=is_admin)
+    if not ready:
+        raise AIUnavailable(reason or "MANTIS AI is not configured.")
     article = cti_query_mod.details(int(article_id))
     if article.get("error"):
         raise ValueError(article["error"])
@@ -3632,8 +2996,7 @@ def extract_cti_article_iocs(article_id: int) -> Dict[str, Any]:
                                               "candidates": candidates}, ensure_ascii=True)},
     ]
     started = time.monotonic()
-    request_settings = dict(settings, max_output_tokens=max(4000, int(settings.get("max_output_tokens") or 0)))
-    content = AIProvider(request_settings).generate(messages)
+    content = AIProvider(settings, is_admin=is_admin).generate(messages, response_format="json_object")
     try:
         data = _parse_cti_json(content)
     except ValueError as exc:
@@ -4066,13 +3429,13 @@ def _parse_agent_decision(content: str) -> Dict[str, Any]:
 
 
 def _agent_decision(run: Dict[str, Any]) -> Dict[str, Any]:
-    settings = _settings_raw()
+    settings = _settings_raw(scope_id=run.get("scope_id"))
     state = _public_agent_state(run, include_private=True)
     messages = [
         {"role": "system", "content": _agent_system_prompt()},
         {"role": "user", "content": "Current bounded investigation state:\n" + json.dumps(state, ensure_ascii=True, sort_keys=True)},
     ]
-    content = AIProvider(settings).generate(messages)
+    content = AIProvider(settings, is_admin=bool(run.get("is_admin", True))).generate(messages, response_format="json_object")
     return _parse_agent_decision(content)
 
 
@@ -4122,8 +3485,9 @@ def _stop_run(run: Dict[str, Any], reason: str, summary: str = "", status: str =
 
 
 def generate_agent_summary(run: Dict[str, Any]) -> str:
-    settings = _settings_raw()
-    if settings.get("api_key"):
+    scope_id = run.get("scope_id")
+    settings = _settings_raw(scope_id=scope_id)
+    if _settings_available(settings):
         try:
             messages = [
                 {"role": "system", "content": _system_prompt("agent_final_summary")},
@@ -4135,11 +3499,11 @@ def generate_agent_summary(run: Dict[str, Any]) -> str:
                     + json.dumps(_public_agent_state(run, include_private=True), ensure_ascii=True, sort_keys=True)
                 )},
             ]
-            answer, actions, _ = _parse_model_response(AIProvider(settings).generate(messages))
+            answer, actions, _ = _parse_model_response(AIProvider(settings).generate(messages, response_format="json_object"))
             run["manual_suggestions"] = actions
             return answer
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Agent final summary generation failed: %s", exc)
     steps = run.get("steps", [])
     lines = [f"Agent stopped: {run.get('stop_reason') or 'No stop reason recorded.'}"]
     lines.append(f"Executed {run.get('lookups_used', 0)} lookup(s) to depth {run.get('depth', 0)}.")
@@ -4221,10 +3585,17 @@ def _select_agent_action(run: Dict[str, Any], decision: Dict[str, Any]) -> Optio
     return None
 
 
-def start_agent(payload: Dict[str, Any]) -> Dict[str, Any]:
-    settings = _settings_raw()
-    if not _settings_available(settings):
-        raise AIUnavailable("MANTIS AI is missing endpoint, model, or API key configuration.")
+def start_agent(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
+    resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
+    settings = _settings_raw(scope_id=resolved_scope)
+    ready, reason = check_config_ready(settings, is_admin=is_admin)
+    if not ready:
+        raise AIUnavailable(reason or "MANTIS AI is not configured.")
 
     limits = clamp_agent_limits(payload.get("limits") or {})
     run_id = uuid.uuid4().hex
@@ -4233,6 +3604,8 @@ def start_agent(payload: Dict[str, Any]) -> Dict[str, Any]:
     root = root_artifacts[0] if root_artifacts else {"type": "context", "value": str(context.get("title") or context.get("page") or "current_page"), "source": "root", "depth": 0}
     run = {
         "agent_run_id": run_id,
+        "scope_id": resolved_scope,
+        "is_admin": is_admin,
         "status": "running",
         "started_at": datetime.now(timezone.utc).isoformat(),
         "started_monotonic": time.monotonic(),
@@ -4355,9 +3728,14 @@ def stop_agent(run_id: str, reason: str = "Analyst requested stop.") -> Dict[str
     return _public_agent_state(run)
 
 
-def _correlation_explanation(result: Dict[str, Any]) -> str:
-    settings = _settings_raw()
-    if not (_settings_available(settings)):
+def _correlation_explanation(
+    result: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> str:
+    settings = _settings_raw(scope_id=scope_id)
+    if not _settings_available(settings, is_admin=is_admin):
         return ""
     compact = {
         "relationship": result.get("relationship"),
@@ -4382,9 +3760,10 @@ def _correlation_explanation(result: Dict[str, Any]) -> str:
         {"role": "user", "content": json.dumps(compact, ensure_ascii=True, sort_keys=True)},
     ]
     try:
-        answer, _, _ = _parse_model_response(AIProvider(settings).generate(messages))
+        answer, _, _ = _parse_model_response(AIProvider(settings, is_admin=is_admin).generate(messages, response_format="json_object"))
         return answer
-    except Exception:
+    except Exception as exc:
+        logger.warning("Correlation AI explanation failed: %s", exc)
         return ""
 
 
@@ -4440,9 +3819,14 @@ def _discover_attribution_candidates(activity: Dict[str, Any], candidate_names: 
     return candidates
 
 
-def _attribution_explanation(result: Dict[str, Any]) -> str:
-    settings = _settings_raw()
-    if not (_settings_available(settings)):
+def _attribution_explanation(
+    result: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> str:
+    settings = _settings_raw(scope_id=scope_id)
+    if not _settings_available(settings, is_admin=is_admin):
         return ""
     compact = {
         "score_semantics": result.get("score_semantics"),
@@ -4477,13 +3861,19 @@ def _attribution_explanation(result: Dict[str, Any]) -> str:
         {"role": "user", "content": json.dumps(compact, ensure_ascii=True, sort_keys=True)},
     ]
     try:
-        answer, _, _ = _parse_model_response(AIProvider(settings).generate(messages))
+        answer, _, _ = _parse_model_response(AIProvider(settings, is_admin=is_admin).generate(messages, response_format="json_object"))
         return answer
-    except Exception:
+    except Exception as exc:
+        logger.warning("Attribution AI explanation failed: %s", exc)
         return ""
 
 
-def assess_attribution(payload: Dict[str, Any]) -> Dict[str, Any]:
+def assess_attribution(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     attribution_id = str(payload.get("attribution_id") or uuid.uuid4().hex)
     activity = payload.get("activity") or {}
     if not isinstance(activity, dict):
@@ -4508,38 +3898,50 @@ def assess_attribution(payload: Dict[str, Any]) -> Dict[str, Any]:
         "candidate_count": len(allowlisted),
         "automatic_terms": attribution_mod.candidate_terms(activity)[:12],
     }
-    result["ai_explanation"] = _attribution_explanation(result)
-    log_audit(_settings_raw().get("model"), "", "attribution_assess", None, False, "ranked", json.dumps({"attribution_id": attribution_id, "candidates": len(allowlisted)})[:1000])
+    result["ai_explanation"] = _attribution_explanation(result, scope_id=scope_id, is_admin=is_admin)
+    log_audit(_settings_raw(scope_id=scope_id).get("model"), "", "attribution_assess", None, False, "ranked", json.dumps({"attribution_id": attribution_id, "candidates": len(allowlisted)})[:1000])
     return result
 
 
-def _yara_ai_prompt_generate(system_prompt: str, user_prompt: str) -> Tuple[Optional[Dict[str, Any]], str]:
-    settings = _settings_raw()
-    if not (_settings_available(settings)):
+def _yara_ai_prompt_generate(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    settings = _settings_raw(scope_id=scope_id)
+    if not _settings_available(settings, is_admin=is_admin):
         return None, "missing_config"
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
     try:
-        raw_resp = AIProvider(settings).generate(messages)
+        raw_resp = AIProvider(settings, is_admin=is_admin).generate(messages, response_format="json_object")
         try:
-            data = json.loads(raw_resp)
+            data = parse_structured_json(raw_resp, expect_array=False)
             if isinstance(data, dict):
                 return data, "ok"
         except Exception:
             pass
         return {"text": raw_resp}, "ok"
     except Exception as exc:
+        logger.warning("YARA AI prompt generation failed: %s", exc)
         return None, f"error: {exc}"
 
 
-def yara_explain(payload: Dict[str, Any]) -> Dict[str, Any]:
+def yara_explain(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     source = str(payload.get("source") or "")
     out = yara_ai_mod.explain_rule(source, payload.get("validation") or {}, payload.get("test_result") or {})
     
-    settings = _settings_raw()
-    if _settings_available(settings):
+    settings = _settings_raw(scope_id=scope_id)
+    if _settings_available(settings, is_admin=is_admin):
         sys_prompt = (
             "You are MANTIS AI, an expert malware reverse engineer and YARA rule analyst. "
             "Analyze the provided YARA rule source code, parsing metadata, and validation results. "
@@ -4554,7 +3956,7 @@ def yara_explain(payload: Dict[str, Any]) -> Dict[str, Any]:
             f"Local Parsing & Analysis:\n{json.dumps(out.get('parsed', {}), indent=2)}\n\n"
             f"Quality Suggestions:\n{json.dumps(out.get('quality_suggestions', []), indent=2)}"
         )
-        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt)
+        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, scope_id=scope_id, is_admin=is_admin)
         if data:
             out["local_only"] = False
             out["ai_explanation"] = data.get("ai_explanation") or data.get("explanation") or data.get("text") or ""
@@ -4562,18 +3964,25 @@ def yara_explain(payload: Dict[str, Any]) -> Dict[str, Any]:
             out["ai_suggestions"] = data.get("ai_suggestions") or data.get("suggestions") or []
             if out["ai_explanation"]:
                 out["summary"] = f"--- AI Explanation ---\n{out['ai_explanation']}\n\n--- Local Metrics ---\n" + out.get("summary", "")
+        elif status.startswith("error:"):
+            out["ai_error"] = status[6:].strip()
         log_audit(settings.get("model"), "yara", "yara_explain", None, False, status if data else "local_fallback", out.get("rule_hash", ""))
     else:
         log_audit(settings.get("model"), "yara", "yara_explain", None, False, out.get("status", ""), out.get("rule_hash", ""))
     return out
 
 
-def yara_analyze_error(payload: Dict[str, Any]) -> Dict[str, Any]:
+def yara_analyze_error(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     source = str(payload.get("source") or "")
     out = yara_ai_mod.analyze_error(source, payload.get("validation") or {})
     
-    settings = _settings_raw()
-    if _settings_available(settings):
+    settings = _settings_raw(scope_id=scope_id)
+    if _settings_available(settings, is_admin=is_admin):
         sys_prompt = (
             "You are MANTIS AI, a YARA compiler error analyzer. "
             "Examine the YARA rule source code and the compiler error findings. "
@@ -4586,11 +3995,13 @@ def yara_analyze_error(payload: Dict[str, Any]) -> Dict[str, Any]:
             f"YARA Rule Source:\n```yara\n{source}\n```\n\n"
             f"Compiler Error Findings:\n{json.dumps(out.get('findings', []), indent=2)}"
         )
-        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt)
+        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, scope_id=scope_id, is_admin=is_admin)
         if data:
             out["local_only"] = False
             out["ai_analysis"] = data.get("ai_analysis") or data.get("analysis") or data.get("text") or ""
             out["ai_fix_guidance"] = data.get("ai_fix_guidance") or data.get("fix_guidance") or ""
+        elif status.startswith("error:"):
+            out["ai_error"] = status[6:].strip()
         log_audit(settings.get("model"), "yara", "yara_analyze_error", None, False, status if data else "local_fallback", out.get("rule_hash", ""))
     else:
         log_audit(settings.get("model"), "yara", "yara_analyze_error", None, False, "ok", out.get("rule_hash", ""))
@@ -4633,12 +4044,17 @@ def _extract_yara_code_from_ai(data: Any) -> Optional[str]:
     return code if ("rule " in code and "{" in code) else None
 
 
-def yara_suggest_fix(payload: Dict[str, Any]) -> Dict[str, Any]:
+def yara_suggest_fix(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     source = str(payload.get("source") or "")
     out = yara_ai_mod.suggest_fix(source, payload.get("validation") or {})
     
-    settings = _settings_raw()
-    if _settings_available(settings):
+    settings = _settings_raw(scope_id=scope_id)
+    if _settings_available(settings, is_admin=is_admin):
         validation = yara_ai_mod.validation_errors(source, payload.get("validation"))
         if not validation.get("valid") and not out.get("changed"):
             sys_prompt = (
@@ -4654,7 +4070,7 @@ def yara_suggest_fix(payload: Dict[str, Any]) -> Dict[str, Any]:
                 f"Original Broken YARA Rule:\n```yara\n{source}\n```\n\n"
                 f"Compiler Errors:\n{json.dumps(validation.get('errors', []), indent=2)}"
             )
-            data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt)
+            data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, scope_id=scope_id, is_admin=is_admin)
             proposed_code = _extract_yara_code_from_ai(data)
             if proposed_code:
                 safe, unsafe_reasons = yara_ai_mod.safe_fix_check(source, proposed_code)
@@ -4683,16 +4099,21 @@ def yara_suggest_fix(payload: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def yara_auto_fix(payload: Dict[str, Any]) -> Dict[str, Any]:
+def yara_auto_fix(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     source = str(payload.get("source") or "")
     out = yara_ai_mod.validate_auto_fix(source, int(payload.get("max_iterations") or yara_ai_mod.MAX_AUTO_FIX_ITERATIONS))
     
-    settings = _settings_raw()
-    if _settings_available(settings):
+    settings = _settings_raw(scope_id=scope_id)
+    if _settings_available(settings, is_admin=is_admin):
         working_source = out.get("working_source") or source
         final_val = out.get("final_validation") or {}
         if not final_val.get("valid"):
-            ai_fix_res = yara_suggest_fix({"source": working_source, "validation": final_val})
+            ai_fix_res = yara_suggest_fix({"source": working_source, "validation": final_val}, scope_id=scope_id, is_admin=is_admin)
             if ai_fix_res.get("changed") and ai_fix_res.get("fixed_source"):
                 fixed_code = ai_fix_res["fixed_source"]
                 final_val = yara_ai_mod.workbench_validate(fixed_code)
@@ -4712,12 +4133,17 @@ def yara_auto_fix(payload: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def yara_analyze_test(payload: Dict[str, Any]) -> Dict[str, Any]:
+def yara_analyze_test(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     source = str(payload.get("source") or "")
     out = yara_ai_mod.analyze_test_result(source, payload.get("test_result") or {})
     
-    settings = _settings_raw()
-    if _settings_available(settings):
+    settings = _settings_raw(scope_id=scope_id)
+    if _settings_available(settings, is_admin=is_admin):
         sys_prompt = (
             "You are MANTIS AI, a YARA test analysis and optimization expert. "
             "Analyze the YARA rule source code alongside its workbench sample test results. "
@@ -4732,12 +4158,14 @@ def yara_analyze_test(payload: Dict[str, Any]) -> Dict[str, Any]:
             f"Test Results:\n{json.dumps(payload.get('test_result') or {}, indent=2)}\n\n"
             f"Local Analysis Notes:\n{json.dumps(out.get('notes', []), indent=2)}"
         )
-        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt)
+        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, scope_id=scope_id, is_admin=is_admin)
         if data:
             out["local_only"] = False
             out["ai_summary"] = data.get("ai_test_summary") or data.get("summary") or data.get("text") or ""
             out["ai_analysis"] = data.get("ai_detection_analysis") or data.get("analysis") or ""
             out["ai_tips"] = data.get("ai_optimization_tips") or data.get("optimization_tips") or []
+        elif status.startswith("error:"):
+            out["ai_error"] = status[6:].strip()
         log_audit(settings.get("model"), "yara", "yara_analyze_test", None, False, status if data else "local_fallback", out.get("rule_hash", ""))
     else:
         log_audit(settings.get("model"), "yara", "yara_analyze_test", None, False, out.get("status", ""), out.get("rule_hash", ""))
@@ -4786,7 +4214,12 @@ def _correlation_cti_references(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     return refs
 
 
-def compare_correlation(payload: Dict[str, Any]) -> Dict[str, Any]:
+def compare_correlation(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     correlation_id = str(payload.get("correlation_id") or uuid.uuid4().hex)
     entities = payload.get("entities") or []
     if not isinstance(entities, list) or len(entities) < 2:
@@ -4794,8 +4227,8 @@ def compare_correlation(payload: Dict[str, Any]) -> Dict[str, Any]:
     result = correlation_mod.compare_entities(entities, CORRELATION_OVERRIDES.get(correlation_id, {}))
     result["correlation_id"] = correlation_id
     result["cti_references"] = _correlation_cti_references(result)
-    result["ai_explanation"] = _correlation_explanation(result)
-    log_audit(_settings_raw().get("model"), "", "correlation_compare", None, False, result.get("relationship", ""), json.dumps({"correlation_id": correlation_id, "counts": result.get("counts")})[:1000])
+    result["ai_explanation"] = _correlation_explanation(result, scope_id=scope_id, is_admin=is_admin)
+    log_audit(_settings_raw(scope_id=scope_id).get("model"), "", "correlation_compare", None, False, result.get("relationship", ""), json.dumps({"correlation_id": correlation_id, "counts": result.get("counts")})[:1000])
     return result
 
 

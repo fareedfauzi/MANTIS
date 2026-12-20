@@ -273,22 +273,30 @@ def _run_cli(profile: dict, workspace: Path, prompt: str, timeout: int = 600) ->
     model = str(profile.get("model") or "").strip()
 
     if provider == "AntigravityCLI":
-        command = [executable or shutil.which("agy") or "agy", "--dangerously-skip-permissions", "-p", prompt]
+        command = [executable or shutil.which("agy") or "agy", "--print", prompt, "--output-format", "text", "--disable-slash-commands"]
+        stdin_payload = None
     elif provider == "ClaudeCode":
-        command = [executable or shutil.which("claude") or "claude", "-p", prompt, "--dangerously-skip-permissions"]
+        command = [executable or shutil.which("claude") or "claude", "-p", "--output-format", "text"]
+        stdin_payload = prompt
     elif provider == "OpenCode":
         command = [executable or shutil.which("opencode") or "opencode", "run", prompt]
+        stdin_payload = None
     elif provider == "CopilotCLI":
         cmd = executable or shutil.which("copilot") or shutil.which("gh") or "copilot"
         command = [cmd, "copilot", "explain", prompt] if Path(cmd).stem.lower() == "gh" else [cmd, "-p", prompt, "-s"]
+        stdin_payload = None
     elif provider == "CodexCLI":
-        command = [executable or shutil.which("codex") or "codex", "-p", prompt]
+        command = [executable or shutil.which("codex") or "codex", "exec", "-"]
+        stdin_payload = prompt
     elif provider == "GeminiCLI":
         command = [executable or shutil.which("gemini") or "gemini", "-p", prompt]
+        stdin_payload = None
     elif provider == "QwenCode":
-        command = [executable or shutil.which("qwen") or "qwen", "-p", prompt]
+        command = [executable or shutil.which("qwen") or "qwen", "--prompt", prompt]
+        stdin_payload = None
     elif provider == "HermesCLI":
-        command = [executable or shutil.which("hermes-agent") or "hermes-agent", "-p", prompt]
+        command = [executable or shutil.which("hermes-agent") or "hermes-agent", "--query", prompt]
+        stdin_payload = None
     else:
         raise ValueError(f"Unsupported CLI provider: {provider}")
 
@@ -299,6 +307,7 @@ def _run_cli(profile: dict, workspace: Path, prompt: str, timeout: int = 600) ->
 
     result = subprocess.run(
         command,
+        input=stdin_payload,
         cwd=str(workspace),
         capture_output=True,
         text=True,
@@ -312,7 +321,7 @@ def _run_cli(profile: dict, workspace: Path, prompt: str, timeout: int = 600) ->
 
     raw_output = (result.stdout or result.stderr).strip()
 
-    # Detect if agent (e.g. Antigravity CLI / agy) wrote an artifact report file and printed a link
+    # Only read artifact markdown files strictly confined inside `workspace` (prevents arbitrary file disclosure)
     artifact_pattern = re.search(r"\[([^\]]+\.md)\]\((file://[^\)]+)\)", raw_output, re.IGNORECASE)
     if artifact_pattern:
         file_url = artifact_pattern.group(2)
@@ -324,8 +333,14 @@ def _run_cli(profile: dict, workspace: Path, prompt: str, timeout: int = 600) ->
                 local_path = urllib.parse.unquote(parsed.path)
                 if local_path.startswith("/") and len(local_path) > 3 and local_path[2] == ":":
                     local_path = local_path[1:]
-            art_file = Path(local_path)
-            if art_file.is_file() and art_file.stat().st_size > len(raw_output):
+            ws_root = workspace.resolve()
+            art_file = Path(local_path).resolve()
+            if (
+                art_file.suffix.lower() == ".md"
+                and (ws_root in art_file.parents)
+                and art_file.is_file()
+                and art_file.stat().st_size > len(raw_output)
+            ):
                 full_content = art_file.read_text(encoding="utf-8", errors="replace")
                 if full_content.strip():
                     return full_content

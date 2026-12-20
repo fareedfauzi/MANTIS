@@ -1124,7 +1124,6 @@ class SimpleAI:
             command = [
                 executable, "-p", instruction,
                 "--output-format", "json",
-                "--skip-trust",
             ]
             if has_model:
                 command.extend(["--model", model])

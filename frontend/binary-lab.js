@@ -18,80 +18,9 @@
 
         poller: null, showArtifacts: false,
 
-        activeAiCategories: { 'bl-run': 'api_key', 'bl-set': 'api_key' }
+        aiControllers: {}
 
     };
-
-    const AI_CATEGORIES = [
-        { id: 'api_key', label: 'API Key Based', icon: 'fa-solid fa-key' },
-        { id: 'local', label: 'Local-Hosted LLM', icon: 'fa-solid fa-server' },
-        { id: 'cli', label: 'CLI Tools', icon: 'fa-solid fa-terminal' },
-        { id: 'account', label: 'Account / OAuth', icon: 'fa-solid fa-user-shield' }
-    ];
-
-    const PROVIDER_CATEGORIES = {
-        OpenAI: 'api_key',
-        Anthropic: 'api_key',
-        DeepSeek: 'api_key',
-        GoogleGemini: 'api_key',
-        OpenRouter: 'api_key',
-        Groq: 'api_key',
-        Mistral: 'api_key',
-        Ollama: 'local',
-        LMStudio: 'local',
-        OpenAICompatible: 'api_key',
-        AntigravityCLI: 'cli',
-        ClaudeCode: 'cli',
-        ChatGPTAccount: 'account',
-        OpenCode: 'cli',
-        CopilotCLI: 'cli'
-    };
-
-    const PROVIDER_LABELS = {
-        OpenAI: 'OpenAI (GPT-5.1 / GPT-4o)',
-        Anthropic: 'Anthropic Claude (Sonnet 3.7 / 3.5)',
-        DeepSeek: 'DeepSeek (V3 / R1)',
-        GoogleGemini: 'Google Gemini (Gemini 2.5 / 2.0)',
-        OpenRouter: 'OpenRouter (Unified Multi-Model Gateway)',
-        Groq: 'Groq (Ultra-Fast Llama / Mistral)',
-        Mistral: 'Mistral AI (Large / Codestral)',
-        Ollama: 'Ollama (Local LLM Daemon)',
-        LMStudio: 'LM Studio (Local Inference Server)',
-        OpenAICompatible: 'Custom OpenAI-Compatible API',
-        AntigravityCLI: 'Antigravity CLI (agy session)',
-        ClaudeCode: 'Claude Code CLI (claude session)',
-        ChatGPTAccount: 'ChatGPT / Codex (Sign-in)',
-        OpenCode: 'OpenCode CLI',
-        CopilotCLI: 'GitHub Copilot CLI'
-    };
-
-    const PROVIDER_HINTS = {
-        OpenAI: 'Standard OpenAI REST API. Requires API key starting with sk-...',
-        Anthropic: 'Anthropic Claude Messages API. Requires API key starting with sk-ant-...',
-        DeepSeek: 'DeepSeek high-throughput API with reasoning support. Requires DeepSeek API key.',
-        GoogleGemini: 'Google Gemini OpenAI-compatible endpoint. Requires Google AI Studio API key.',
-        OpenRouter: 'OpenRouter routing engine. Supports hundreds of open-source and proprietary models.',
-        Groq: 'Groq LPU Inference Engine. High-speed token generation for open-weights models.',
-        Mistral: 'Mistral AI platform. European high-performance frontier models.',
-        Ollama: 'Local Ollama daemon running on your workstation. No external API key required.',
-        LMStudio: 'LM Studio local inference server running on localhost:1234. No API key required.',
-        OpenAICompatible: 'Self-hosted vLLM, TGI, LiteLLM, or custom private model endpoint.',
-        AntigravityCLI: 'Directly executes the local agy CLI binary for authenticated agent tasks.',
-        ClaudeCode: 'Directly executes the local claude command-line tool via local login session.',
-        ChatGPTAccount: 'Connects via ChatGPT Desktop session token or local browser auth.',
-        OpenCode: 'Executes open-source terminal coding assistant via opencode CLI binary.',
-        CopilotCLI: 'Executes GitHub Copilot CLI via local gh / copilot authenticated session.'
-    };
-
-    // ChatGPT Desktop appears in both CLI Tools and Account / OAuth.
-    const EXTRA_PROVIDER_CATEGORIES = { ChatGPTAccount: ['cli'] };
-    function getCategoriesForProvider(providerId) {
-        return [getCategoryForProvider(providerId), ...(EXTRA_PROVIDER_CATEGORIES[providerId] || [])];
-    }
-
-    function getCategoryForProvider(providerId) {
-        return PROVIDER_CATEGORIES[providerId] || 'api_key';
-    }
 
 
 
@@ -344,17 +273,7 @@
 
             dotnet_mode: document.getElementById(`${prefix}-dotnet`)?.value || document.getElementById('bl-run-dotnet')?.value || 'decompile',
 
-            use_mantis_ai: !!document.getElementById(`${prefix}-use-mantis-ai`)?.checked,
-
-            provider: document.getElementById(`${prefix}-provider`)?.value || state.settings.provider || 'OpenAI',
-
-            api_url: document.getElementById(`${prefix}-url`)?.value || '',
-
-            api_key: document.getElementById(`${prefix}-key`)?.value || '',
-
-            model: document.getElementById(`${prefix}-model`)?.value || '',
-
-            executable: document.getElementById(`${prefix}-executable`)?.value || '',
+            ...(state.aiControllers[prefix] ? state.aiControllers[prefix].getPayload() : { use_mantis_ai: Boolean(state.settings.use_mantis_ai) }),
 
         };
 
@@ -363,18 +282,14 @@
 
 
     function renderAiProviderSection(prefix, isSettingsView = false) {
-        const s = state.settings || {};
         const isRun = (prefix === 'bl-run');
-        const activeCat = state.activeAiCategories?.[prefix] || getCategoryForProvider(s.provider || 'OpenAI');
-        const useMantis = Boolean(s.use_mantis_ai);
-
         const cardHead = isRun ? `
             <div class="bl-card-head">
                 <div class="bl-card-title">
                     <span class="bl-step">04</span>
                     <div>
                         <h2>AI Provider &amp; Intelligence</h2>
-                        <p>Configure model backend, inference URL, and credentials for binary de-obfuscation and attribution.</p>
+                        <p>Inherit the MANTIS AI profile or configure an independent Binary Lab provider for this run.</p>
                     </div>
                 </div>
                 <i class="fa-solid fa-wand-magic-sparkles"></i>
@@ -383,7 +298,7 @@
             <div class="bl-card-head">
                 <div>
                     <h2>AI Provider &amp; Intelligence</h2>
-                    <p>Default inference engine, endpoint URL, and credentials applied to new reverse engineering jobs.</p>
+                    <p>Inherit MANTIS AI settings or manage an independent encrypted Binary Lab provider profile.</p>
                 </div>
                 <i class="fa-solid fa-wand-magic-sparkles"></i>
             </div>
@@ -392,94 +307,7 @@
         return `
             <section class="bl-card bl-card-wide bl-ai-card">
                 ${cardHead}
-
-                <div class="bl-option-grid" style="margin-bottom: 14px;">
-                    ${toggle(`${prefix}-use-mantis-ai`, 'Use MANTIS AI settings', useMantis, 'Inherit global credentials, provider, and active model from Settings → MANTIS AI')}
-                </div>
-
-                <div class="bl-mantis-ai-banner" id="${prefix}-mantis-banner" style="${useMantis ? 'display: flex;' : 'display: none;'}">
-                    <div class="bl-mantis-ai-banner-icon"><i class="fa-solid fa-circle-check"></i></div>
-                    <div class="bl-mantis-ai-banner-content">
-                        <strong>Inheriting Global MANTIS AI Credentials</strong>
-                        <p>Binary Lab is using the AI provider, model, and API keys configured in <strong>Settings &rarr; MANTIS AI</strong>. Toggle off above to configure a dedicated model, local host, or custom API key for binary reverse engineering.</p>
-                    </div>
-                </div>
-
-                <div class="bl-ai-config-container ${useMantis ? 'bl-ai-inherited' : ''}" id="${prefix}-ai-container">
-                    <!-- Step 0: Provider Category Selection -->
-                    <div class="ai-field bl-ai-category-field">
-                        <label>Provider Category</label>
-                        <div class="ai-category-pills" id="${prefix}-category-tabs">
-                            ${AI_CATEGORIES.map(cat => `
-                                <button type="button" class="ai-category-pill ${cat.id === activeCat ? 'active' : ''}" data-category="${cat.id}">
-                                    <i class="${cat.icon}"></i> ${cat.label}
-                                </button>
-                            `).join('')}
-                        </div>
-                    </div>
-
-                    <!-- Section 1: Provider & Model -->
-                    <div class="ai-field-group bl-ai-field-group">
-                        <div class="ai-field">
-                            <label for="${prefix}-provider">LLM Provider / Adapter</label>
-                            <select id="${prefix}-provider" class="bl-select"></select>
-                        </div>
-                        <div class="ai-field">
-                            <label for="${prefix}-model">Model Identifier</label>
-                            <div class="ai-model-wrapper">
-                                <input type="text" id="${prefix}-model" list="${prefix}-models-list" value="${esc(s.model || '')}" placeholder="Select or enter model (e.g. gpt-5.1)" class="ai-mono-input" autocomplete="off">
-                                <datalist id="${prefix}-models-list"></datalist>
-                                <div id="${prefix}-model-pills" class="ai-model-pills"></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Section 2: Endpoint & API Key -->
-                    <div class="ai-field-group bl-ai-field-group" id="${prefix}-endpoint-row">
-                        <div class="ai-field">
-                            <label for="${prefix}-url">API Endpoint URL</label>
-                            <input type="text" id="${prefix}-url" value="${esc(s.api_url || '')}" placeholder="https://api.openai.com/v1" class="ai-mono-input">
-                        </div>
-                        <div class="ai-field">
-                            <label for="${prefix}-key">API Key / Access Token</label>
-                            <div class="api-input-wrapper">
-                                <input type="password" id="${prefix}-key" value="${esc(s.api_key || '')}" placeholder="${s.api_key_set ? 'Stored server-side (••••••••)' : 'Stored server-side only'}" autocomplete="off" class="ai-mono-input">
-                                <button type="button" class="btn-toggle-key-mask" id="${prefix}-toggle-key-mask" title="Show / Hide API Key">
-                                    <i class="fa-solid fa-eye"></i>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Section 2B: Application / Executable Path (CLI & Desktop Apps) -->
-                    <div class="ai-field-group bl-ai-field-group" id="${prefix}-cli-row" style="display: none;">
-                        <div class="ai-field" style="grid-column: span 2;">
-                            <label for="${prefix}-executable"><i class="fa-solid fa-terminal"></i> Application / CLI Executable Path (.exe / .cmd)</label>
-                            <div class="ai-path-wrapper">
-                                <input type="text" id="${prefix}-executable" value="${esc(s.executable || '')}" placeholder="e.g. C:\\Users\\hp\\AppData\\Local\\agy\\bin\\agy.exe or 'agy'" class="ai-mono-input" autocomplete="off">
-                                <button type="button" class="btn-secondary ai-path-btn" id="${prefix}-browse-exe" title="Browse for application .exe or .cmd file">
-                                    <i class="fa-solid fa-folder-open"></i> Browse...
-                                </button>
-                            </div>
-                            <div id="${prefix}-exe-status-pill"></div>
-                        </div>
-                    </div>
-
-                    <!-- Workspace Analysis warning if non-CLI provider chosen -->
-                    <div class="bl-field-warn-text" id="${prefix}-api-workspace-warn" style="display: none;">
-                        <i class="fa-solid fa-triangle-exclamation"></i>
-                        <span>Autonomous multi-turn investigation performs best with interactive CLI sessions (e.g. <strong>Antigravity CLI</strong>, <strong>Claude Code</strong>). Direct API providers will use single-shot agent queries.</span>
-                    </div>
-
-                    <!-- Provider Hint / Description -->
-                    <div class="bl-ai-hint" id="${prefix}-provider-hint"></div>
-                </div>
-
-                <!-- Action Bar -->
-                <div class="bl-ai-actions">
-                    <button type="button" class="btn-secondary" id="${prefix}-test-ai"><i class="fa-solid fa-plug-circle-check"></i> Test Connection</button>
-                    <span id="${prefix}-test-ai-status" class="bl-ai-status"></span>
-                </div>
+                <div id="${prefix}-ai-provider-mount"></div>
             </section>
         `;
     }
@@ -3104,9 +2932,15 @@
 
         event.preventDefault();
 
+        const aiPayload = state.aiControllers['bl-set']
+            ? state.aiControllers['bl-set'].getPayload()
+            : { use_mantis_ai: Boolean(state.settings.use_mantis_ai) };
+
         const payload = {
 
-            ...state.settings, ...runOverrides('bl-set'),
+            ...runOverrides('bl-set'),
+
+            ...aiPayload,
 
             ida_path: document.getElementById('bl-set-ida')?.value || '',
 
@@ -3121,18 +2955,6 @@
             workers: Number(document.getElementById('bl-set-workers')?.value || 3),
 
             token_budget: Number(document.getElementById('bl-set-budget')?.value || 0),
-
-            use_mantis_ai: !!document.getElementById('bl-set-use-mantis-ai')?.checked,
-
-            provider: document.getElementById('bl-set-provider')?.value || 'OpenAI',
-
-            api_url: document.getElementById('bl-set-url')?.value || '',
-
-            api_key: document.getElementById('bl-set-key')?.value || '',
-
-            model: document.getElementById('bl-set-model')?.value || '',
-
-            executable: document.getElementById('bl-set-executable')?.value || '',
 
             dotnet_mode: document.getElementById('bl-set-dotnet')?.value || 'decompile'
 
@@ -3721,263 +3543,20 @@
 
 
         const setupProviderControls = (prefix) => {
-            const container = document.getElementById(`${prefix}-ai-container`);
-            const catTabs = document.getElementById(`${prefix}-category-tabs`);
-            const providerSelect = document.getElementById(`${prefix}-provider`);
-            const urlInput = document.getElementById(`${prefix}-url`);
-            const keyInput = document.getElementById(`${prefix}-key`);
-            const modelInput = document.getElementById(`${prefix}-model`);
-            const exeInput = document.getElementById(`${prefix}-executable`);
-            const datalist = document.getElementById(`${prefix}-models-list`);
-            const modelPills = document.getElementById(`${prefix}-model-pills`);
-            const mantisToggle = document.getElementById(`${prefix}-use-mantis-ai`);
-            const mantisBanner = document.getElementById(`${prefix}-mantis-banner`);
-            const testBtn = document.getElementById(`${prefix}-test-ai`);
-            const statusBadge = document.getElementById(`${prefix}-test-ai-status`);
-            const keyMaskBtn = document.getElementById(`${prefix}-toggle-key-mask`);
-            const browseExeBtn = document.getElementById(`${prefix}-browse-exe`);
-            const hintBox = document.getElementById(`${prefix}-provider-hint`);
-            const endpointRow = document.getElementById(`${prefix}-endpoint-row`);
-            const cliRow = document.getElementById(`${prefix}-cli-row`);
-
-            if (!providerSelect || !urlInput || !modelInput || !exeInput) return;
-
-            if (!state.activeAiCategories) state.activeAiCategories = {};
-            if (!state.activeAiCategories[prefix]) {
-                state.activeAiCategories[prefix] = getCategoryForProvider(state.settings.provider || 'OpenAI');
-            }
-
-            const renderCategoryProviders = (selectedProviderId = null) => {
-                const currentCat = state.activeAiCategories[prefix];
-                const allProviders = state.settings.providers || [];
-                const matching = allProviders.filter(p => getCategoriesForProvider(p.id).includes(currentCat));
-
-                providerSelect.innerHTML = matching.map(p => {
-                    const label = PROVIDER_LABELS[p.id] || p.id;
-                    return `<option value="${esc(p.id)}">${esc(label)}</option>`;
-                }).join('');
-
-                const targetId = selectedProviderId || providerSelect.value;
-                if (targetId && matching.some(p => p.id === targetId)) {
-                    providerSelect.value = targetId;
-                } else if (matching.length > 0) {
-                    providerSelect.value = matching[0].id;
-                }
-
-                if (catTabs) {
-                    catTabs.querySelectorAll('.ai-category-pill').forEach(btn => {
-                        btn.classList.toggle('active', btn.dataset.category === currentCat);
-                    });
-                }
-            };
-
-            const syncProviderState = (applyDefaults = false) => {
-                const providerId = providerSelect.value;
-                const provider = (state.settings.providers || []).find(p => p.id === providerId) || {};
-                const defaults = provider.defaults || ['', '', ''];
-                const models = provider.models || [];
-                const isCli = ['AntigravityCLI', 'ChatGPTAccount', 'ClaudeCode', 'CopilotCLI', 'OpenCode'].includes(providerId);
-
-                if (applyDefaults) {
-                    if (isCli) {
-                        urlInput.value = '';
-                        exeInput.value = defaults[2] || '';
-                    } else {
-                        urlInput.value = defaults[0] || '';
-                        exeInput.value = '';
-                    }
-                    modelInput.value = defaults[1] || '';
-                }
-
-                if (isCli) {
-                    if (endpointRow) endpointRow.style.display = 'none';
-                    if (cliRow) cliRow.style.display = 'grid';
-                    exeInput.placeholder = defaults[2] ? `e.g. ${defaults[2]}` : 'e.g. C:\\Tools\\binary.exe or command';
-                } else {
-                    if (endpointRow) endpointRow.style.display = 'grid';
-                    if (cliRow) cliRow.style.display = 'none';
-                    urlInput.placeholder = defaults[0] || 'https://api.openai.com/v1';
-                }
-
-                // Datalist
-                if (datalist) {
-                    datalist.innerHTML = models.map(m => `<option value="${esc(m)}"></option>`).join('');
-                }
-
-                // Model Pills
-                if (modelPills) {
-                    modelPills.innerHTML = models.slice(0, 6).map(m => `
-                        <button type="button" class="ai-model-pill ${modelInput.value === m ? 'active' : ''}" data-model="${esc(m)}">
-                            ${esc(m)}
-                        </button>
-                    `).join('');
-
-                    modelPills.querySelectorAll('.ai-model-pill').forEach(btn => {
-                        btn.addEventListener('click', () => {
-                            modelInput.value = btn.dataset.model;
-                            modelPills.querySelectorAll('.ai-model-pill').forEach(b => b.classList.remove('active'));
-                            btn.classList.add('active');
-                            if (statusBadge) statusBadge.innerHTML = '';
-                        });
-                    });
-                }
-
-                // Hint box
-                if (hintBox) {
-                    const hintText = PROVIDER_HINTS[providerId] || 'Configured AI inference engine.';
-                    hintBox.innerHTML = `<i class="fa-solid fa-circle-info"></i> <span>${esc(hintText)}</span>`;
-                }
-
-                updateWorkspaceApiWarning();
-            };
-
-            const updateWorkspaceApiWarning = () => {
-                const warnEl = document.getElementById(`${prefix}-api-workspace-warn`);
-                if (!warnEl) return;
-                const analyzeChecked = !!document.getElementById(`${prefix}-analyze`)?.checked;
-                const providerId = providerSelect.value;
-                const isCli = ['AntigravityCLI', 'ChatGPTAccount', 'ClaudeCode', 'CopilotCLI', 'OpenCode'].includes(providerId);
-                warnEl.style.display = (analyzeChecked && !isCli) ? 'flex' : 'none';
-            };
-
-            document.getElementById(`${prefix}-analyze`)?.addEventListener('change', updateWorkspaceApiWarning);
-
-            // Wire Category Tabs
-            if (catTabs) {
-                catTabs.querySelectorAll('.ai-category-pill').forEach(btn => {
-                    btn.addEventListener('click', () => {
-                        const cat = btn.dataset.category;
-                        if (cat === state.activeAiCategories[prefix]) return;
-                        state.activeAiCategories[prefix] = cat;
-                        renderCategoryProviders();
-                        syncProviderState(true);
-                        if (statusBadge) statusBadge.innerHTML = '';
-                    });
-                });
-            }
-
-            // Wire Provider dropdown
-            providerSelect.addEventListener('change', () => {
-                syncProviderState(true);
-                if (statusBadge) statusBadge.innerHTML = '';
+            const mountEl = document.getElementById(`${prefix}-ai-provider-mount`);
+            if (!mountEl || !window.MantisAIProviderUI) return;
+            const ctrl = window.MantisAIProviderUI.createController({
+                profile: 'binary_lab',
+                prefix,
+                showSaveButton: false,
+                showInheritToggle: true,
+                showAdvancedLimits: true,
+                onChange: (updated) => {
+                    state.settings = updated;
+                },
             });
-
-            // Wire Model text input to sync pills
-            modelInput.addEventListener('input', (e) => {
-                const val = e.target.value.trim();
-                if (modelPills) {
-                    modelPills.querySelectorAll('.ai-model-pill').forEach(btn => {
-                        btn.classList.toggle('active', btn.dataset.model === val);
-                    });
-                }
-            });
-
-            // Eye mask toggle for API key
-            keyMaskBtn?.addEventListener('click', () => {
-                if (!keyInput) return;
-                const isPass = keyInput.type === 'password';
-                keyInput.type = isPass ? 'text' : 'password';
-                keyMaskBtn.innerHTML = `<i class="fa-solid fa-${isPass ? 'eye-slash' : 'eye'}"></i>`;
-                keyMaskBtn.title = isPass ? 'Hide API Key' : 'Show API Key';
-            });
-
-            // Browse button for CLI executable
-            browseExeBtn?.addEventListener('click', async () => {
-                if (!exeInput) return;
-                browseExeBtn.disabled = true;
-                try {
-                    const res = await request(`/api/binary-lab/select-executable?initial=${encodeURIComponent(exeInput.value || '')}`);
-                    if (!res.cancelled && res.path) {
-                        exeInput.value = res.path;
-                    }
-                } catch (err) {
-                    showNotification(err.message || 'File selection failed.');
-                } finally {
-                    browseExeBtn.disabled = false;
-                }
-            });
-
-            // Use MANTIS AI toggle
-            mantisToggle?.addEventListener('change', async (e) => {
-                const checked = e.target.checked;
-                if (statusBadge) statusBadge.innerHTML = '';
-                if (mantisBanner) mantisBanner.style.display = checked ? 'flex' : 'none';
-                if (container) container.classList.toggle('bl-ai-inherited', checked);
-
-                if (checked) {
-                    try {
-                        const mantis = await request('/api/ai/settings');
-                        const map = {
-                            'antigravity': 'AntigravityCLI', 'chatgpt_desktop': 'ChatGPTAccount',
-                            'claude_desktop': 'ClaudeCode', 'copilot': 'CopilotCLI', 'opencode': 'OpenCode',
-                            'gemini': 'GoogleGemini', 'anthropic': 'Anthropic', 'deepseek': 'DeepSeek',
-                            'openai': 'OpenAI', 'openrouter': 'OpenRouter', 'groq': 'Groq',
-                            'mistral': 'Mistral', 'ollama': 'Ollama', 'lmstudio': 'LMStudio',
-                            'openai_compatible': 'OpenAICompatible'
-                        };
-                        const targetProv = map[mantis.provider] || 'OpenAI';
-                        state.activeAiCategories[prefix] = getCategoryForProvider(targetProv);
-                        renderCategoryProviders(targetProv);
-                        syncProviderState(false);
-                        if (mantis.model) modelInput.value = mantis.model;
-                        if (mantis.endpoint && !['AntigravityCLI', 'ChatGPTAccount', 'ClaudeCode', 'CopilotCLI', 'OpenCode'].includes(targetProv)) {
-                            urlInput.value = mantis.endpoint;
-                        }
-                    } catch (_) {}
-                }
-            });
-
-            // Initial render
-            const initialProv = (prefix === 'bl-set' ? state.settings.provider : (document.getElementById(`${prefix}-provider`)?.value || state.settings.provider)) || 'OpenAI';
-            state.activeAiCategories[prefix] = getCategoryForProvider(initialProv);
-            renderCategoryProviders(initialProv);
-            syncProviderState(false);
-
-            // Test Connection
-            testBtn?.addEventListener('click', async () => {
-                if (!testBtn || !statusBadge) return;
-                const origHtml = testBtn.innerHTML;
-                testBtn.disabled = true;
-                testBtn.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Testing...';
-                statusBadge.className = 'bl-ai-status bl-ai-status-testing';
-                statusBadge.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Testing connection probe...';
-
-                const payload = {
-                    use_mantis_ai: !!mantisToggle?.checked,
-                    provider: providerSelect.value || 'OpenAI',
-                    api_url: urlInput.value || '',
-                    model: modelInput.value || '',
-                    executable: exeInput.value || '',
-                    api_key: keyInput?.value || '',
-                };
-
-                try {
-                    const res = await request('/api/binary-lab/test-provider', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    });
-                    if (res.ok) {
-                        statusBadge.className = 'bl-ai-status bl-ai-status-ok';
-                        statusBadge.innerHTML = `<i class="fa-solid fa-circle-check"></i> ${esc(res.message || 'Connection successful')}`;
-                        if (res.model && !modelInput.value) {
-                            modelInput.value = res.model;
-                        }
-                        if (Array.isArray(res.available_models) && res.available_models.length > 0 && datalist) {
-                            datalist.innerHTML = res.available_models.map(m => `<option value="${esc(m)}"></option>`).join('');
-                        }
-                    } else {
-                        statusBadge.className = 'bl-ai-status bl-ai-status-bad';
-                        statusBadge.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> ${esc(res.message || 'Connection failed')}`;
-                    }
-                } catch (err) {
-                    statusBadge.className = 'bl-ai-status bl-ai-status-bad';
-                    statusBadge.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> ${esc(err.message || 'Connection probe failed')}`;
-                } finally {
-                    testBtn.disabled = false;
-                    testBtn.innerHTML = origHtml;
-                }
-            });
+            state.aiControllers[prefix] = ctrl;
+            ctrl.mount(mountEl, state.settings);
         };
 
         setupProviderControls('bl-run');
@@ -4449,9 +4028,13 @@
 
         } else {
 
-            refreshJobs();
+            // Refresh latest MANTIS AI + Binary Lab settings so inherited summary stays current
+            request('/api/binary-lab/settings').then(fresh => {
+                state.settings = fresh;
+                render();
+            }).catch(() => render());
 
-            render();
+            refreshJobs();
 
         }
 

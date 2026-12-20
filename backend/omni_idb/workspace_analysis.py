@@ -136,14 +136,37 @@ def build_workspace_context(workspace: Path, maximum_chars: int = 180_000) -> st
     return "\n".join(parts)
 
 
-def _run_cli(profile: dict, workspace: Path, prompt: str, timeout: int = 600) -> str:
+def _run_cli(profile: dict, workspace: Path, prompt: str, timeout: int = 600, cancel_event=None) -> str:
+    """Execute a CLI provider safely via the unified MANTIS CLI runner (no permission bypasses)."""
+    try:
+        from ai_providers import cli_exec as _cli_exec, resolve_provider_id as _resolve_pid
+
+        pid = _resolve_pid(profile.get("provider"), strict=True)
+        out, _ = _cli_exec.run_cli_inference(
+            pid,
+            [{"role": "user", "content": prompt}],
+            model=str(profile.get("model") or "").strip(),
+            executable_path=str(profile.get("executable") or "").strip(),
+            timeout_seconds=timeout,
+            cwd=str(workspace),
+            cancel_event=cancel_event,
+        )
+        return out
+    except ImportError:
+        pass
+
     provider = str(profile.get("provider") or "")
     executable = str(profile.get("executable") or "").strip()
     model = str(profile.get("model") or "").strip()
+    stdin_payload = None
     if provider == "AntigravityCLI":
-        command = [executable or shutil.which("agy") or "agy", "--dangerously-skip-permissions", "-p", prompt]
+        command = [executable or shutil.which("agy") or "agy", "--print", prompt, "--output-format", "text", "--disable-slash-commands"]
     elif provider == "ClaudeCode":
-        command = [executable or shutil.which("claude") or "claude", "-p", prompt, "--dangerously-skip-permissions"]
+        command = [executable or shutil.which("claude") or "claude", "-p", "--output-format", "text"]
+        stdin_payload = prompt
+    elif provider == "CodexCLI":
+        command = [executable or shutil.which("codex") or "codex", "exec", "-"]
+        stdin_payload = prompt
     elif provider == "OpenCode":
         command = [executable or shutil.which("opencode") or "opencode", "run", prompt]
     elif provider == "CopilotCLI":
@@ -156,87 +179,62 @@ def _run_cli(profile: dict, workspace: Path, prompt: str, timeout: int = 600) ->
     elif provider == "CopilotCLI" and Path(command[0]).stem.lower() != "gh" and model.lower() not in ("", "auto", "default"):
         command.extend(["--model", model])
     result = subprocess.run(
-        command, cwd=str(workspace), capture_output=True, text=True, encoding="utf-8",
+        command, input=stdin_payload, cwd=str(workspace), capture_output=True, text=True, encoding="utf-8",
         errors="replace", timeout=timeout,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or f"exit code {result.returncode}")
-    return (result.stdout or result.stderr).strip()
+    out = (result.stdout or result.stderr).strip()
+    if not out:
+        raise RuntimeError(f"{provider} returned an empty response.")
+    return out
 
 
 def _query_chatgpt_account(profile: dict, prompt: str, genesect_root: str, ida_path: str) -> str:
+    try:
+        from ai_providers import oauth as _ap_oauth, storage as _ap_storage
+
+        scope_id = str(profile.get("scope_id") or _ap_storage.SCOPE_WORKSTATION)
+        prof_name = str(profile.get("resolved_profile") or _ap_storage.PROFILE_MANTIS_AI)
+        model = str(profile.get("model") or "").strip()
+        text, _, _ = _ap_oauth.create_response(
+            scope_id,
+            prof_name,
+            model=model,
+            messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+            max_output_tokens=int(profile.get("max_output_tokens") or 8000),
+            timeout_seconds=int(profile.get("timeout_seconds") or 600),
+        )
+        return text.strip()
+    except ImportError:
+        pass
+
     package_root = find_genesect_package_root(genesect_root, Path(ida_path).parent if ida_path else "")
     if package_root and str(package_root) not in sys.path:
         sys.path.insert(0, str(package_root))
     from genesect import chatgpt_oauth
 
-    requested = str(profile.get("model") or "auto")
-    if hasattr(chatgpt_oauth, "resolve_model"):
-        model = chatgpt_oauth.resolve_model(requested)[0]
-    else:
-        available = []
-        if hasattr(chatgpt_oauth, "list_models"):
-            available = [
-                item.get("slug") for item in chatgpt_oauth.list_models()
-                if isinstance(item, dict) and item.get("slug")
-            ]
-        model = requested if requested in available else (available[0] if available else requested)
+    requested = str(profile.get("model") or "").strip()
+    if not requested or requested.lower() in ("auto", "default"):
+        raise RuntimeError("ChatGPTAccount requires an explicit model identifier.")
     if hasattr(chatgpt_oauth, "create_response"):
         return str(chatgpt_oauth.create_response(
-            model, [{"role": "user", "content": prompt}], instructions=SYSTEM_PROMPT,
+            requested, [{"role": "user", "content": prompt}], instructions=SYSTEM_PROMPT,
             max_output_tokens=8000, timeout=600,
         ) or "").strip()
-
-    # ChatGPT-plan OAuth tokens are authorized for the Responses API, not the
-    # API-key Chat Completions route. Stream just as the Genesect client does.
-    import openai
-
-    def request(access_token: str) -> str:
-        client = openai.OpenAI(api_key=access_token, base_url="https://api.openai.com/v1")
-        stream = client.responses.create(
-            model=model,
-            input=[{"role": "user", "content": prompt}],
-            instructions=SYSTEM_PROMPT,
-            max_output_tokens=8000,
-            store=False,
-            stream=True,
-        )
-        output = []
-        completed = False
-        with stream:
-            for event in stream:
-                event_type = getattr(event, "type", "")
-                if event_type == "response.output_text.delta":
-                    output.append(str(getattr(event, "delta", "") or ""))
-                elif event_type == "response.completed":
-                    completed = True
-                elif event_type == "response.failed":
-                    error = getattr(getattr(event, "response", None), "error", None)
-                    raise RuntimeError(f"ChatGPT account response failed: {getattr(error, 'code', None) or 'unknown'}")
-        if not completed:
-            raise RuntimeError("ChatGPT account stream ended without response.completed")
-        return "".join(output).strip()
-
-    try:
-        return request(chatgpt_oauth.get_access_token())
-    except Exception as exc:
-        status = getattr(exc, "status_code", None)
-        if status != 401 or not hasattr(chatgpt_oauth, "refresh_credentials"):
-            raise
-        refreshed = chatgpt_oauth.refresh_credentials(force=True)
-        token = refreshed.get("access_token") if isinstance(refreshed, dict) else ""
-        if not token:
-            raise
-        return request(token)
+    raise RuntimeError("ChatGPTAccount transport unavailable.")
 
 
 def _query_http(profile: dict, prompt: str) -> str:
     provider = str(profile.get("provider") or "OpenAI")
-    default_url, default_model, _default_executable = provider_defaults(provider)
-    url = str(profile.get("api_url") or default_url).rstrip("/")
+    url = str(profile.get("api_url") or "").strip().rstrip("/")
     key = str(profile.get("api_key") or "")
-    model = str(profile.get("model") or default_model)
+    model = str(profile.get("model") or "").strip()
+    if not url:
+        raise RuntimeError(f"Endpoint URL is required for {provider}.")
+    if not model:
+        raise RuntimeError(f"Model identifier is required for {provider}.")
     if provider == "Anthropic":
         endpoint = f"{normalize_anthropic_base_url(url)}/v1/messages"
         headers = {"Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"}
@@ -246,6 +244,14 @@ def _query_http(profile: dict, prompt: str) -> str:
             "system": SYSTEM_PROMPT,
             "messages": [{"role": "user", "content": prompt}],
         }
+    elif provider == "AzureOpenAI":
+        endpoint = url
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["api-key"] = key
+        body = {"model": model, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]}
+        token_field = "max_completion_tokens" if any(name in model.lower() for name in ("o1", "o3", "o4", "gpt-5")) else "max_tokens"
+        body[token_field] = 8000
     else:
         endpoint = openai_chat_endpoint(url)
         headers = {"Content-Type": "application/json"}
@@ -254,7 +260,7 @@ def _query_http(profile: dict, prompt: str) -> str:
         if provider == "GoogleGemini":
             headers["x-goog-api-client"] = "omni-idb-oai/1.0"
         body = {"model": model, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]}
-        token_field = "max_completion_tokens" if any(name in model.lower() for name in ("o1", "o3", "gpt-5")) else "max_tokens"
+        token_field = "max_completion_tokens" if any(name in model.lower() for name in ("o1", "o3", "o4", "gpt-5")) else "max_tokens"
         body[token_field] = 8000
     request = urllib.request.Request(endpoint, json.dumps(body).encode("utf-8"), headers, method="POST")
     try:

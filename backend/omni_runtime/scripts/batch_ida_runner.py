@@ -390,17 +390,9 @@ def query_openai_compatible(url, key, model, prompt, sys_prompt, max_tokens=None
     def _execute(body_dict):
         raw_body = json.dumps(body_dict).encode("utf-8")
         req = urllib.request.Request(req_url, data=raw_body, headers=hdrs, method="POST")
-        try:
-            ctx = ssl.create_default_context()
-        except Exception:
-            ctx = None
-        try:
-            return urllib.request.urlopen(req, timeout=timeout, context=ctx)
-        except urllib.error.URLError as err:
-            if "certificate" in str(err).lower() or "ssl" in str(err).lower():
-                unverified_ctx = ssl._create_unverified_context()
-                return urllib.request.urlopen(req, timeout=timeout, context=unverified_ctx)
-            raise
+        # Strict TLS verification only — never fall back to unverified SSL
+        ctx = ssl.create_default_context()
+        return urllib.request.urlopen(req, timeout=timeout, context=ctx)
 
     try:
         try:
@@ -2212,14 +2204,22 @@ def _run_cli_agent_workspace(provider, executable, model, ws_path, prompt, timeo
 
     ws = Path(ws_path).resolve()
     args = []
+    stdin_payload = None
     if provider == "AntigravityCLI":
         cmd = executable or shutil.which("agy") or "agy"
-        args = [cmd, "--dangerously-skip-permissions", "-p", prompt]
+        args = [cmd, "--print", prompt, "--output-format", "text", "--disable-slash-commands"]
         if model and str(model).lower() not in ("default", "auto", ""):
             args.extend(["--model", str(model)])
     elif provider == "ClaudeCode":
         cmd = executable or shutil.which("claude") or "claude"
-        args = [cmd, "-p", prompt, "--dangerously-skip-permissions"]
+        args = [cmd, "-p", "--output-format", "text"]
+        stdin_payload = prompt
+        if model and str(model).lower() not in ("default", "auto", ""):
+            args.extend(["--model", str(model)])
+    elif provider == "CodexCLI":
+        cmd = executable or shutil.which("codex") or "codex"
+        args = [cmd, "exec", "-"]
+        stdin_payload = prompt
         if model and str(model).lower() not in ("default", "auto", ""):
             args.extend(["--model", str(model)])
     elif provider == "OpenCode":
@@ -2242,6 +2242,7 @@ def _run_cli_agent_workspace(provider, executable, model, ws_path, prompt, timeo
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     proc = subprocess.run(
         args,
+        input=stdin_payload,
         cwd=str(ws),
         capture_output=True,
         text=True,
@@ -2256,8 +2257,7 @@ def _run_cli_agent_workspace(provider, executable, model, ws_path, prompt, timeo
 
     raw_output = proc.stdout.strip() or proc.stderr.strip()
 
-    # Detect if agent (e.g. Antigravity CLI / agy) wrote an artifact report file and only printed a summary
-    # e.g.: [report_name.md](file:///C:/Users/.../report_name.md) or (file:///home/user/...)
+    # Only read artifact markdown files strictly confined inside `ws` (prevents arbitrary file disclosure)
     import re
     import urllib.parse
     artifact_pattern = re.search(r"\[([^\]]+\.md)\]\((file://[^\)]+)\)", raw_output, re.IGNORECASE)
@@ -2271,8 +2271,13 @@ def _run_cli_agent_workspace(provider, executable, model, ws_path, prompt, timeo
                 local_path = urllib.parse.unquote(parsed.path)
                 if local_path.startswith("/") and len(local_path) > 3 and local_path[2] == ":":
                     local_path = local_path[1:]
-            art_file = Path(local_path)
-            if art_file.is_file() and art_file.stat().st_size > len(raw_output):
+            art_file = Path(local_path).resolve()
+            if (
+                art_file.suffix.lower() == ".md"
+                and (ws in art_file.parents)
+                and art_file.is_file()
+                and art_file.stat().st_size > len(raw_output)
+            ):
                 full_content = art_file.read_text(encoding="utf-8", errors="replace")
                 if full_content.strip():
                     emit("log", "Resolved full report from agent artifact: %s (%d bytes)" % (art_file.name, len(full_content)), level="ok")

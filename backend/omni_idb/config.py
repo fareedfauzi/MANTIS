@@ -16,70 +16,57 @@ PROVIDERS = [
     "GoogleGemini",
     "OpenRouter",
     "Groq",
+    "Together",
     "Mistral",
+    "xAI",
+    "AzureOpenAI",
     "OpenAICompatible",
     "Ollama",
     "LMStudio",
+    "LiteLLM",
     "ChatGPTAccount",
     "ClaudeCode",
+    "CodexCLI",
     "AntigravityCLI",
     "OpenCode",
     "CopilotCLI",
 ]
 
-SIGNED_IN_PROVIDERS = {"ChatGPTAccount", "ClaudeCode", "AntigravityCLI", "OpenCode", "CopilotCLI"}
-CLI_PROVIDERS = ("ClaudeCode", "AntigravityCLI", "OpenCode", "CopilotCLI")
+SIGNED_IN_PROVIDERS = {"ChatGPTAccount", "ClaudeCode", "CodexCLI", "AntigravityCLI", "OpenCode", "CopilotCLI"}
+CLI_PROVIDERS = ("ClaudeCode", "CodexCLI", "AntigravityCLI", "OpenCode", "CopilotCLI")
 # These providers may run without a key. The UI still exposes the key field for
 # authenticated LM Studio or remote OpenAI-compatible deployments.
-KEYLESS_PROVIDERS = {"OpenAICompatible", "Ollama", "LMStudio"}
+KEYLESS_PROVIDERS = {"OpenAICompatible", "Ollama", "LMStudio", "LiteLLM"}
 
-# provider -> (api_url, model, executable)
+# provider -> (api_url, model, executable) — model stays blank (no stale hardcoded suggestions)
 _PROVIDER_DEFAULTS = {
-    "OpenAI": ("https://api.openai.com/v1", "gpt-5.1", ""),
-    "Anthropic": ("https://api.anthropic.com", "claude-sonnet-4-6", ""),
-    "DeepSeek": ("https://api.deepseek.com/v1", "deepseek-flash", ""),
-    "GoogleGemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash", ""),
-    "OpenRouter": ("https://openrouter.ai/api/v1", "openrouter/auto", ""),
-    "Groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b", ""),
-    "Mistral": ("https://api.mistral.ai/v1", "mistral-medium-3-5", ""),
-    "OpenAICompatible": ("http://localhost:1234/v1", "local-model", ""),
-    "Ollama": ("http://localhost:11434/v1", "llama3.2", ""),
-    "LMStudio": ("http://localhost:1234/v1", "local-model", ""),
-    "ChatGPTAccount": ("", "auto", ""),
-    "ClaudeCode": ("", "default", "claude"),
-    "AntigravityCLI": ("", "gemini-3.8-flash-low", "agy"),
-    "OpenCode": ("", "default", "opencode"),
-    "CopilotCLI": ("", "default", "copilot"),
+    "OpenAI": ("https://api.openai.com/v1", "", ""),
+    "Anthropic": ("https://api.anthropic.com", "", ""),
+    "DeepSeek": ("https://api.deepseek.com/v1", "", ""),
+    "GoogleGemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "", ""),
+    "OpenRouter": ("https://openrouter.ai/api/v1", "", ""),
+    "Groq": ("https://api.groq.com/openai/v1", "", ""),
+    "Together": ("https://api.together.xyz/v1", "", ""),
+    "Mistral": ("https://api.mistral.ai/v1", "", ""),
+    "xAI": ("https://api.x.ai/v1", "", ""),
+    "AzureOpenAI": ("", "", ""),
+    "OpenAICompatible": ("http://localhost:8000/v1", "", ""),
+    "Ollama": ("http://localhost:11434/v1", "", ""),
+    "LMStudio": ("http://localhost:1234/v1", "", ""),
+    "LiteLLM": ("http://localhost:4000/v1", "", ""),
+    "ChatGPTAccount": ("", "", ""),
+    "ClaudeCode": ("", "", "claude"),
+    "CodexCLI": ("", "", "codex"),
+    "AntigravityCLI": ("", "", "agy"),
+    "OpenCode": ("", "", "opencode"),
+    "CopilotCLI": ("", "", "copilot"),
 }
 
-DEFAULT_PROVIDER_MODELS = {
-    "OpenAI": ["gpt-5.1", "gpt-4o", "gpt-4o-mini", "o3-mini", "o1"],
-    "Anthropic": ["claude-sonnet-5", "claude-sonnet-4-6", "claude-opus-5", "claude-haiku-4-5-20251001"],
-    "DeepSeek": ["deepseek-flash", "deepseek-v4-pro"],
-    "GoogleGemini": ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-pro"],
-    "OpenRouter": ["openrouter/auto", "anthropic/claude-sonnet-4.6", "openai/gpt-5.1", "google/gemini-3.8-flash"],
-    "Groq": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
-    "Mistral": ["mistral-medium-3-5", "mistral-small-4", "mistral-large-3", "codestral-latest"],
-    "OpenAICompatible": ["local-model"],
-    "Ollama": ["llama3.2", "llama3.1", "qwen2.5-coder", "deepseek-r1"],
-    "LMStudio": ["local-model"],
-    "ChatGPTAccount": ["auto", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-5.6-sol", "gpt-4o"],
-    "ClaudeCode": ["default", "sonnet", "opus", "haiku", "claude-sonnet-4-6", "claude-opus-5"],
-    "AntigravityCLI": [
-        "gemini-3.8-flash-low",
-        "gemini-3.8-flash-medium",
-        "gemini-3.8-flash-high",
-        "claude-sonnet-5-5-low",
-        "gemini-4-argon-low",
-        "default",
-    ],
-    "OpenCode": ["default", "openai/gpt-5.1", "anthropic/claude-sonnet-4-6", "google/gemini-3.8-flash"],
-    "CopilotCLI": ["default", "gpt-4o", "claude-3.5-sonnet", "o1"],
-}
+DEFAULT_PROVIDER_MODELS: dict[str, list[str]] = {}
 
 
 def provider_defaults(provider: str) -> tuple[str, str, str]:
-    return _PROVIDER_DEFAULTS.get(provider, ("https://api.openai.com/v1", "gpt-5.1", ""))
+    return _PROVIDER_DEFAULTS.get(provider, ("", "", ""))
 
 
 def default_models_for_provider(provider: str) -> list[str]:

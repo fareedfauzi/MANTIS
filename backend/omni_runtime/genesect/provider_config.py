@@ -6,24 +6,27 @@ from urllib.parse import urlparse
 
 PROVIDER_NAMES = (
     "OpenAI", "ChatGPTAccount", "CodexCLI", "ClaudeCode", "AntigravityCLI",
-    "GeminiCLI", "QwenCode", "OpenCode", "HermesCLI", "Anthropic", "DeepSeek",
-    "Gemini", "OpenRouter", "Mistral", "Groq", "xAI", "Cerebras", "Together",
-    "Fireworks", "Ollama", "LMStudio", "OpenAICompatible",
+    "CopilotCLI", "GeminiCLI", "QwenCode", "OpenCode", "HermesCLI", "Anthropic",
+    "DeepSeek", "Gemini", "OpenRouter", "Mistral", "Groq", "xAI", "Cerebras",
+    "Together", "Fireworks", "AzureOpenAI", "LiteLLM", "Ollama", "LMStudio",
+    "OpenAICompatible",
 )
 
 SIGNED_IN_CLI_PROVIDERS = {
-    "CodexCLI", "ClaudeCode", "AntigravityCLI", "GeminiCLI", "QwenCode",
-    "OpenCode", "HermesCLI",
+    "CodexCLI", "ClaudeCode", "AntigravityCLI", "CopilotCLI", "GeminiCLI",
+    "QwenCode", "OpenCode", "HermesCLI",
 }
 
 OPENAI_COMPATIBLE_PRESET_PROVIDERS = {
-    "OpenRouter", "Mistral", "Groq", "xAI", "Cerebras", "Together", "Fireworks",
+    "OpenRouter", "Mistral", "Groq", "xAI", "Cerebras", "Together", "Fireworks", "LiteLLM",
 }
 
 ALIASES = {
     "openai": "OpenAI",
     "chatgpt": "ChatGPTAccount",
     "chatgptaccount": "ChatGPTAccount",
+    "chatgptoauth": "ChatGPTAccount",
+    "chatgptdesktop": "ChatGPTAccount",
     "chatgptplan": "ChatGPTAccount",
     "signinwithchatgpt": "ChatGPTAccount",
     "codex": "CodexCLI",
@@ -31,10 +34,17 @@ ALIASES = {
     "signinwithcodex": "CodexCLI",
     "claude": "ClaudeCode",
     "claudecode": "ClaudeCode",
+    "claudedesktop": "ClaudeCode",
     "signinwithclaude": "ClaudeCode",
     "antigravity": "AntigravityCLI",
     "antigravitycli": "AntigravityCLI",
     "agy": "AntigravityCLI",
+    "copilot": "CopilotCLI",
+    "copilotcli": "CopilotCLI",
+    "githubcopilot": "CopilotCLI",
+    "googlegemini": "Gemini",
+    "azureopenai": "AzureOpenAI",
+    "litellm": "LiteLLM",
     "geminicli": "GeminiCLI",
     "signinwithgemini": "GeminiCLI",
     "qwen": "QwenCode",
@@ -175,8 +185,13 @@ URL_REQUIRED = (
 )
 
 
-def normalize_provider(value):
-    return ALIASES.get(str(value or "").replace("-", "").replace("_", "").lower(), "OpenAI")
+def normalize_provider(value, *, strict=False):
+    key = str(value or "").replace("-", "").replace("_", "").lower()
+    if key in ALIASES:
+        return ALIASES[key]
+    if strict:
+        raise ValueError(f"Unsupported AI provider: {value!r}")
+    return str(value or "").strip() or "OpenAI"
 
 
 @dataclass(frozen=True)

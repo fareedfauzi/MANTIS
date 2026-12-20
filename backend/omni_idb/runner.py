@@ -848,6 +848,11 @@ def _run_one(index: int, sample: Sample, request: RunRequest, q, cancelled: thre
     fd, job_name = tempfile.mkstemp(prefix="omni-job-", suffix=".json")
     job_file = Path(job_name)
     try:
+        if os.name == "posix":
+            try:
+                os.chmod(job_file, 0o600)
+            except OSError:
+                pass
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(job, handle, indent=2)
 
@@ -1326,20 +1331,24 @@ def start_test_connection(genesect_root: Path | str, payload: dict, q, ida_path:
 
 
 def open_cli_sign_in(executable: str, extra_args: tuple[str, ...] = ()) -> None:
+    import shlex
+
     exe = executable.strip() or "opencode"
+    if any(ch in exe for ch in ("\n", "\r", "\x00")):
+        raise ValueError("Invalid CLI executable path.")
     if sys.platform == "win32":
-        subprocess.Popen(["cmd.exe", "/K", exe, *extra_args], creationflags=subprocess.CREATE_NEW_CONSOLE)
+        # Invoke executable directly without cmd.exe shell interpolation
+        subprocess.Popen([exe, *extra_args], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
         return
+    quoted_cmd = " ".join(shlex.quote(arg) for arg in (exe, *extra_args))
     if sys.platform == "darwin":
-        # macOS Terminal.app launch via AppleScript
-        full_cmd = " ".join([exe, *extra_args])
-        script = f'tell application "Terminal" to do script "{full_cmd}"'
+        escaped = quoted_cmd.replace("\\", "\\\\").replace('"', '\\"')
+        script = f'tell application "Terminal" to do script "{escaped}"'
         try:
             subprocess.Popen(["osascript", "-e", script])
             return
         except OSError:
             pass
-    cmd = " ".join([exe, *extra_args])
     for terminal in (
         ["x-terminal-emulator", "-e"],
         ["gnome-terminal", "--"],
@@ -1350,7 +1359,7 @@ def open_cli_sign_in(executable: str, extra_args: tuple[str, ...] = ()) -> None:
         ["xterm", "-e"],
     ):
         try:
-            subprocess.Popen([*terminal, "bash", "-lc", f"{cmd}; exec bash"])
+            subprocess.Popen([*terminal, "bash", "-lc", f"{quoted_cmd}; exec bash"])
             return
         except OSError:
             continue
