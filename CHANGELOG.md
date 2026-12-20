@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Switching provider no longer pre-fills a default model ID; the user enters it.
 - The models-list link falls back to the bundled provider table so it appears even before the backend is restarted.
 - Provider ordering: OpenAI is now first in the API Key Based group and Custom OpenAI-compatible last, so switching to the API Key Based tab selects a provider that has a models-list link.
+- CLI / Desktop App SSO providers now link to their model lists too (Antigravity, ChatGPT, Claude Code, Copilot CLI, OpenCode).
 
 ## [0.1.0]
 

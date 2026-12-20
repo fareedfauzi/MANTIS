@@ -2824,11 +2824,11 @@
 
     const DEFAULT_PROVIDERS = [
 
-        { id: 'antigravity', label: 'SSO Antigravity (agy CLI)', endpoint: '', executable_path: 'C:\\Users\\hp\\AppData\\Local\\agy\\bin\\agy.exe', model: 'gemini-3.8-flash-low', api_key_required: false, adapter: 'antigravity' },
+        { id: 'antigravity', label: 'SSO Antigravity (agy CLI)', endpoint: '', executable_path: 'C:\\Users\\hp\\AppData\\Local\\agy\\bin\\agy.exe', model: 'gemini-3.8-flash-low', models_url: 'https://antigravity.google/docs/models', api_key_required: false, adapter: 'antigravity' },
 
-        { id: 'chatgpt_desktop', label: 'ChatGPT Desktop / Account (Sign-in)', endpoint: '', model: 'auto', api_key_required: false, adapter: 'chatgpt_account' },
+        { id: 'chatgpt_desktop', label: 'ChatGPT Desktop / Account (Sign-in)', endpoint: '', model: 'auto', models_url: 'https://developers.openai.com/api/docs/models', api_key_required: false, adapter: 'chatgpt_account' },
 
-        { id: 'claude_desktop', label: 'Claude Desktop / Claude Code CLI', endpoint: '', model: 'sonnet', api_key_required: false, adapter: 'claude_code' },
+        { id: 'claude_desktop', label: 'Claude Desktop / Claude Code CLI', endpoint: '', model: 'sonnet', models_url: 'https://code.claude.com/docs/en/model-config', api_key_required: false, adapter: 'claude_code' },
 
         { id: 'deepseek', label: 'DeepSeek', endpoint: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', models_url: 'https://api-docs.deepseek.com/quick_start/pricing', api_key_required: true, adapter: 'openai_compatible' },
 
@@ -2854,9 +2854,9 @@
 
         { id: 'litellm', label: 'LiteLLM Proxy', endpoint: 'http://localhost:4000/v1/chat/completions', model: 'deepseek-chat', models_url: 'https://docs.litellm.ai/docs/providers', api_key_required: false, adapter: 'openai_compatible' },
 
-        { id: 'copilot', label: 'GitHub Copilot CLI', endpoint: '', model: 'default', api_key_required: false, adapter: 'copilot' },
+        { id: 'copilot', label: 'GitHub Copilot CLI', endpoint: '', model: 'default', models_url: 'https://docs.github.com/en/copilot/reference/ai-models/supported-models', api_key_required: false, adapter: 'copilot' },
 
-        { id: 'opencode', label: 'OpenCode CLI', endpoint: '', model: 'default', api_key_required: false, adapter: 'opencode' },
+        { id: 'opencode', label: 'OpenCode CLI', endpoint: '', model: 'default', models_url: 'https://docs.opencode.ai/docs/models', api_key_required: false, adapter: 'opencode' },
 
         { id: 'azure_openai', label: 'Azure OpenAI', endpoint: 'https://YOUR-RESOURCE.openai.azure.com/openai/deployments/YOUR-DEPLOYMENT/chat/completions?api-version=2024-06-01', model: 'YOUR-DEPLOYMENT', models_url: 'https://learn.microsoft.com/en-us/azure/ai-foundry/foundry-models/concepts/models-sold-directly-by-azure', api_key_required: true, adapter: 'azure_openai' },
 

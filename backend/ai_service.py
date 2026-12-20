@@ -166,6 +166,7 @@ AI_PROVIDER_PRESETS = {
         "model": "gemini-3.8-flash-low",
         "api_key_required": False,
         "adapter": "antigravity",
+        "models_url": "https://antigravity.google/docs/models",
     },
     "chatgpt_desktop": {
         "label": "ChatGPT Desktop / Account (Sign-in)",
@@ -173,6 +174,7 @@ AI_PROVIDER_PRESETS = {
         "model": "auto",
         "api_key_required": False,
         "adapter": "chatgpt_account",
+        "models_url": "https://developers.openai.com/api/docs/models",
     },
     "claude_desktop": {
         "label": "Claude Desktop / Claude Code CLI",
@@ -180,6 +182,7 @@ AI_PROVIDER_PRESETS = {
         "model": "sonnet",
         "api_key_required": False,
         "adapter": "claude_code",
+        "models_url": "https://code.claude.com/docs/en/model-config",
     },
     "copilot": {
         "label": "GitHub Copilot CLI",
@@ -187,6 +190,7 @@ AI_PROVIDER_PRESETS = {
         "model": "default",
         "api_key_required": False,
         "adapter": "copilot",
+        "models_url": "https://docs.github.com/en/copilot/reference/ai-models/supported-models",
     },
     "opencode": {
         "label": "OpenCode CLI",
@@ -194,6 +198,7 @@ AI_PROVIDER_PRESETS = {
         "model": "default",
         "api_key_required": False,
         "adapter": "opencode",
+        "models_url": "https://docs.opencode.ai/docs/models",
     },
     "openai_compatible": {
         "label": "Custom OpenAI-compatible",
