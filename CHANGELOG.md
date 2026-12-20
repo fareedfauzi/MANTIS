@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Changed
+- Unconfigured AI settings now default to OpenAI (API Key Based tab, with a models-list link) instead of Custom OpenAI-compatible, which has no models page. Saved settings are not changed.
 - AI provider categories are now four: API Key Based, Local-Hosted LLM, CLI Tools and Account / OAuth (was "CLI / Desktop App SSO"). ChatGPT account sign-in moved to Account / OAuth. Single source of truth: `ai_service.AI_PROVIDER_CATEGORIES`, sent to the frontend as `providers[].category`. Binary Lab uses the same four categories; its Custom OpenAI-compatible entry is now API Key Based, as in MANTIS AI.
 - No provider settings are migrated: provider ids are unchanged, so saved settings keep working.
 - Not added as account-OAuth providers (no officially permitted direct integration): Anthropic consumer plans (Anthropic prohibits third-party use of Claude.ai OAuth tokens), Qwen (the Qwen OAuth free tier was discontinued 2026-04-15), MiniMax and xAI (no third-party OAuth documented). Use their API keys instead.

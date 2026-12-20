@@ -51,6 +51,13 @@ class ProviderCategoryTests(unittest.TestCase):
         account_ids = {p["id"] for p in ai.get_settings()["providers"] if p["category"] == "account"}
         self.assertEqual(account_ids, {"chatgpt_desktop"})
 
+    def test_unconfigured_default_opens_api_key_tab_with_models_link(self):
+        # Unconfigured installs must open on a provider with a models-list link
+        # (the Custom OpenAI-compatible entry has none).
+        self.assertEqual(ai.DEFAULT_SETTINGS["provider"], "openai")
+        self.assertEqual(ai.provider_category(ai.DEFAULT_SETTINGS["provider"]), "api_key")
+        self.assertTrue(ai.AI_PROVIDER_PRESETS["openai"].get("models_url"))
+
     def test_frontend_pills_match_backend_categories(self):
         with open(os.path.join(HERE, "..", "frontend", "ai.js"), encoding="utf-8") as fh:
             pills = set(re.findall(r'data-category="([a-z_]+)"', fh.read()))

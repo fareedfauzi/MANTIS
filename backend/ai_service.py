@@ -45,9 +45,11 @@ TOOL_PASSIVE_APPROVAL = "PASSIVE_APPROVAL"
 
 DEFAULT_SETTINGS = {
     "enabled": True,
-    "provider": "openai_compatible",
-    "endpoint": "http://localhost:8000/v1/chat/completions",
-    "model": "default",
+    # Unconfigured installs open on OpenAI (API Key Based tab, models link);
+    # saved settings are never overwritten by these defaults.
+    "provider": "openai",
+    "endpoint": "https://api.openai.com/v1/chat/completions",
+    "model": "",
     "api_key": "",
     "executable_path": "",
     "timeout_seconds": 30,

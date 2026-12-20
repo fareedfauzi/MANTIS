@@ -2875,7 +2875,7 @@
     function updateModelSuggestions(providerId) {
         // MANTIS no longer suggests model IDs (provider catalogs change often and stale suggestions caused 403s).
         // Show a link to the provider's own models list instead.
-        const pId = providerId || document.getElementById('ai-provider')?.value || 'openai_compatible';
+        const pId = providerId || document.getElementById('ai-provider')?.value || 'openai';
         const url = getModelsUrlForProvider(pId);
         const link = document.getElementById('ai-model-models-link');
         const empty = document.getElementById('ai-model-no-link');
@@ -3050,11 +3050,11 @@
 
         const s = state.settings || {};
 
-        renderProviderOptions(s.provider || 'openai_compatible');
+        renderProviderOptions(s.provider || 'openai');
 
         const map = {
 
-            'ai-provider': s.provider || 'openai_compatible',
+            'ai-provider': s.provider || 'openai',
 
             'ai-endpoint': s.endpoint || '',
 
@@ -3086,7 +3086,7 @@
         if (keyInput) keyInput.dataset.clearApiKey = 'false';
 
         updateProviderHint();
-        updateModelSuggestions(s.provider || 'openai_compatible');
+        updateModelSuggestions(s.provider || 'openai');
         updateStatusBadge();
 
     }
@@ -3095,7 +3095,7 @@
 
     function selectedProviderMeta() {
 
-        const id = document.getElementById('ai-provider')?.value || state.settings?.provider || 'openai_compatible';
+        const id = document.getElementById('ai-provider')?.value || state.settings?.provider || 'openai';
 
         const providers = getProvidersList();
 
@@ -3325,7 +3325,7 @@
 
             enabled: true,
 
-            provider: document.getElementById('ai-provider')?.value || 'openai_compatible',
+            provider: document.getElementById('ai-provider')?.value || 'openai',
 
             endpoint: isChatGPT ? '' : (isCli ? exePath : (document.getElementById('ai-endpoint')?.value?.trim() || '')),
 
@@ -3407,7 +3407,7 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    provider: document.getElementById('ai-provider')?.value || 'openai_compatible',
+                    provider: document.getElementById('ai-provider')?.value || 'openai',
                     endpoint: isChatGPT ? '' : (isCli ? exePath : (document.getElementById('ai-endpoint')?.value?.trim() || '')),
                     executable_path: isChatGPT ? '' : exePath,
                     model: document.getElementById('ai-model')?.value?.trim() || '',
