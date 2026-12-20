@@ -751,6 +751,36 @@ print(json.dumps({"argv": sys.argv[1:], "stdin": stdin_data}))
                 self.assertGreaterEqual(len(self.mock.revoked_tokens), 1)
                 self.assertFalse(oauth.credential_status("workstation", "mantis_ai")["connected"])
 
+                # H. invalid_grant on refresh invalidates dead refresh token and gives actionable error
+                storage.save_credential("workstation", "mantis_ai", "chatgpt_oauth", storage.CRED_OAUTH_TOKENS, {
+                    "email": "analyst@example.com",
+                    "issuer": "https://auth.openai.com",
+                    "subject": "user-1",
+                    "client_id": "cid-1",
+                    "ext_agent_host_id": "urn:uuid:preserved-host",
+                    "id_token": expired_id,
+                    "access_token": "expired-access",
+                    "refresh_token": "revoked-refresh",
+                    "expires_at": now - 600,
+                    "scopes": oauth.SCOPE.split(),
+                    "id_token_signature_verified": True,
+                })
+                with patch.object(
+                    oauth,
+                    "_post_form",
+                    side_effect=ap.AIAuthError('OAuth token endpoint rejected request (HTTP 400): { "error": "invalid_grant" }', status_code=400),
+                ):
+                    with self.assertRaises(ap.AIAuthError) as ctx:
+                        oauth.refresh_credentials("workstation", "mantis_ai")
+                self.assertIn("Reconnect Account", str(ctx.exception))
+                self.assertIn("invalid_grant", str(ctx.exception))
+                st = oauth.credential_status("workstation", "mantis_ai")
+                self.assertEqual(st["status"], "expired")
+                self.assertFalse(st["can_refresh"])
+                self.assertFalse(st["connected"])
+                self.assertEqual(st["email"], "analyst@example.com")
+                self.assertEqual(st["refresh_failed_reason"], "invalid_grant")
+
     # ------------------------------------------------------------------
     # 6. Error Handling Matrix (401, 429, Malformed JSON, Empty, Reasoning Budget, Timeout)
     # ------------------------------------------------------------------

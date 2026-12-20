@@ -260,13 +260,18 @@
             const acct = meta.account_status || {};
             const connected = Boolean(acct.connected);
             const expired = Boolean(acct.expired);
+            const canRefresh = Boolean(acct.can_refresh);
+            const hasSavedEmail = Boolean(acct.email);
             const canSignin = acct.interactive_signin_supported !== false;
-            const badgeClass = connected ? (expired ? 'not-signed-in' : 'signed-in') : 'not-signed-in';
-            const badgeText = connected
-                ? (expired
-                    ? `Session Expired (${esc(acct.email || 'ChatGPT Account')}) — reconnect or test to refresh`
-                    : `Account Connected: ${esc(acct.email || 'ChatGPT Account')}`)
-                : 'Account Not Connected';
+            const badgeClass = connected && !expired ? 'signed-in' : 'not-signed-in';
+            let badgeText = 'Account Not Connected';
+            if (connected && !expired) {
+                badgeText = `Account Connected: ${esc(acct.email || 'ChatGPT Account')}`;
+            } else if (expired && canRefresh) {
+                badgeText = `Session Expired (${esc(acct.email || 'ChatGPT Account')}) — reconnect or test to refresh`;
+            } else if (expired || hasSavedEmail) {
+                badgeText = `Session Expired (${esc(acct.email || 'ChatGPT Account')}) — click Reconnect Account to sign in again`;
+            }
 
             const unavailable = (serverState && serverState.account_unavailable) || [];
             const unavailHtml = unavailable.length
@@ -293,9 +298,9 @@
                         </div>
                         <div class="ai-sso-actions">
                             <button type="button" id="${prefix}-btn-oauth-connect" class="btn-primary" ${!canSignin ? 'disabled title="' + esc(acct.interactive_signin_reason || 'Unavailable') + '"' : ''}>
-                                ${connected ? 'Reconnect Account' : 'Connect Account'}
+                                ${(connected || hasSavedEmail) ? 'Reconnect Account' : 'Connect Account'}
                             </button>
-                            <button type="button" id="${prefix}-btn-oauth-disconnect" class="btn-secondary" ${!connected ? 'disabled' : ''}>
+                            <button type="button" id="${prefix}-btn-oauth-disconnect" class="btn-secondary" ${!(connected || hasSavedEmail) ? 'disabled' : ''}>
                                 Disconnect Account
                             </button>
                         </div>
@@ -593,6 +598,16 @@
                 setFeedback('success', `Connection verified (${res.provider_label || res.provider} · ${res.model}${ms}). Settings were not modified.`);
                 if (typeof options.onTestComplete === 'function') options.onTestComplete(res);
             } catch (err) {
+                const meta = getProviderMeta(selectedProvider);
+                if (meta && meta.requires_oauth) {
+                    try {
+                        const fresh = await apiJson(endpoints.settings);
+                        const wasDirty = dirty;
+                        dirty = true;
+                        syncFromServer(fresh, { forceReset: false });
+                        dirty = wasDirty;
+                    } catch { /* ignore refresh error */ }
+                }
                 setFeedback('error', `Connection test failed: ${err.message}`);
             }
         }
@@ -618,6 +633,16 @@
                     ? `Discovered ${list.length} model(s). Select one or enter a model ID manually.`
                     : 'Provider returned an empty model list. Enter a model ID manually.');
             } catch (err) {
+                const meta = getProviderMeta(selectedProvider);
+                if (meta && meta.requires_oauth) {
+                    try {
+                        const fresh = await apiJson(endpoints.settings);
+                        const wasDirty = dirty;
+                        dirty = true;
+                        syncFromServer(fresh, { forceReset: false });
+                        dirty = wasDirty;
+                    } catch { /* ignore refresh error */ }
+                }
                 setFeedback('error', `Model discovery failed: ${err.message}`);
             } finally {
                 const b = container && container.querySelector(`#${prefix}-btn-discover-models`);

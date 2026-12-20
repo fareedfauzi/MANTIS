@@ -343,9 +343,14 @@ def credential_status(scope_id: str, profile_name: str = storage.PROFILE_MANTIS_
     expires_at = int(data.get("expires_at") or 0)
     has_access = bool(data.get("access_token"))
     has_refresh = bool(data.get("refresh_token"))
-    expired = bool(expires_at and expires_at <= _now_ts() + 60)
-    connected = has_refresh or (has_access and not expired)
-    status_label = "connected" if (connected and not expired) else ("expired_refreshable" if (expired and has_refresh) else "expired")
+    refresh_failed_reason = str(data.get("refresh_failed_reason") or "").strip()
+    expired = bool((expires_at and expires_at <= _now_ts() + 60) or (not has_access))
+    connected = (has_refresh and not refresh_failed_reason) or (has_access and not expired)
+    status_label = (
+        "connected"
+        if (connected and not expired)
+        else ("expired_refreshable" if (expired and has_refresh and not refresh_failed_reason) else "expired")
+    )
 
     return {
         "provider": PROVIDER_ID,
@@ -354,7 +359,8 @@ def credential_status(scope_id: str, profile_name: str = storage.PROFILE_MANTIS_
         "email": str(data.get("email") or ""),
         "client_id": str(data.get("client_id") or ""),
         "expired": expired,
-        "can_refresh": has_refresh,
+        "can_refresh": bool(has_refresh and not refresh_failed_reason),
+        "refresh_failed_reason": refresh_failed_reason,
         "expires_at": expires_at,
         "saved_at": str(data.get("saved_at") or ""),
         "id_token_signature_verified": bool(data.get("id_token_signature_verified")),
@@ -364,7 +370,7 @@ def credential_status(scope_id: str, profile_name: str = storage.PROFILE_MANTIS_
         "message": (
             f"Connected as {data.get('email') or 'ChatGPT account'}"
             if connected
-            else "Session expired; reconnect your ChatGPT account."
+            else "Session expired or revoked; click Reconnect Account to sign in again."
         ),
     }
 
@@ -381,9 +387,11 @@ def sign_in_interactive(
     if reason:
         raise AISecurityError(reason)
 
-    host_id = _get_or_create_host_id(scope_id, profile_name)
     existing = _load_tokens(scope_id, profile_name)
+    host_id = str(existing.get("ext_agent_host_id") or "").strip() or _get_or_create_host_id(scope_id, profile_name)
     previous_client_id = str(existing.get("client_id") or "").strip()
+    if str(existing.get("refresh_failed_reason") or "") == "unauthorized_client":
+        previous_client_id = ""
     client_id_for_auth = previous_client_id or FIRST_TIME_CLIENT_ID
 
     state = secrets.token_urlsafe(32)
@@ -410,7 +418,7 @@ def sign_in_interactive(
     if client_id_for_auth == FIRST_TIME_CLIENT_ID:
         params["agent_name_hint"] = AGENT_NAME
     else:
-        if existing.get("id_token"):
+        if existing.get("id_token") and not existing.get("refresh_failed_reason"):
             params["id_token_hint"] = existing["id_token"]
         if existing.get("email"):
             params["login_hint"] = existing["email"]
@@ -509,15 +517,37 @@ def refresh_credentials(
                 return data
             raise AIAuthError("Saved ChatGPT OAuth session cannot be refreshed; reconnect your account.")
 
-        token = _post_form(
-            TOKEN_ENDPOINT,
-            {
-                "grant_type": "refresh_token",
-                "client_id": client_id,
-                "refresh_token": refresh_token,
-                "resource": API_RESOURCE,
-            },
-        )
+        try:
+            token = _post_form(
+                TOKEN_ENDPOINT,
+                {
+                    "grant_type": "refresh_token",
+                    "client_id": client_id,
+                    "refresh_token": refresh_token,
+                    "resource": API_RESOURCE,
+                },
+            )
+        except AIAuthError as exc:
+            err_lower = str(exc).lower()
+            if any(code in err_lower for code in ("invalid_grant", "invalid_token", "unauthorized_client")):
+                reason_code = (
+                    "unauthorized_client"
+                    if "unauthorized_client" in err_lower
+                    else ("invalid_token" if "invalid_token" in err_lower else "invalid_grant")
+                )
+                # Invalidate the dead refresh/access tokens so status no longer claims refreshable
+                invalidated = dict(data)
+                invalidated["access_token"] = ""
+                invalidated["refresh_token"] = ""
+                invalidated["expires_at"] = 0
+                invalidated["refresh_failed_reason"] = reason_code
+                _save_tokens(scope_id, profile_name, invalidated)
+                raise AIAuthError(
+                    f"ChatGPT OAuth session expired or was revoked ({reason_code}). "
+                    "Click 'Reconnect Account' to sign in again.",
+                    status_code=exc.status_code,
+                ) from exc
+            raise
         host_id = str(data.get("ext_agent_host_id") or _get_or_create_host_id(scope_id, profile_name))
         return _process_token_response(
             scope_id,
