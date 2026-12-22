@@ -32,7 +32,9 @@ from ai_providers.registry import (
 
 logger = logging.getLogger("mantis.ai.cli")
 
-_WINDOWS_EXEC_EXTS = (".exe", ".cmd", ".bat", ".com", ".ps1")
+_WINDOWS_EXEC_EXTS = (".exe", ".cmd", ".bat", ".com")
+_WINDOWS_BATCH_EXTS = (".cmd", ".bat")
+_MAX_WINDOWS_ARGV_PROMPT_CHARS = 24000
 
 
 def _is_windows() -> bool:
@@ -297,7 +299,21 @@ def build_cli_command(
             cmd.extend(["--model", clean_model])
         return cmd, prompt
 
+    def _guard_argv_prompt() -> None:
+        if _is_windows():
+            if os.path.splitext(exe)[1].lower() in _WINDOWS_BATCH_EXTS:
+                raise AIProviderError(
+                    f"{spec.label} cannot safely pass prompts via command-line arguments to a Windows .cmd/.bat wrapper. "
+                    "Point to a native .exe binary or use a stdin-capable CLI provider (e.g. Claude Code or Codex CLI)."
+                )
+            if len(prompt) > _MAX_WINDOWS_ARGV_PROMPT_CHARS:
+                raise AIProviderError(
+                    f"Prompt length ({len(prompt)} chars) exceeds safe Windows command-line limits for {spec.label}. "
+                    "Shorten the prompt or use a stdin-capable CLI provider."
+                )
+
     if spec.id == "antigravity":
+        _guard_argv_prompt()
         cmd = [exe, "--print", prompt, "--output-format", "text", "--disable-slash-commands"]
         if pass_model:
             cmd.extend(["--model", clean_model])
@@ -305,13 +321,18 @@ def build_cli_command(
 
     if spec.id == "copilot_cli":
         if Path(exe).stem.lower() == "gh":
-            return [exe, "copilot", "explain", prompt], None
+            raise AIProviderError(
+                "The deprecated 'gh copilot explain' extension is not supported for general AI inference. "
+                "Configure the standalone GitHub Copilot CLI binary instead."
+            )
+        _guard_argv_prompt()
         cmd = [exe, "-p", prompt, "-s"]
         if pass_model:
             cmd.extend(["--model", clean_model])
         return cmd, None
 
     if spec.id == "opencode":
+        _guard_argv_prompt()
         cmd = [exe, "run"]
         if pass_model:
             cmd.extend(["--model", clean_model])

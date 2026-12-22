@@ -13,8 +13,13 @@ Progress is kept in memory and polled by the UI.
 from __future__ import annotations
 
 import hashlib
+import http.client
+import ipaddress
 import os
 import shutil
+import socket
+import ssl
+import stat
 import sys
 import tarfile
 import tempfile
@@ -222,14 +227,95 @@ def status() -> Dict[str, Any]:
 
 # ---------- validation ----------
 
-def validate_ida_url(url: str) -> str:
+def _is_restricted_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _resolve_validated_ida_target(url: str) -> tuple[str, Optional[str], str]:
     url = (url or "").strip()
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or not parsed.netloc:
         raise ValueError("IDA link must be an https:// download URL.")
-    if parsed.hostname in ("localhost",) or (parsed.hostname or "").startswith(("127.", "10.", "192.168.", "169.254.")):
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        raise ValueError("IDA link must include a valid hostname.")
+    if hostname in ("localhost", "localhost.localdomain") or hostname.endswith((".local", ".internal")):
         raise ValueError("IDA link must point to a public download host.")
-    return url
+    try:
+        ipaddress.ip_address(hostname)
+        is_ip_literal = True
+    except ValueError:
+        is_ip_literal = False
+    if is_ip_literal:
+        if _is_restricted_ip(hostname):
+            raise ValueError("IDA link must point to a public download host.")
+        return url, hostname, hostname
+    first_public_ip: Optional[str] = None
+    try:
+        infos = socket.getaddrinfo(hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+        for info in infos:
+            addr = info[4][0]
+            if _is_restricted_ip(addr):
+                raise ValueError("IDA link resolves to a restricted internal IP address.")
+            if first_public_ip is None:
+                first_public_ip = addr
+    except ValueError:
+        raise
+    except OSError:
+        pass
+    return url, first_public_ip, hostname
+
+
+def validate_ida_url(url: str) -> str:
+    validated, _, _ = _resolve_validated_ida_target(url)
+    return validated
+
+
+class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, pinned_hosts: Optional[Dict[str, str]] = None):
+        super().__init__()
+        self._pinned_hosts = pinned_hosts if pinned_hosts is not None else {}
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _, pinned_ip, hostname = _resolve_validated_ida_target(resolved)
+        if pinned_ip and hostname:
+            self._pinned_hosts[hostname] = pinned_ip
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    """HTTPSHandler that connects to pre-validated public IPs while preserving TLS SNI and Host."""
+
+    def __init__(self, pinned_hosts: Dict[str, str], context: Optional[ssl.SSLContext] = None):
+        super().__init__(context=context or ssl.create_default_context())
+        self._pinned_hosts = pinned_hosts
+
+    def https_open(self, req):
+        pinned_hosts = self._pinned_hosts
+
+        class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+            def connect(self):
+                target_ip = pinned_hosts.get((self.host or "").lower()) or self.host
+                sock = socket.create_connection((target_ip, self.port), self.timeout, self.source_address)
+                if self._tunnel_host:
+                    self.sock = sock
+                    self._tunnel()
+                server_hostname = self._tunnel_host if self._tunnel_host else self.host
+                self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
 
 
 def _required_bytes(ids: List[str]) -> int:
@@ -242,10 +328,28 @@ def _required_bytes(ids: List[str]) -> int:
 
 # ---------- download + extract ----------
 
-def _download(url: str, dest: Path, progress_key: str, expected_total: int, cap: Optional[int] = None) -> str:
+def _download(
+    url: str,
+    dest: Path,
+    progress_key: str,
+    expected_total: int,
+    cap: Optional[int] = None,
+    validate_redirects: bool = False,
+) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": "MANTIS-tool-installer"})
     digest = hashlib.sha256()
-    with urllib.request.urlopen(req, timeout=60) as resp, open(dest, "wb") as fh:
+    if validate_redirects:
+        pinned_hosts: Dict[str, str] = {}
+        _, initial_ip, initial_host = _resolve_validated_ida_target(url)
+        if initial_ip and initial_host:
+            pinned_hosts[initial_host] = initial_ip
+        opener = urllib.request.build_opener(
+            _ValidatedRedirectHandler(pinned_hosts),
+            _PinnedHTTPSHandler(pinned_hosts),
+        )
+    else:
+        opener = urllib.request.build_opener()
+    with opener.open(req, timeout=60) as resp, open(dest, "wb") as fh:
         length = int(resp.headers.get("Content-Length") or 0)
         total = length or expected_total
         _set(progress_key, total=total)
@@ -276,6 +380,31 @@ def _verify(spec: Dict[str, Any], path: Path, computed_sha256: str) -> None:
             raise ValueError("Checksum mismatch (sha512); download discarded.")
 
 
+def _safe_zip_target(dest_resolved: Path, member_name: str) -> Path:
+    if member_name.startswith(("/", "\\")) or ".." in Path(member_name).parts:
+        raise ValueError(f"Unsafe archive entry path: {member_name}")
+    target = (dest_resolved / member_name).resolve()
+    try:
+        target.relative_to(dest_resolved)
+    except ValueError as exc:
+        raise ValueError(f"Archive entry escapes destination directory: {member_name}") from exc
+    return target
+
+
+def _safe_extract_zip(zf: zipfile.ZipFile, dest: Path) -> None:
+    dest_resolved = dest.resolve()
+    for info in zf.infolist():
+        if stat.S_ISLNK((info.external_attr >> 16) & 0o170000):
+            raise ValueError(f"Symlink entries are not permitted in archive: {info.filename}")
+        target = _safe_zip_target(dest_resolved, info.filename)
+        if info.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info, "r") as src, open(target, "wb") as out:
+            shutil.copyfileobj(src, out)
+
+
 def _extract_into(kind: str, archive: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     if kind == "tar.gz":
@@ -290,7 +419,7 @@ def _extract_into(kind: str, archive: Path, dest: Path) -> None:
             inner.rmdir()
     elif kind == "zip":
         with zipfile.ZipFile(archive) as zf:
-            zf.extractall(dest)
+            _safe_extract_zip(zf, dest)
         children = [p for p in dest.iterdir()]
         if len(children) == 1 and children[0].is_dir():
             inner = children[0]
@@ -298,10 +427,12 @@ def _extract_into(kind: str, archive: Path, dest: Path) -> None:
                 shutil.move(str(item), str(dest / item.name))
             inner.rmdir()
     elif kind == "nupkg":
+        dest_resolved = dest.resolve()
         with zipfile.ZipFile(archive) as zf:
             for name in zf.namelist():
                 if name.startswith("tools/net8.0/any/") and not name.endswith("/"):
-                    target = dest / name[len("tools/net8.0/any/"):]
+                    rel = name[len("tools/net8.0/any/"):]
+                    target = _safe_zip_target(dest_resolved, rel)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with zf.open(name) as src, open(target, "wb") as out:
                         shutil.copyfileobj(src, out)
@@ -311,7 +442,7 @@ def _extract_into(kind: str, archive: Path, dest: Path) -> None:
 
 def _make_executable(dest: Path) -> None:
     for candidate in [dest / "support" / "analyzeHeadless", dest / "ghidraRun", dest / "bin" / "java",
-                      dest / "dotnet"]:
+                      dest / "dotnet", dest / "floss"]:
         if candidate.is_file():
             candidate.chmod(candidate.stat().st_mode | 0o111)
     for f in dest.glob("GoReSym*"):
@@ -349,7 +480,7 @@ def _install_ida(url: str) -> None:
         tmp_path = Path(tmp.name)
     try:
         _set_ida(status="downloading", downloaded=0, total=0, error="", sha256="")
-        sha = _download(url, tmp_path, "ida", 0, cap=MAX_IDA_BYTES)
+        sha = _download(url, tmp_path, "ida", 0, cap=MAX_IDA_BYTES, validate_redirects=True)
         _set_ida(status="extracting", sha256=sha)
         if not zipfile.is_zipfile(tmp_path):
             raise ValueError("The IDA link did not return a zip archive.")
@@ -478,7 +609,7 @@ def start_install(tool_ids: List[str], ida_url: Optional[str] = None) -> Dict[st
         ida_url = validate_ida_url(ida_url)
     pinned_ids = [t for t in tool_ids if t in PINNED]
     needed = _required_bytes(pinned_ids)
-    free = shutil.disk_usage(TOOLS_ROOT.parent).free
+    free = shutil.disk_usage(TOOLS_ROOT.parent if TOOLS_ROOT.parent.exists() else "/").free
     if needed and free < needed:
         raise ValueError(f"Not enough free disk space: need about {needed // 2**20} MB, have {free // 2**20} MB.")
     with _lock:

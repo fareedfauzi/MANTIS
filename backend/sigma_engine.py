@@ -404,8 +404,24 @@ def evaluate_sigma_event(rule_yaml: str, event_data: Union[Dict[str, Any], str])
         selection_results[name] = matched
         all_field_evals.extend(block_evals)
 
-    # Evaluate condition expression
-    final_match = _eval_condition_expr(condition_str, selection_results)
+    # Evaluate condition expression (fail closed on unsupported/invalid conditions)
+    try:
+        final_match = _eval_condition_expr(condition_str, selection_results, strict=True)
+    except ValueError as exc:
+        return {
+            "success": False,
+            "matched": False,
+            "unsupported_condition": True,
+            "error": str(exc),
+            "rule_title": rule.get("title", "Untitled Sigma Signature"),
+            "rule_level": rule.get("level", "medium"),
+            "condition": condition_str,
+            "selection_results": selection_results,
+            "field_evaluations": all_field_evals,
+            "matched_fields": {},
+            "evaluated_event_keys": list(event.keys()),
+            "explanation": f"Unsupported or invalid Sigma condition '{condition_str}': {exc}",
+        }
 
     matched_fields_map = {}
     for f in all_field_evals:
@@ -456,7 +472,7 @@ def _safe_bool_expr(expr: str) -> bool:
     return bool(ev(tree))
 
 
-def _eval_condition_expr(cond: str, results: Dict[str, bool]) -> bool:
+def _eval_condition_expr(cond: str, results: Dict[str, bool], *, strict: bool = False) -> bool:
     """Safely evaluates standard Sigma condition expressions with selections."""
     # Standard 1 of selection* / all of selection*
     def replace_quantifiers(m: re.Match) -> str:
@@ -474,7 +490,7 @@ def _eval_condition_expr(cond: str, results: Dict[str, bool]) -> bool:
         return "False"
 
     expr = cond
-    expr = re.sub(r"\b(1 of|any of|all of)\s+([a-zA-Z0-9_\*]+)\b", replace_quantifiers, expr, flags=re.IGNORECASE)
+    expr = re.sub(r"\b(1 of|any of|all of)\s+([a-zA-Z0-9_\*]+)(?![a-zA-Z0-9_\*])", replace_quantifiers, expr, flags=re.IGNORECASE)
     expr = re.sub(r"\b(1 of|any of)\s+them\b", str(any(results.values()) if results else False), expr, flags=re.IGNORECASE)
     expr = re.sub(r"\ball of them\b", str(all(results.values()) if results else False), expr, flags=re.IGNORECASE)
 
@@ -488,7 +504,8 @@ def _eval_condition_expr(cond: str, results: Dict[str, bool]) -> bool:
     expr = re.sub(r"\bnot\b", " not ", expr, flags=re.IGNORECASE)
 
     try:
-        return _safe_bool_expr(expr)
-    except Exception:
-        # Fallback heuristic: check if any selection matched
-        return any(results.values())
+        return _safe_bool_expr(expr.strip())
+    except Exception as exc:
+        if strict:
+            raise ValueError(f"Unsupported or invalid Sigma condition '{cond}': {exc}") from exc
+        return False

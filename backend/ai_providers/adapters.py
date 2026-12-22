@@ -111,8 +111,12 @@ def parse_structured_json(content: str, *, expect_array: bool = False) -> Any:
     raise ValueError(f"AI response does not contain a valid JSON {'array' if expect_array else 'object'}.")
 
 
-def validate_endpoint_security(endpoint: str, *, is_admin: bool = True, is_server_mode: Optional[bool] = None) -> None:
-    """Validate URL scheme and block SSRF to internal/loopback/metadata addresses for non-admin server users."""
+def validate_endpoint_security(endpoint: str, *, is_admin: bool = True, is_server_mode: Optional[bool] = None) -> Optional[str]:
+    """Validate URL scheme and block SSRF to internal/loopback/metadata addresses for non-admin server users.
+
+    Returns the first validated public IP address when restricted server-mode validation is active,
+    allowing callers to pin the TCP connection to that IP and prevent DNS-rebinding TOCTOU.
+    """
     url = str(endpoint or "").strip()
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -120,7 +124,7 @@ def validate_endpoint_security(endpoint: str, *, is_admin: bool = True, is_serve
 
     server_mode = deployment_config.is_server_mode() if is_server_mode is None else bool(is_server_mode)
     if not server_mode or is_admin:
-        return
+        return None
 
     hostname = (parsed.hostname or "").strip().lower()
     if not hostname:
@@ -144,11 +148,20 @@ def validate_endpoint_security(endpoint: str, *, is_admin: bool = True, is_serve
             or ip.is_unspecified
         )
 
-    if _is_blocked_ip(hostname):
-        raise AISecurityError(
-            "Non-administrator users in Team Server mode cannot target private, loopback, or metadata IP addresses."
-        )
+    try:
+        ipaddress.ip_address(hostname)
+        is_ip_literal = True
+    except ValueError:
+        is_ip_literal = False
 
+    if is_ip_literal:
+        if _is_blocked_ip(hostname):
+            raise AISecurityError(
+                "Non-administrator users in Team Server mode cannot target private, loopback, or metadata IP addresses."
+            )
+        return hostname
+
+    first_public_ip: Optional[str] = None
     try:
         infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
         for info in infos:
@@ -157,11 +170,93 @@ def validate_endpoint_security(endpoint: str, *, is_admin: bool = True, is_serve
                 raise AISecurityError(
                     f"Endpoint hostname '{hostname}' resolves to a restricted internal IP address."
                 )
+            if first_public_ip is None:
+                first_public_ip = addr
     except AISecurityError:
         raise
     except OSError:
         # Unresolvable hostnames will fail naturally during HTTP connection
         pass
+    return first_public_ip
+
+
+class _PinnedIPHTTPSAdapter(requests.adapters.HTTPAdapter):
+    """HTTPAdapter that preserves TLS SNI and hostname verification when connecting to a pinned IP."""
+
+    def __init__(self, server_hostname: str, **kwargs: Any):
+        self._server_hostname = server_hostname
+        super().__init__(**kwargs)
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        pool_kwargs["assert_hostname"] = self._server_hostname
+        pool_kwargs["server_hostname"] = self._server_hostname
+        return super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+
+
+def _rewrite_url_with_pinned_ip(url: str, pinned_ip: str) -> Tuple[str, str]:
+    parsed = urllib.parse.urlparse(url)
+    host_literal = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+    netloc = f"{host_literal}:{parsed.port}" if parsed.port else host_literal
+    pinned_url = urllib.parse.urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
+    return pinned_url, parsed.netloc
+
+
+def _safe_http_request(
+    method: str,
+    url: str,
+    *,
+    is_admin: bool,
+    headers: Optional[Dict[str, str]] = None,
+    **kwargs: Any,
+) -> requests.Response:
+    """Execute an HTTP(S) request with pinned-IP DNS-rebinding protection for non-admin Team Server callers."""
+    allow_redirects = _allow_redirects_for_caller(is_admin)
+    if allow_redirects:
+        return requests.request(
+            method,
+            url,
+            headers=headers,
+            verify=True,
+            allow_redirects=True,
+            **kwargs,
+        )
+
+    pinned_ip = validate_endpoint_security(url, is_admin=False)
+    req_headers = dict(headers or {})
+    target_url = url
+    sess = requests.Session()
+    if pinned_ip:
+        parsed = urllib.parse.urlparse(url)
+        orig_hostname = (parsed.hostname or "").strip()
+        target_url, orig_netloc = _rewrite_url_with_pinned_ip(url, pinned_ip)
+        req_headers.setdefault("Host", orig_netloc)
+        if parsed.scheme == "https" and orig_hostname:
+            sess.mount("https://", _PinnedIPHTTPSAdapter(orig_hostname))
+
+    resp = sess.request(
+        method,
+        target_url,
+        headers=req_headers,
+        verify=True,
+        allow_redirects=False,
+        **kwargs,
+    )
+    _reject_disallowed_redirect(resp, False)
+    return resp
+
+
+def _allow_redirects_for_caller(is_admin: bool) -> bool:
+    """Block HTTP redirects for non-admin Team Server users to prevent SSRF bypass."""
+    if deployment_config.is_server_mode() and not is_admin:
+        return False
+    return True
+
+
+def _reject_disallowed_redirect(resp: requests.Response, allow_redirects: bool) -> None:
+    if not allow_redirects and 300 <= resp.status_code < 400:
+        raise AISecurityError(
+            "HTTP redirects are disabled for non-administrator AI endpoints in Team Server mode."
+        )
 
 
 def _extract_http_error_detail(resp: requests.Response, api_key: str = "") -> str:
@@ -492,13 +587,14 @@ class UnifiedAIAdapter:
             headers["Authorization"] = f"Bearer {api_key}"
 
         try:
-            resp = requests.post(
+            resp = _safe_http_request(
+                "POST",
                 endpoint,
+                is_admin=self.is_admin,
                 headers=headers,
                 json=payload,
                 timeout=timeout_seconds,
                 stream=req.stream,
-                verify=True,
             )
         except requests.exceptions.Timeout as exc:
             raise AITimeoutError(f"{self.spec.label} timed out after {timeout_seconds}s.") from exc
@@ -622,13 +718,14 @@ class UnifiedAIAdapter:
             "anthropic-version": "2023-06-01",
         }
         try:
-            resp = requests.post(
+            resp = _safe_http_request(
+                "POST",
                 endpoint,
+                is_admin=self.is_admin,
                 headers=headers,
                 json=payload,
                 timeout=timeout_seconds,
                 stream=req.stream,
-                verify=True,
             )
         except requests.exceptions.Timeout as exc:
             raise AITimeoutError(f"{self.spec.label} timed out after {timeout_seconds}s.") from exc
@@ -756,13 +853,14 @@ class UnifiedAIAdapter:
 
         headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
         try:
-            resp = requests.post(
+            resp = _safe_http_request(
+                "POST",
                 endpoint,
+                is_admin=self.is_admin,
                 headers=headers,
                 json=payload,
                 timeout=timeout_seconds,
                 stream=req.stream,
-                verify=True,
             )
         except requests.exceptions.Timeout as exc:
             raise AITimeoutError(f"{self.spec.label} timed out after {timeout_seconds}s.") from exc
@@ -870,13 +968,14 @@ class UnifiedAIAdapter:
             headers["Authorization"] = f"Bearer {api_key}"
 
         try:
-            resp = requests.post(
+            resp = _safe_http_request(
+                "POST",
                 endpoint,
+                is_admin=self.is_admin,
                 headers=headers,
                 json=payload,
                 timeout=timeout_seconds,
                 stream=req.stream,
-                verify=True,
             )
         except requests.exceptions.Timeout as exc:
             raise AITimeoutError(f"Ollama timed out after {timeout_seconds}s.") from exc
@@ -1011,7 +1110,13 @@ def discover_models(
             headers["Authorization"] = f"Bearer {api_key}"
 
     try:
-        resp = requests.get(url, headers=headers, timeout=timeout, verify=True)
+        resp = _safe_http_request(
+            "GET",
+            url,
+            is_admin=is_admin,
+            headers=headers,
+            timeout=timeout,
+        )
     except requests.exceptions.Timeout as exc:
         raise AITimeoutError(f"Model discovery timed out for {spec.label}.") from exc
     except requests.exceptions.RequestException as exc:

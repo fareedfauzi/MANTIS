@@ -71,7 +71,13 @@ def is_server_mode() -> bool:
 
 def set_deployment_mode(new_mode: str) -> str:
     """Update MANTIS_MODE in os.environ and persist to .env file."""
-    mode = "server" if new_mode.lower() in ("server", "team", "team_server") else "workstation"
+    raw = str(new_mode or "").strip().lower()
+    if raw in ("server", "team", "team_server"):
+        mode = "server"
+    elif raw in ("workstation", "local"):
+        mode = "workstation"
+    else:
+        raise ValueError("Invalid deployment mode. Expected 'workstation' or 'server'.")
     os.environ["MANTIS_MODE"] = mode
 
     lines: List[str] = []

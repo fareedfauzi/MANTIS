@@ -8514,26 +8514,6 @@ const KEY_STORE = {
 
 
 
-        return `<div class="ransom-pager"><button class="btn-secondary" data-ransom-page="${Math.max(1, pagination.page - 1)}">Prev</button><span>Page ${escapeHtml(pagination.page)} of ${escapeHtml(pagination.pages)} · ${escapeHtml(pagination.total)} records</span><button class="btn-secondary" data-ransom-page="${Math.min(pagination.pages, pagination.page + 1)}">Next</button></div>`;
-
-
-
-    }
-
-
-
-
-
-
-
-    function renderRansomPager(pagination) {
-
-
-
-        if (!pagination || Number(pagination.pages || 1) <= 1) return '';
-
-
-
         const page = Number(pagination.page || 1);
 
 
@@ -15320,22 +15300,6 @@ const KEY_STORE = {
                 currentViewIsAuxiliary = true;
                 if (typeof openSamplesDownloader === 'function') openSamplesDownloader();
                 return;
-            } else if (currentTab === 'vt-monitoring') {
-                if (searchContainer) searchContainer.style.display = 'none';
-                if (sourceSelectorPanel) sourceSelectorPanel.style.display = 'none';
-                if (resultsContainer) resultsContainer.style.display = 'none';
-                if (headerActions) headerActions.style.display = 'none';
-                hideResultsNavigation();
-                hideAuxiliaryPanes();
-                const vtPane = document.getElementById('vt-monitoring-pane');
-                if (vtPane) vtPane.style.display = 'flex';
-                tabTitle.textContent = 'VirusTotal Threat Monitoring';
-                currentViewIsAuxiliary = true;
-                if (typeof openVtMonitoring === 'function') openVtMonitoring();
-                return;
-
-
-
             } else if (isRansomwareTab(currentTab)) {
 
 
@@ -15848,85 +15812,6 @@ const KEY_STORE = {
                 if (window.MalwareDB && typeof window.MalwareDB.fetch === 'function') {
                     window.MalwareDB.fetch();
                 }
-
-                return;
-
-
-
-            } else if (currentTab === 'mantis-ai') {
-
-
-
-
-
-
-                if (searchContainer) searchContainer.style.display = 'none';
-
-
-
-                if (sourceSelectorPanel) sourceSelectorPanel.style.display = 'none';
-
-
-
-                if (resultsContainer) resultsContainer.style.display = 'none';
-
-
-
-                if (headerActions) headerActions.style.display = 'none';
-
-
-
-                hideResultsNavigation();
-
-
-
-                if (document.getElementById('ktip-threat-actor-pane')) document.getElementById('ktip-threat-actor-pane').style.display = 'none';
-
-
-
-                if (galaxyPane) galaxyPane.style.display = 'none';
-
-
-
-                if (document.getElementById('cti-pane')) document.getElementById('cti-pane').style.display = 'none';
-
-
-
-                hideYaraPanes();
-
-
-
-                hideSimilarityPane();
-
-
-
-                hideTgPane();
-
-
-
-                hidePocIndexPane();
-
-
-
-                if (document.getElementById('history-pane')) document.getElementById('history-pane').style.display = 'none';
-
-
-
-                if (document.getElementById('mantis-ai-pane')) document.getElementById('mantis-ai-pane').style.display = 'block';
-
-
-
-                tabTitle.textContent = 'MANTIS AI';
-
-
-
-                currentViewIsAuxiliary = true;
-
-
-
-                if (typeof openMantisAiPage === 'function') openMantisAiPage();
-
-
 
                 return;
 
@@ -68328,8 +68213,8 @@ if (data.misp) {
             const updateTgModeAuth = (authenticated, failed = false) => {
                 const modeA = document.getElementById('tg-global-mode-a');
                 const modeB = document.getElementById('tg-global-mode-b');
-                modeA.disabled = !authenticated;
-                document.getElementById('lbl-mode-a').classList.toggle('tg-mode-locked', !authenticated);
+                modeA.disabled = true; modeA.checked = false;
+                document.getElementById('lbl-mode-a').classList.add('tg-mode-locked');
                 document.getElementById('tg-mode-auth-message').textContent = authenticated
                     ? 'Telegram authentication is configured. Mode A is available.'
                     : failed ? 'Unable to check authentication. Mode A is unavailable until the connection can be checked.'

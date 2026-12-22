@@ -680,7 +680,15 @@ def refresh_cins(url: str = "", token: str = "", force: bool = False) -> dict:
     if not url:
         url, token = _cins_env()
     if not url:
-        return {"ok": False, "reason": "not configured (feed URL required)"}
+        try:
+            with connect() as conn:
+                row = conn.execute("SELECT source_url FROM feed_sources WHERE id = ?", (source_id,)).fetchone()
+                if row and row["source_url"]:
+                    url = str(row["source_url"]).strip()
+        except Exception:
+            pass
+    if not url:
+        url = "https://cinsscore.com/list/ci-badguys.txt"
     if not force and not _due(source_id, INTERVALS["cins"]):
         return {"ok": True, "reason": "fresh"}
     headers = {}
@@ -1208,15 +1216,27 @@ def refresh_c2intel(force: bool = False) -> dict:
     indicators = []
     for line in data1.decode("utf-8", "ignore").splitlines():
         line = line.strip()
-        if not line or line.startswith("#") or line == "ip": continue
-        if _valid_ip_or_cidr(line):
-            indicators.append(("ip", line, line, "c2", "high", "", "", {}))
-            
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip().strip('"') for p in line.split(",", 1)]
+        ioc = parts[0]
+        if not ioc or ioc.lower() == "ip":
+            continue
+        desc = parts[1] if len(parts) > 1 else ""
+        if _valid_ip_or_cidr(ioc):
+            indicators.append(("ip", ioc, ioc, "c2", "high", desc[:120], "", {"description": desc} if desc else {}))
+
     for line in data2.decode("utf-8", "ignore").splitlines():
         line = line.strip()
-        if not line or line.startswith("#") or line == "domain": continue
-        if _valid_domain(line):
-            indicators.append(("domain", line, line.lower(), "c2", "high", "", "", {}))
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip().strip('"') for p in line.split(",", 1)]
+        ioc = parts[0]
+        if not ioc or ioc.lower() == "domain":
+            continue
+        desc = parts[1] if len(parts) > 1 else ""
+        if _valid_domain(ioc):
+            indicators.append(("domain", ioc, ioc.lower(), "c2", "high", desc[:120], "", {"description": desc} if desc else {}))
             
     return _replace_dataset(source_id, "C2IntelFeeds", "https://github.com/drb-ra/C2IntelFeeds", indicators, [])
 
@@ -1435,6 +1455,15 @@ def _refresh_kaspersky_feed(source: str, name: str, endpoint: str, kind: str, to
     return {"ok": False, "reason": data}
 
 
+def refresh_openphish(force: bool = False) -> dict:
+    """Unified entry point delegating OpenPhish sync to phish_feeds without losing phish_feeds.db."""
+    try:
+        import phish_feeds
+        return phish_feeds.refresh_openphish(force=force)
+    except Exception as exc:
+        return {"ok": False, "reason": str(exc)}
+
+
 def refresh_due(force: bool = False) -> dict:
     """Refresh every stale feed (background scheduler entry point)."""
     init_db()
@@ -1451,6 +1480,7 @@ def refresh_due(force: bool = False) -> dict:
         ("stevenblack", lambda: refresh_stevenblack(force=force)),
         ("destroylist", lambda: refresh_destroylist(force=force)),
         ("c2intel", lambda: refresh_c2intel(force=force)),
+        ("openphish", lambda: refresh_openphish(force=force)),
         ("threatbook_artex", lambda: refresh_threatbook_artex(force=force)),
         ("threatbook_csai", lambda: refresh_threatbook_csai(force=force)),
         ("offensive_agency", lambda: refresh_offensive_agency(force=force)),

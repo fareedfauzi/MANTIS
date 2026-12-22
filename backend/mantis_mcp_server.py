@@ -103,7 +103,11 @@ def _handle(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if method == "initialize":
         return _result(request_id, {
             "protocolVersion": params.get("protocolVersion") or PROTOCOL_VERSION,
-            "capabilities": {"tools": {"listChanged": False}},
+            "capabilities": {
+                "tools": {"listChanged": False},
+                "prompts": {"listChanged": False},
+                "resources": {"subscribe": False, "listChanged": False},
+            },
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
         })
     if method == "ping":

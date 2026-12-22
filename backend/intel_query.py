@@ -8,6 +8,28 @@ import urllib.parse
 import ipaddress
 import sqlite3
 import time
+import threading
+_PROVIDER_CACHE_LOCK = threading.Lock()
+_PROVIDER_CACHE_MAX_ENTRIES = 512
+
+def _bounded_cache_get(cache: dict, key: str, ttl: float):
+    with _PROVIDER_CACHE_LOCK:
+        entry = cache.get(key)
+        if not entry:
+            return None
+        ts = entry[0] if isinstance(entry, tuple) else entry.get('time', entry.get('ts', 0))
+        if time.time() - ts < ttl:
+            return entry[1] if isinstance(entry, tuple) else entry.get('value', entry.get('data'))
+        cache.pop(key, None)
+        return None
+
+def _bounded_cache_set(cache: dict, key: str, value, *, as_tuple: bool = False, max_entries: int = _PROVIDER_CACHE_MAX_ENTRIES) -> None:
+    with _PROVIDER_CACHE_LOCK:
+        if len(cache) >= max_entries:
+            oldest_key = next(iter(cache), None)
+            if oldest_key is not None:
+                cache.pop(oldest_key, None)
+        cache[key] = (time.time(), value) if as_tuple else {'time': time.time(), 'value': value}
 import html
 import hashlib
 import logging
@@ -598,23 +620,27 @@ _MALWARE_NEWS_CACHE: Dict[str, Any] = {}
 _MALWARE_NEWS_CACHE_TTL = {"search": 1800, "topic": 21600}
 
 def _malware_news_cache_get(key: str) -> Any:
-    entry = _MALWARE_NEWS_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _MALWARE_NEWS_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _MALWARE_NEWS_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _MALWARE_NEWS_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _malware_news_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _MALWARE_NEWS_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_MALWARE_NEWS_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _MALWARE_NEWS_CACHE.pop(next(iter(_MALWARE_NEWS_CACHE)), None)
+        try:
+            _MALWARE_NEWS_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _malware_news_is_error(data: Any) -> bool:
     return isinstance(data, dict) and bool(data.get("error"))
@@ -975,23 +1001,27 @@ _MALSHARE_CACHE: Dict[str, Any] = {}
 _MALSHARE_CACHE_TTL = {"hit": 43200, "miss": 7200, "search": 1800, "types": 86400, "feed": 3600}
 
 def _malshare_cache_get(key: str) -> Any:
-    entry = _MALSHARE_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _MALSHARE_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _MALSHARE_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _MALSHARE_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _malshare_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _MALSHARE_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_MALSHARE_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _MALSHARE_CACHE.pop(next(iter(_MALSHARE_CACHE)), None)
+        try:
+            _MALSHARE_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _malshare_is_error(data: Any) -> bool:
     return isinstance(data, dict) and bool(data.get("error"))
@@ -1128,49 +1158,6 @@ def query_malshare_hash(hash_val: str, api_key: str) -> Dict[str, Any]:
     _malshare_cache_set(cache_key, result, _MALSHARE_CACHE_TTL["hit"])
     return result
 
-def query_malshare_hashlookup(hashes: List[str], api_key: str) -> Dict[str, Any]:
-    """Documented bulk hash database search (POST hashes[]). Passive only."""
-    cleaned = list(dict.fromkeys([h.strip().lower() for h in (hashes or [])
-                                  if isinstance(h, str) and h.strip()]))
-    if not cleaned:
-        return {"error": "No hashes provided for MalShare bulk lookup"}
-    if len(cleaned) > 100:
-        return {"error": "MalShare bulk lookup limited to 100 hashes per request"}
-    results: List[Dict[str, Any]] = []
-    uncached = [h for h in cleaned if _malshare_cache_get(f"malshare:details:{h}") is None]
-    if uncached:
-        raw = _malshare_call("hashlookup", api_key, hashes=uncached)
-        if _malshare_is_error(raw):
-            return raw
-        records = raw if isinstance(raw, list) else [raw] if isinstance(raw, dict) else []
-        for record in records:
-            if not isinstance(record, dict) or "ERROR" in record:
-                continue
-            norm = normalize_malshare_sample(record)
-            anchor = norm["sample"]["md5"] or norm["sample"]["sha1"] or norm["sample"]["sha256"]
-            if anchor:
-                _malshare_cache_set(f"malshare:details:{anchor.lower()}", norm, _MALSHARE_CACHE_TTL["hit"])
-    for h in cleaned:
-        cached = _malshare_cache_get(f"malshare:details:{h}")
-        # Two shapes share this key: bulk entries are bare normalized records
-        # ({"sample", ...}), single lookups cache {"data", "normalized"}.
-        entry = None
-        if isinstance(cached, dict):
-            sample = cached.get("sample")
-            if not (isinstance(sample, dict) and sample.get("md5")):
-                norm = cached.get("normalized")
-                sample = norm.get("sample") if isinstance(norm, dict) else None
-                cached = norm if isinstance(sample, dict) and sample.get("md5") else None
-            entry = cached
-        if entry is not None:
-            results.append(entry)
-        else:
-            results.append({"source": "MalShare", "query": h, "sample": {"md5": "", "sha1": "",
-                            "sha256": "", "filename": "", "file_type": "", "sample_source": ""},
-                            "relationships": [], "metadata": {}, "found": False})
-    return {"source": "MalShare", "total": len(results),
-            "found": sum(1 for r in results if r.get("sample", {}).get("md5")),
-            "results": results}
 
 def _malshare_match_reason(line: str, keyword: str) -> str:
     lowered = (line or "").strip().lower()
@@ -1238,18 +1225,6 @@ def query_malshare_type(file_type: str, api_key: str) -> Dict[str, Any]:
     _malshare_cache_set(cache_key, result, _MALSHARE_CACHE_TTL["search"])
     return result
 
-def query_malshare_gettypes(api_key: str) -> Dict[str, Any]:
-    """Documented gettypes action (cached 24h; avoids hardcoded type lists)."""
-    cache_key = "malshare:gettypes"
-    cached = _malshare_cache_get(cache_key)
-    if cached is not None:
-        return cached
-    raw = _malshare_call("gettypes", api_key)
-    if _malshare_is_error(raw):
-        return raw
-    result = {"source": "MalShare", "types": raw}
-    _malshare_cache_set(cache_key, result, _MALSHARE_CACHE_TTL["types"])
-    return result
 
 def query_malshare_limit(api_key: str) -> Dict[str, Any]:
     """Documented getlimit action for quota awareness. Never cached."""
@@ -1403,23 +1378,27 @@ _GITHUB_CACHE_TTL = {"search": 1800, "repo": 21600, "commits": 3600,
                       "issues": 3600, "releases": 21600, "user": 21600, "org": 21600}
 
 def _github_cache_get(key: str) -> Any:
-    entry = _GITHUB_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _GITHUB_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _GITHUB_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _GITHUB_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _github_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _GITHUB_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_GITHUB_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _GITHUB_CACHE.pop(next(iter(_GITHUB_CACHE)), None)
+        try:
+            _GITHUB_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _github_is_error(data: Any) -> bool:
     return isinstance(data, dict) and bool(data.get("error"))
@@ -2149,23 +2128,27 @@ ARCHIVE_WRITE_MARKERS = (
 _ARCHIVE_CACHE: Dict[str, Any] = {}
 
 def _archive_cache_get(key: str) -> Any:
-    entry = _ARCHIVE_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _ARCHIVE_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _ARCHIVE_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _ARCHIVE_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _archive_cache_set(key: str, value: Any, ttl: int = 21600) -> None:
-    try:
-        _ARCHIVE_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_ARCHIVE_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _ARCHIVE_CACHE.pop(next(iter(_ARCHIVE_CACHE)), None)
+        try:
+            _ARCHIVE_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _archive_is_allowed_get(url: str) -> bool:
     parsed = urllib.parse.urlsplit(url)
@@ -2594,23 +2577,27 @@ _TWITTER_CACHE_TTL = {"search": 900, "tweet": 86400, "user": 21600,
                       "tweets": 120, "thread": 21600, "network": 900}
 
 def _twitter_cache_get(key: str) -> Any:
-    entry = _TWITTER_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _TWITTER_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _TWITTER_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _TWITTER_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _twitter_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _TWITTER_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_TWITTER_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _TWITTER_CACHE.pop(next(iter(_TWITTER_CACHE)), None)
+        try:
+            _TWITTER_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _twitter_is_error(data: Any) -> bool:
     return isinstance(data, dict) and bool(data.get("error"))
@@ -3280,23 +3267,27 @@ _ABUSEIPDB_CACHE: Dict[str, Any] = {}
 _ABUSEIPDB_CACHE_TTL = {"hit": 43200, "empty": 21600}
 
 def _abuseipdb_cache_get(key: str) -> Any:
-    entry = _ABUSEIPDB_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _ABUSEIPDB_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _ABUSEIPDB_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _ABUSEIPDB_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _abuseipdb_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _ABUSEIPDB_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_ABUSEIPDB_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _ABUSEIPDB_CACHE.pop(next(iter(_ABUSEIPDB_CACHE)), None)
+        try:
+            _ABUSEIPDB_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _abuseipdb_get(path: str, api_key: str, params: Dict[str, Any] = None, timeout: int = 20) -> Any:
     """Provider-specific GET helper. Only allowlisted read-only endpoints are
@@ -4237,23 +4228,27 @@ _THREATBOOK_CACHE: Dict[str, Any] = {}
 _THREATBOOK_CACHE_TTL = {"hit": 86400, "empty": 43200}
 
 def _threatbook_cache_get(key: str) -> Any:
-    entry = _THREATBOOK_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _THREATBOOK_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _THREATBOOK_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _THREATBOOK_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _threatbook_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _THREATBOOK_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_THREATBOOK_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _THREATBOOK_CACHE.pop(next(iter(_THREATBOOK_CACHE)), None)
+        try:
+            _THREATBOOK_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _threatbook_error(status: int, msg: str) -> Dict[str, Any]:
     text = str(msg or "")
@@ -4513,19 +4508,21 @@ def _silent_push_cache_key(method: str, path: str, params: Dict[str, Any] = None
     return "silentpush:" + hashlib.sha256(blob).hexdigest()
 
 def _silent_push_cache_get(key: str) -> Any:
-    entry = SILENT_PUSH_CACHE.get(key)
-    if not entry:
+    with _PROVIDER_CACHE_LOCK:
+        entry = SILENT_PUSH_CACHE.get(key)
+        if not entry:
+            return None
+        value, ts, ttl = entry
+        if time.time() - ts <= ttl:
+            return value
+        SILENT_PUSH_CACHE.pop(key, None)
         return None
-    value, ts, ttl = entry
-    if time.time() - ts <= ttl:
-        return value
-    SILENT_PUSH_CACHE.pop(key, None)
-    return None
 
 def _silent_push_cache_set(key: str, value: Any, ttl: int) -> None:
-    if len(SILENT_PUSH_CACHE) > 512:
-        SILENT_PUSH_CACHE.clear()
-    SILENT_PUSH_CACHE[key] = (value, time.time(), ttl)
+    with _PROVIDER_CACHE_LOCK:
+        if len(SILENT_PUSH_CACHE) > 512:
+            SILENT_PUSH_CACHE.clear()
+        SILENT_PUSH_CACHE[key] = (value, time.time(), ttl)
 
 def _silent_push_sanitize_error(message: str, api_key: str = "") -> str:
     text = str(message or "")
@@ -5084,24 +5081,28 @@ def _validin_cache_key(path: str, params: Dict[str, Any], api_key: str) -> str:
 
 
 def _validin_cache_get(key: str) -> Any:
-    entry = VALIDIN_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            VALIDIN_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = VALIDIN_CACHE.get(key)
+        if not entry:
             return None
-        return value
-    except Exception:
-        return None
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                VALIDIN_CACHE.pop(key, None)
+                return None
+            return value
+        except Exception:
+            return None
 
 
 def _validin_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        VALIDIN_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(VALIDIN_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            VALIDIN_CACHE.pop(next(iter(VALIDIN_CACHE)), None)
+        try:
+            VALIDIN_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 
 def _validin_path_allowed(path: str) -> bool:
@@ -5174,18 +5175,6 @@ def _validin_get(path: str, api_key: str, params: Dict[str, Any] = None,
         return {"error": "Validin query failed", "message": str(e)[:300]}
 
 
-def query_validin(url: str, api_key: str) -> Dict[str, Any]:
-    """Legacy entry point, now constrained by the passive allowlist."""
-    if not api_key:
-        return {"error": "No Validin API Key provided"}
-    try:
-        parsed = urllib.parse.urlparse(url or "")
-        if parsed.netloc.lower() != "app.validin.com":
-            return {"error": "Blocked: not a passive allowlisted Validin endpoint"}
-        params = dict(urllib.parse.parse_qsl(parsed.query or "", keep_blank_values=True))
-        return _validin_get(parsed.path or "/", api_key, params)
-    except Exception as e:
-        return {"error": "Validin query failed", "message": str(e)[:300]}
 
 
 def _validin_ts(value: Any) -> str:
@@ -5896,22 +5885,24 @@ def _fofa_key(api_key: str = "") -> str:
     ).strip()
 
 def _fofa_cache_get(key: str) -> Any:
-    entry = FOFA_CACHE.get(key)
-    if not entry:
-        return None
-    value, created, ttl = entry
-    if time.time() - created > ttl:
-        FOFA_CACHE.pop(key, None)
-        return None
-    return value
+    with _PROVIDER_CACHE_LOCK:
+        entry = FOFA_CACHE.get(key)
+        if not entry:
+            return None
+        value, created, ttl = entry
+        if time.time() - created > ttl:
+            FOFA_CACHE.pop(key, None)
+            return None
+        return value
 
 def _fofa_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        if len(FOFA_CACHE) > 512:
-            FOFA_CACHE.clear()
-        FOFA_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        try:
+            if len(FOFA_CACHE) > 512:
+                FOFA_CACHE.clear()
+            FOFA_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _fofa_sanitize_error(message: str, api_key: str = "") -> str:
     clean = str(message or "")
@@ -6158,8 +6149,6 @@ def query_fofa_domain(domain: str, api_key: str) -> Dict[str, Any]:
 def query_fofa_ip(ip: str, api_key: str) -> Dict[str, Any]:
     return query_fofa(ip, api_key, query_type="ip")
 
-def query_fofa_hash(hash_val: str, api_key: str) -> Dict[str, Any]:
-    return {"results": [], "normalized": {"provider": "fofa", "passive_only": True, "records": [], "count": 0, "note": "FOFA fingerprint hashes are infrastructure pivots, not malware file-hash lookup."}}
 
 
 ZOOMEYE_API_V2 = "https://api.zoomeye.ai/v2/search"
@@ -6239,23 +6228,27 @@ PULSEDIVE_CACHE: Dict[str, Any] = {}
 PULSEDIVE_CACHE_TTL = {"hit": 21600, "miss": 3600, "search": 1800, "lazy": 21600, "error": 300}
 
 def _pulsedive_cache_get(key: str) -> Any:
-    entry = PULSEDIVE_CACHE.get(key)
-    if not entry:
-        return None
-    value, created, ttl = entry
-    if time.time() - created > ttl:
-        try:
-            PULSEDIVE_CACHE.pop(key, None)
-        except Exception:
-            pass
-        return None
-    return value
+    with _PROVIDER_CACHE_LOCK:
+        entry = PULSEDIVE_CACHE.get(key)
+        if not entry:
+            return None
+        value, created, ttl = entry
+        if time.time() - created > ttl:
+            try:
+                PULSEDIVE_CACHE.pop(key, None)
+            except Exception:
+                pass
+            return None
+        return value
 
 def _pulsedive_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        PULSEDIVE_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(PULSEDIVE_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            PULSEDIVE_CACHE.pop(next(iter(PULSEDIVE_CACHE)), None)
+        try:
+            PULSEDIVE_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _pulsedive_key(_api_key: str = "") -> str:
     for name in ("PULSEDIVE_API_KEY", "PULSEDIVE_KEY", "MANTIS_PULSEDIVE_KEY", "MANTIS_PULSEDIVE_TOKEN", "IOCINTEL_PULSEDIVE_KEY", "IOCINTEL_PULSEDIVE_TOKEN"):
@@ -6636,8 +6629,6 @@ def query_pulsedive(indicator: str, api_key: str = "") -> Dict[str, Any]:
         }, max_workers=3)
     return result
 
-def query_pulsedive_hash(file_hash: str, api_key: str = "") -> Dict[str, Any]:
-    return {"data": [], "unsupported": True, "message": "Pulsedive does not document hash indicator lookup; use file-hash providers for hashes."}
 
 def query_pulsedive_indicator_properties(iid: str, api_key: str = "", historical: bool = False) -> Dict[str, Any]:
     raw = _pulsedive_request("/indicator.php", {"iid": iid, "get": "properties", "historical": 1 if historical else 0}, api_key, PULSEDIVE_CACHE_TTL["lazy"])
@@ -6729,23 +6720,27 @@ def query_pulsedive_keyword(keyword: str, api_key: str = "") -> Dict[str, Any]:
 
 NETLAS_API_BASE = "https://app.netlas.io/api"
 _NETLAS_CACHE: Dict[str, Dict[str, Any]] = {}
+import threading
+_NETLAS_CACHE_LOCK = threading.Lock()
 NETLAS_CACHE_TTL = 900
 
 
 def _netlas_cache_get(key: str) -> Any:
-    cached = _NETLAS_CACHE.get(key)
-    if cached and time.time() - cached["time"] < NETLAS_CACHE_TTL:
-        return cached["value"]
-    if cached:
-        _NETLAS_CACHE.pop(key, None)
-    return None
+    with _NETLAS_CACHE_LOCK:
+        cached = _NETLAS_CACHE.get(key)
+        if cached and time.time() - cached["time"] < NETLAS_CACHE_TTL:
+            return cached["value"]
+        if cached:
+            _NETLAS_CACHE.pop(key, None)
+        return None
 
 
 def _netlas_cache_set(key: str, value: Any) -> None:
-    if len(_NETLAS_CACHE) > 256:
-        oldest = min(_NETLAS_CACHE, key=lambda item: _NETLAS_CACHE[item]["time"])
-        _NETLAS_CACHE.pop(oldest, None)
-    _NETLAS_CACHE[key] = {"time": time.time(), "value": value}
+    with _NETLAS_CACHE_LOCK:
+        if len(_NETLAS_CACHE) > 256:
+            oldest = min(_NETLAS_CACHE, key=lambda item: _NETLAS_CACHE[item]["time"])
+            _NETLAS_CACHE.pop(oldest, None)
+        _NETLAS_CACHE[key] = {"time": time.time(), "value": value}
 
 
 def _netlas_query_allowed(query: str) -> bool:
@@ -6969,23 +6964,27 @@ def _driftnet_cache_key(path: str, params: Dict[str, Any]) -> str:
     return f"{_driftnet_clean_path(path)}::{normalized}"
 
 def _driftnet_cache_get(key: str) -> Any:
-    entry = DRIFTNET_CACHE.get(key)
-    if not entry:
+    with _PROVIDER_CACHE_LOCK:
+        entry = DRIFTNET_CACHE.get(key)
+        if not entry:
+            return None
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at <= ttl:
+                return value
+            DRIFTNET_CACHE.pop(key, None)
+        except Exception:
+            DRIFTNET_CACHE.pop(key, None)
         return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at <= ttl:
-            return value
-        DRIFTNET_CACHE.pop(key, None)
-    except Exception:
-        DRIFTNET_CACHE.pop(key, None)
-    return None
 
 def _driftnet_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        DRIFTNET_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(DRIFTNET_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            DRIFTNET_CACHE.pop(next(iter(DRIFTNET_CACHE)), None)
+        try:
+            DRIFTNET_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _driftnet_has_data(data: Any) -> bool:
     if data is None:
@@ -7398,12 +7397,6 @@ def query_driftnet_keyword(keyword: str, api_key: str = "") -> Dict[str, Any]:
     norm = normalize_driftnet_result(keyword, "keyword", raw)
     return {"indicator": keyword, "query_type": "keyword", "data": raw, "normalized": norm, "provider_errors": provider_errors}
 
-def query_driftnet_hash(file_hash: str, api_key: str = "") -> Dict[str, Any]:
-    # Driftnet hash support is limited to infrastructure fingerprints, not
-    # malware file hash reputation. This helper is kept for explicit favicon
-    # pivots and is not exposed as a Hash Lookup source.
-    qtype = "md5" if re.fullmatch(r"[a-fA-F0-9]{32}", file_hash or "") else "sha1" if re.fullmatch(r"[a-fA-F0-9]{40}", file_hash or "") else "sha256" if re.fullmatch(r"[a-fA-F0-9]{64}", file_hash or "") else "hash"
-    return query_driftnet_dataset("favicons", file_hash, qtype, api_key=api_key)
 
 def query_driftnet(indicator: str, query_type: str, api_key: str = "") -> Dict[str, Any]:
     calls: Dict[str, Any]
@@ -7460,23 +7453,27 @@ _URLSCAN_CACHE: Dict[str, Any] = {}
 _URLSCAN_CACHE_TTL = {"hit": 21600, "report": 86400, "miss": 3600}
 
 def _urlscan_cache_get(key: str) -> Any:
-    entry = _URLSCAN_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _URLSCAN_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _URLSCAN_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _URLSCAN_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _urlscan_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _URLSCAN_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_URLSCAN_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _URLSCAN_CACHE.pop(next(iter(_URLSCAN_CACHE)), None)
+        try:
+            _URLSCAN_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _urlscan_is_error(data: Any) -> bool:
     return isinstance(data, dict) and bool(data.get("error"))
@@ -7925,23 +7922,27 @@ _HA_CACHE: Dict[str, Any] = {}
 _HA_CACHE_TTL = {"hit": 21600, "report": 43200, "miss": 3600}
 
 def _ha_cache_get(key: str) -> Any:
-    entry = _HA_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _HA_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _HA_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _HA_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _ha_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _HA_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_HA_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _HA_CACHE.pop(next(iter(_HA_CACHE)), None)
+        try:
+            _HA_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _ha_request(method: str, path: str, api_key: str, params: Dict[str, Any] = None,
                 form: Dict[str, Any] = None, timeout: int = 20) -> Any:
@@ -7994,18 +7995,7 @@ def _ha_request(method: str, path: str, api_key: str, params: Dict[str, Any] = N
 def _ha_is_error(data: Any) -> bool:
     return isinstance(data, dict) and bool(data.get("error"))
 
-def _ha_first_str(*values: Any) -> str:
-    for value in values:
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return ""
 
-def _ha_as_list(value: Any) -> List[Any]:
-    if isinstance(value, list):
-        return [x for x in value if isinstance(x, dict)]
-    if isinstance(value, dict):
-        return [value]
-    return []
 
 def _ha_pick_list(obj: Dict[str, Any], *keys: str) -> List[str]:
     out: List[str] = []
@@ -8461,23 +8451,27 @@ def _shodan_key(_api_key: str = "") -> str:
     return (os.environ.get("SHODAN_API_KEY") or os.environ.get("MANTIS_SHODAN_KEY") or os.environ.get("IOCINTEL_SHODAN_KEY") or (_api_key or "").strip() or "").strip()
 
 def _shodan_cache_get(key: str) -> Any:
-    entry = _SHODAN_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _SHODAN_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _SHODAN_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _SHODAN_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _shodan_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _SHODAN_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_SHODAN_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _SHODAN_CACHE.pop(next(iter(_SHODAN_CACHE)), None)
+        try:
+            _SHODAN_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _shodan_sanitize_error(message: str, api_key: str = "") -> str:
     text = str(message or "")
@@ -9036,8 +9030,6 @@ def query_shodan_keyword(keyword: str, api_key: str) -> Dict[str, Any]:
     }, max_workers=3)
     return _keep_success(results) or results
 
-def query_censys_host(ip: str, api_key: str) -> Dict[str, Any]:
-    return query_censys(ip, "ip", api_key)
 
 CENSYS_API_BASE = "https://api.platform.censys.io"
 CENSYS_SEARCH_FIELDS = [
@@ -9100,23 +9092,27 @@ def _censys_org_id() -> str:
     ).strip()
 
 def _censys_cache_get(key: str) -> Any:
-    entry = _CENSYS_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _CENSYS_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _CENSYS_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _CENSYS_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _censys_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _CENSYS_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_CENSYS_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _CENSYS_CACHE.pop(next(iter(_CENSYS_CACHE)), None)
+        try:
+            _CENSYS_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _censys_sanitize_error(message: str, api_key: str = "") -> str:
     text = str(message or "")
@@ -10572,23 +10568,27 @@ def _dnsdumpster_throttle() -> None:
                 pass
 
 def _dnsdumpster_cache_get(key: str) -> Any:
-    entry = _DNSDUMPSTER_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        value, stored_at, ttl = entry
-        if time.time() - stored_at > ttl:
-            _DNSDUMPSTER_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _DNSDUMPSTER_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return value
+        try:
+            value, stored_at, ttl = entry
+            if time.time() - stored_at > ttl:
+                _DNSDUMPSTER_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return value
 
 def _dnsdumpster_cache_set(key: str, value: Any, ttl: int) -> None:
-    try:
-        _DNSDUMPSTER_CACHE[key] = (value, time.time(), ttl)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_DNSDUMPSTER_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _DNSDUMPSTER_CACHE.pop(next(iter(_DNSDUMPSTER_CACHE)), None)
+        try:
+            _DNSDUMPSTER_CACHE[key] = (value, time.time(), ttl)
+        except Exception:
+            pass
 
 def _dnsdumpster_is_error(data: Any) -> bool:
     return isinstance(data, dict) and bool(data.get("error"))
@@ -11760,22 +11760,26 @@ RL_EXPORT_DBS = {0: "groups", 2: "posts", 3: "markets", 4: "leaks", 5: "actors"}
 RL_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ransomlook")
 
 def _rl_cache_get(key: str, ttl: int) -> Any:
-    entry = _RL_CACHE.get(key)
-    if not entry:
-        return None
-    try:
-        if time.time() - entry[0] > ttl:
-            _RL_CACHE.pop(key, None)
+    with _PROVIDER_CACHE_LOCK:
+        entry = _RL_CACHE.get(key)
+        if not entry:
             return None
-    except Exception:
-        return None
-    return entry[1]
+        try:
+            if time.time() - entry[0] > ttl:
+                _RL_CACHE.pop(key, None)
+                return None
+        except Exception:
+            return None
+        return entry[1]
 
 def _rl_cache_set(key: str, value: Any) -> None:
-    try:
-        _RL_CACHE[key] = (time.time(), value)
-    except Exception:
-        pass
+    with _PROVIDER_CACHE_LOCK:
+        if len(_RL_CACHE) >= _PROVIDER_CACHE_MAX_ENTRIES:
+            _RL_CACHE.pop(next(iter(_RL_CACHE)), None)
+        try:
+            _RL_CACHE[key] = (time.time(), value)
+        except Exception:
+            pass
 
 def _rl_get(path: str, params: Dict[str, Any] = None, api_key: str = "", timeout: int = 20, label: str = "RansomLook request") -> Any:
     """Documented RansomLook GET helper. Never raises; returns parsed JSON or
@@ -13028,40 +13032,6 @@ def query_ransomware_live(keyword: str, api_key: str = "") -> Dict[str, Any]:
                 return candidate
     return _rwlive_result(keyword, victims=victims, groups=groups, raw=raw)
 
-def query_ransomlook_ip(ip: str) -> Dict[str, Any]:
-    res = {}
-    
-    def fetch_rl(endpoint):
-        url = f"https://www.ransomlook.io/api/{endpoint}"
-        try:
-            r = requests.get(url, timeout=30)
-            if r.status_code == 200:
-                data = r.json()
-                if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and 'error' in data[0]:
-                    return None
-                if isinstance(data, dict) and 'error' in data:
-                    return None
-                return data
-        except:
-            pass
-        return None
-
-    urls = {
-        "torrent": f"torrent/ip/{ip}",
-        "timeline": f"torrent/ip/{ip}/timeline"
-    }
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = {k: executor.submit(fetch_rl, v) for k, v in urls.items()}
-        for k, f in futures.items():
-            data = f.result()
-            if data:
-                if isinstance(data, list) and len(data) > 0:
-                    res[k] = data
-                elif isinstance(data, dict):
-                    res[k] = data
-
-    return res
 
 ORKL_API_BASE = "https://orkl.eu/api/v1"
 _ORKL_CACHE: Dict[Any, Any] = {}
@@ -14512,16 +14482,6 @@ def _query_openphish_domain(domain: str) -> Dict[str, Any]:
         return {"error": f"OpenPhish: local index failed ({type(e).__name__})"}
 
 
-def _rep_has_source(source_id: str) -> bool:
-    """True when the local feed engine holds any rows for a source."""
-    try:
-        from feed_intel import feed_status as _st
-        for s in (_st().get("sources") or []):
-            if s.get("id") == source_id and (s.get("record_count") or 0) > 0:
-                return True
-    except Exception:
-        pass
-    return False
 def query_leakix_domain_full(domain: str, api_key: str) -> Dict[str, Any]:
     """Domain observations + known subdomains merged (one UI card)."""
     base = query_leakix_domain(domain, api_key)
@@ -14749,37 +14709,8 @@ def query_sans_ip(ip: str) -> Dict[str, Any]:
             "comment": str(info.get("comment", "") or "")}
 
 
-def query_sans_threatcategory() -> Dict[str, Any]:
-    """Research/scanner IP list (complements GreyNoise; labels preserved)."""
-    ok, payload = _sans_get("threatcategory/research?json")
-    if not ok:
-        return payload
-    items = payload if isinstance(payload, list) else []
-    out = []
-    for e in items[:200]:
-        if not isinstance(e, dict):
-            continue
-        out.append({"ip": str(e.get("ipv4", "") or ""),
-                    "added": str(e.get("added", "") or ""),
-                    "last_seen": str(e.get("lastseen", "") or ""),
-                    "category": str(e.get("type", "") or "")})
-    return {"source": "SANS ISC", "category": "research", "entries": out}
 
 
-def query_sans_cloudips() -> Dict[str, Any]:
-    """Cloud-provider ranges (infrastructure context only)."""
-    ok, payload = _sans_get("cloudips?json")
-    if not ok:
-        return payload
-    items = payload if isinstance(payload, list) else []
-    out = []
-    for e in items[:500]:
-        if not isinstance(e, dict):
-            continue
-        out.append({"ip": str(e.get("ip", "") or ""),
-                    "netmask": str(e.get("netmask", "") or ""),
-                    "provider": str(e.get("provider", "") or "")})
-    return {"source": "SANS ISC", "category": "cloud", "entries": out}
 
 
 

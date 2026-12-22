@@ -39,7 +39,8 @@
             const parsed = parseHashes();
             const consentEl = byId('consent');
             const consent = consentEl ? consentEl.checked : true;
-            start.disabled = running || !directoryHandle || !consent || !parsed.valid.length || parsed.invalid.length > 0 || parsed.overLimit;
+            const needsFolder = Boolean(window.showDirectoryPicker);
+            start.disabled = running || (needsFolder && !directoryHandle) || !consent || !parsed.valid.length || parsed.invalid.length > 0 || parsed.overLimit;
         };
 
         const updateInputSummary = () => {
@@ -158,7 +159,21 @@
         };
 
         const saveBlob = async (filename, blob) => {
-            if (!directoryHandle) throw new Error('Select a destination folder first.');
+            if (!directoryHandle) {
+                if (window.showDirectoryPicker) {
+                    throw new Error('Select a destination folder first.');
+                }
+                // Standard browser download fallback for Firefox/Safari/non-HTTPS contexts
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = filename;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 10000);
+                return;
+            }
             if (directoryHandle.queryPermission) {
                 let permission = await directoryHandle.queryPermission({ mode: 'readwrite' });
                 if (permission !== 'granted' && directoryHandle.requestPermission) {
@@ -381,7 +396,8 @@
             updateVtKeyStatus();
             if (!window.showDirectoryPicker) {
                 const folderName = byId('folder-name');
-                if (folderName) folderName.textContent = 'Folder selection unavailable in this browser';
+                if (folderName) folderName.textContent = 'Using standard browser downloads folder';
+                updateStartState();
             }
         };
     };

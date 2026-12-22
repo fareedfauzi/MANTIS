@@ -117,20 +117,30 @@ def connect(path: str = "") -> sqlite3.Connection:
     return conn
 
 
-def init_db(path: str = "") -> str:
-    db_path = path or DB_PATH
-    conn = connect(db_path)
-    try:
-        conn.executescript(SCHEMA)
-        migrate_schema(conn)
-        purge_tweetfeed_observations(conn)
-        normalize_transient_collection_statuses(conn)
-        normalize_stale_collecting_statuses(conn)
-        conn.commit()
-        seed_accounts(conn)
-        conn.commit()
-    finally:
-        conn.close()
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DB_PATHS: set[str] = set()
+
+
+def init_db(path: str = "", *, force: bool = False) -> str:
+    db_path = os.path.abspath(path or DB_PATH)
+    if not force and db_path in _INITIALIZED_DB_PATHS and os.path.exists(db_path):
+        return db_path
+    with _INIT_LOCK:
+        if not force and db_path in _INITIALIZED_DB_PATHS and os.path.exists(db_path):
+            return db_path
+        conn = connect(db_path)
+        try:
+            conn.executescript(SCHEMA)
+            migrate_schema(conn)
+            purge_tweetfeed_observations(conn)
+            normalize_transient_collection_statuses(conn)
+            normalize_stale_collecting_statuses(conn)
+            conn.commit()
+            seed_accounts(conn)
+            conn.commit()
+            _INITIALIZED_DB_PATHS.add(db_path)
+        finally:
+            conn.close()
     return db_path
 
 
@@ -1036,22 +1046,51 @@ def dashboard(filters: dict | None = None) -> dict:
             where.append("id IN (SELECT post_id FROM x_post_entities WHERE kind = ?)")
             args.append(kind)
     q = (filters.get("q") or "").strip()
+    use_fts = False
+    fts_expr = ""
     if q:
-        like = f"%{q.lower()}%"
-        where.append("(LOWER(text) LIKE ? OR LOWER(author_username) LIKE ? OR LOWER(urls) LIKE ? OR LOWER(hashtags) LIKE ?)")
-        args.extend([like, like, like, like])
+        tokens = [t for t in re.findall(r"[A-Za-z0-9_.:/-]+", q) if t]
+        if tokens:
+            fts_expr = " AND ".join('"' + t.replace('"', '""') + '"*' for t in tokens[:8])
+            use_fts = True
+        else:
+            like = f"%{q.lower()}%"
+            where.append("(LOWER(text) LIKE ? OR LOWER(author_username) LIKE ? OR LOWER(urls) LIKE ? OR LOWER(hashtags) LIKE ?)")
+            args.extend([like, like, like, like])
     sort = "ASC" if str(filters.get("sort") or "newest").lower() == "oldest" else "DESC"
-    where_sql = " AND ".join(where)
     conn = connect()
     try:
-        total = conn.execute(f"SELECT COUNT(*) AS c FROM x_posts WHERE {where_sql}", args).fetchone()["c"]
-        rows = conn.execute(
-            f"SELECT * FROM x_posts WHERE {where_sql} ORDER BY published_at {sort} LIMIT ? OFFSET ?",
-            args + [page_size, (page - 1) * page_size],
-        ).fetchall()
+        if use_fts:
+            fts_where = where + ["id IN (SELECT post_id FROM x_posts_fts WHERE x_posts_fts MATCH ?)"]
+            fts_args = args + [fts_expr]
+            where_sql = " AND ".join(fts_where)
+            try:
+                total = conn.execute(f"SELECT COUNT(*) AS c FROM x_posts WHERE {where_sql}", fts_args).fetchone()["c"]
+                rows = conn.execute(
+                    f"SELECT * FROM x_posts WHERE {where_sql} ORDER BY published_at {sort} LIMIT ? OFFSET ?",
+                    fts_args + [page_size, (page - 1) * page_size],
+                ).fetchall()
+            except sqlite3.OperationalError:
+                like = f"%{q.lower()}%"
+                fb_where = where + ["(LOWER(text) LIKE ? OR LOWER(author_username) LIKE ? OR LOWER(urls) LIKE ? OR LOWER(hashtags) LIKE ?)"]
+                fb_args = args + [like, like, like, like]
+                where_sql = " AND ".join(fb_where)
+                total = conn.execute(f"SELECT COUNT(*) AS c FROM x_posts WHERE {where_sql}", fb_args).fetchone()["c"]
+                rows = conn.execute(
+                    f"SELECT * FROM x_posts WHERE {where_sql} ORDER BY published_at {sort} LIMIT ? OFFSET ?",
+                    fb_args + [page_size, (page - 1) * page_size],
+                ).fetchall()
+        else:
+            where_sql = " AND ".join(where)
+            total = conn.execute(f"SELECT COUNT(*) AS c FROM x_posts WHERE {where_sql}", args).fetchone()["c"]
+            rows = conn.execute(
+                f"SELECT * FROM x_posts WHERE {where_sql} ORDER BY published_at {sort} LIMIT ? OFFSET ?",
+                args + [page_size, (page - 1) * page_size],
+            ).fetchall()
         accounts = [_row_account(r) for r in conn.execute("SELECT * FROM x_accounts ORDER BY enabled DESC, username ASC").fetchall()]
         stats = _stats(conn, start, end)
-        posts = [_row_post(r, conn) for r in rows]
+        entities_by_post = _batch_post_entities(conn, [r["id"] for r in rows])
+        posts = [_row_post(r, conn, preloaded_entities=entities_by_post.get(r["id"], {})) for r in rows]
         categories = _category_counts(conn, start, end)
         health = _health(accounts)
         return {
@@ -1073,10 +1112,26 @@ def dashboard(filters: dict | None = None) -> dict:
         conn.close()
 
 
-def _row_post(row: sqlite3.Row, conn: sqlite3.Connection) -> dict:
-    entities: dict[str, list[str]] = {}
-    for e in conn.execute("SELECT kind, observed_value FROM x_post_entities WHERE post_id = ? ORDER BY kind, observed_value", (row["id"],)).fetchall():
-        entities.setdefault(e["kind"], []).append(e["observed_value"])
+def _batch_post_entities(conn: sqlite3.Connection, post_ids: list[str]) -> dict[str, dict[str, list[str]]]:
+    if not post_ids:
+        return {}
+    placeholders = ",".join("?" for _ in post_ids)
+    out: dict[str, dict[str, list[str]]] = {}
+    for e in conn.execute(
+        f"SELECT post_id, kind, observed_value FROM x_post_entities WHERE post_id IN ({placeholders}) ORDER BY kind, observed_value",
+        post_ids,
+    ).fetchall():
+        out.setdefault(e["post_id"], {}).setdefault(e["kind"], []).append(e["observed_value"])
+    return out
+
+
+def _row_post(row: sqlite3.Row, conn: sqlite3.Connection, preloaded_entities: dict[str, list[str]] | None = None) -> dict:
+    if preloaded_entities is not None:
+        entities = preloaded_entities
+    else:
+        entities = {}
+        for e in conn.execute("SELECT kind, observed_value FROM x_post_entities WHERE post_id = ? ORDER BY kind, observed_value", (row["id"],)).fetchall():
+            entities.setdefault(e["kind"], []).append(e["observed_value"])
     raw_metadata = _loads(row["raw_metadata"], {})
     media = _loads(row["media"], [])
     if not media:

@@ -1303,6 +1303,21 @@ def _dump_history(bot_id: str, token: str, operator_chat: str, dest_chat: str,
 
 
 def _native_controller_bootstrap(token: str, username: str, stop_ev: threading.Event) -> dict:
+    """Active C2 bot interference (Mode A) is disabled.
+
+    Sending /start from an analyst MTProto account, calling deleteWebhook on
+    third-party bots, or probing message IDs can disrupt live infrastructure and
+    expose analyst accounts. Use passive Telegram monitoring instead.
+    """
+    return {
+        "error": (
+            "Active C2 bot interference (Mode A: deleteWebhook / /start / message probing) "
+            "is disabled. Use passive Telegram monitoring or local artifact analysis instead."
+        )
+    }
+
+
+def _legacy_native_controller_bootstrap_disabled(token: str, username: str, stop_ev: threading.Event) -> dict:
     """MATKAP-style Mode A bootstrap.
 
     The authenticated user account only sends ``/start`` to the bot. The bot

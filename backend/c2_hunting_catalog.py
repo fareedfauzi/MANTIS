@@ -97,6 +97,19 @@ _FAVICON_LOOKUP: Dict[str, str] = {}
 _JARM_LOOKUP: Dict[str, str] = {}
 
 
+def load_ai_red_team_rules() -> List[Dict[str, Any]]:
+    """Shared loader for AI Red Team C2 hunting rules (reused by Exposure Monitor)."""
+    rules_path = os.path.join(CATALOG_DIR, "ai_red_team_rules.json")
+    if not os.path.isfile(rules_path):
+        return []
+    try:
+        with open(rules_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
 def _get_external_url(engine: str, query: str) -> str:
     engine = (engine or "").lower().strip()
     query = (query or "").strip()
@@ -162,6 +175,14 @@ def _get_external_url(engine: str, query: str) -> str:
         if is_pure_ip and raw_ip:
             return f"https://www.zoomeye.ai/searchResult?q=ip%3D%22{raw_ip}%22"
         return f"https://www.zoomeye.ai/searchResult?q={urllib.parse.quote(query)}"
+
+    elif engine == "silentpush":
+        if is_pure_ip and raw_ip:
+            return f"https://explore.silentpush.com/enrichment/ipv4/{raw_ip}"
+        if is_pure_domain:
+            dom = re.sub(r'^domain:\s*"?|"?$', '', query)
+            return f"https://explore.silentpush.com/enrichment/domain/{dom}"
+        return f"https://explore.silentpush.com/search?q={urllib.parse.quote(query)}"
 
     return ""
 
@@ -454,8 +475,12 @@ def get_catalog() -> List[Dict[str, Any]]:
                 _CATALOG_CACHE = json.load(f)
                 # rebuild lookups
                 for item in _CATALOG_CACHE:
-                    if "hash_value" in item and item["technique"] == "Murmur3 Favicon Hash":
+                    if "hash_value" in item and item.get("technique") == "Murmur3 Favicon Hash":
                         _FAVICON_LOOKUP[str(item["hash_value"])] = item["family"]
+                    q_text = str(item.get("query") or "")
+                    jarm_match = re.search(r'jarm[:=" ]+([a-f0-9]{62})', q_text, re.IGNORECASE)
+                    if jarm_match and item.get("family"):
+                        _JARM_LOOKUP[jarm_match.group(1).lower()] = item["family"]
                 return _CATALOG_CACHE
         except Exception:
             pass
@@ -535,10 +560,14 @@ def match_seed_c2(features: Dict[str, Any]) -> List[Dict[str, Any]]:
             signals_by_kind.setdefault(k, []).append(v)
 
     # 1. Match Favicon Hash
-    fav_values = signals_by_kind.get("favicon_mmh3", []) + signals_by_kind.get("favicon_md5", [])
+    fav_values = (
+        signals_by_kind.get("favicon_hash", [])
+        + signals_by_kind.get("favicon_mmh3", [])
+        + signals_by_kind.get("favicon_md5", [])
+    )
     for fav in fav_values:
         for f_hash, f_name in _FAVICON_LOOKUP.items():
-            if str(f_hash).lower() == fav or fav in str(f_hash).lower():
+            if str(f_hash).strip().lower() == fav:
                 if f_name not in seen_families:
                     seen_families.add(f_name)
                     # Pull queries for this family

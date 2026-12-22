@@ -7,13 +7,26 @@ import logging
 import re
 from typing import Any, Dict, Optional
 try:
-    from backend.ai_service import AIProvider, AIProviderError, _settings_raw as get_raw_ai_settings, _settings_available
+    from backend.ai_service import AIProvider, AIProviderError, _settings_available
+    from backend.sigma_ai_converter import extract_structured_json as _shared_extract_json
+    from backend.sigma_converter import SIGMA_TARGET_ALIASES as _SIGMA_ALIASES
 except ImportError:
-    from ai_service import AIProvider, AIProviderError, _settings_raw as get_raw_ai_settings, _settings_available
+    from ai_service import AIProvider, AIProviderError, _settings_available
+    from sigma_ai_converter import extract_structured_json as _shared_extract_json
+    from sigma_converter import SIGMA_TARGET_ALIASES as _SIGMA_ALIASES
 
 logger = logging.getLogger("mantis.native_query_converter")
-JSON_OUTPUT_MIN_TOKENS = 10000
-JSON_OUTPUT_TIMEOUT_SECONDS = 180
+
+# Canonical alias map bridging Sigma converter target IDs and Hunting Library IDs.
+PLATFORM_TARGET_ALIASES: Dict[str, str] = {
+    **_SIGMA_ALIASES,
+    "elasticsearch_dsl": "elastic_dsl",
+}
+
+
+def resolve_platform_id(target: str) -> str:
+    key = str(target or "").strip().lower()
+    return PLATFORM_TARGET_ALIASES.get(key, key)
 
 HUNTING_PLATFORMS: Dict[str, Dict[str, Any]] = {
     "splunk": {
@@ -484,29 +497,6 @@ Respond with a single JSON object:
 # ---------------------------------------------------------------------------
 
 def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
-    if not text:
-        return None
-    cleaned = text.strip()
-    try:
-        return json.loads(cleaned)
-    except Exception:
-        pass
-
-    # Try markdown code block ```json ... ```
-    m = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned)
-    if m:
-        try:
-            return json.loads(m.group(1).strip())
-        except Exception:
-            pass
-
-    # Try finding outermost { ... }
-    s = cleaned.find("{")
-    e = cleaned.rfind("}")
-    if s != -1 and e != -1 and e > s:
-        try:
-            return json.loads(cleaned[s:e + 1])
-        except Exception:
-            pass
-
-    return None
+    """Delegate structured JSON extraction to sigma_ai_converter.extract_structured_json."""
+    parsed = _shared_extract_json(text or "")
+    return parsed if isinstance(parsed, dict) else None

@@ -337,9 +337,47 @@
     // =========================================================================
     // INITIALIZATION & CLEAN TOPBAR
     // =========================================================================
+    let worldMapLoadPromise = null;
+
+    function ensureWorldMapData() {
+        if (window.WORLD_MAP_DATA && Array.isArray(window.WORLD_MAP_DATA.locations)) {
+            return Promise.resolve(true);
+        }
+        if (worldMapLoadPromise) return worldMapLoadPromise;
+        worldMapLoadPromise = new Promise((resolve, reject) => {
+            const existing = document.querySelector('script[data-mantis-world-map="1"]');
+            if (existing) {
+                existing.addEventListener('load', () => resolve(true), { once: true });
+                existing.addEventListener('error', () => reject(new Error('Failed to load world map data.')), { once: true });
+                return;
+            }
+            const script = document.createElement('script');
+            script.src = 'world-map-data.js?v=1';
+            script.async = true;
+            script.dataset.mantisWorldMap = '1';
+            script.onload = () => resolve(true);
+            script.onerror = () => {
+                worldMapLoadPromise = null;
+                reject(new Error('Failed to load world-map-data.js'));
+            };
+            document.head.appendChild(script);
+        });
+        return worldMapLoadPromise;
+    }
+
     function initMapChartStudio() {
         const pane = document.getElementById('mapchart-draw-pane');
         if (!pane) return;
+
+        if (!(window.WORLD_MAP_DATA && Array.isArray(window.WORLD_MAP_DATA.locations))) {
+            pane.innerHTML = '<div style="padding:48px;text-align:center;color:#94a3b8;font-size:0.9rem;"><i class="fa-solid fa-circle-notch mantis-spin" style="margin-right:8px;"></i>Loading world map geometry...</div>';
+            ensureWorldMapData()
+                .then(() => initMapChartStudio())
+                .catch((err) => {
+                    pane.innerHTML = `<div style="padding:48px;text-align:center;color:#f87171;">${err.message || 'Could not load world map data.'}</div>`;
+                });
+            return;
+        }
 
         if (!state.initialized) {
             if (!loadFromStorage()) {

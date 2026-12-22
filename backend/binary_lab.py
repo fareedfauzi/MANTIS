@@ -1352,8 +1352,13 @@ def get_job_ida_log(job_id: str, sample_index: int = 0) -> Dict[str, Any]:
 
 def list_jobs(limit: int = 50) -> Dict[str, Any]:
     _ensure_dirs()
+    cap = max(1, min(200, int(limit or 50)))
     rows = []
-    for path in sorted(JOBS_DIR.glob("*.json"), key=lambda item: item.stat().st_mtime, reverse=True)[:max(1, min(200, limit))]:
+    for path in sorted(JOBS_DIR.glob("*.json"), key=lambda item: item.stat().st_mtime, reverse=True):
+        if len(rows) >= cap:
+            break
+        if "_reversing_" in path.name:
+            continue
         job = _read_json(path, None)
         if not job or not isinstance(job, dict):
             continue

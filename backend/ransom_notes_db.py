@@ -135,9 +135,7 @@ def init_db() -> None:
             """)
 
         conn.commit()
-
-    # Seed 2 realistic custom notes if DB is empty
-    seed_sample_notes_if_empty()
+    # Do not auto-seed fabricated ransom notes into analyst databases.
 
 
 def _sanitize_tags(raw_tags: Any) -> str:
@@ -380,6 +378,7 @@ def list_custom_notes(
         for r in rows:
             d = dict(r)
             d["tags"] = _parse_tags(d.get("tags"))
+            d["is_sample_seed"] = is_legacy_sample_seed(d)
             items.append(d)
 
         total_pages = (total + page_size - 1) // page_size if total > 0 else 1
@@ -392,12 +391,22 @@ def list_custom_notes(
         }
 
 
-def get_all_custom_notes_for_monitor(q: str = "", group: str = "") -> List[Dict[str, Any]]:
-    """Retrieve all matching custom ransom notes formatted for Ransomware Monitor."""
+def get_all_custom_notes_for_monitor(
+    q: str = "",
+    group: str = "",
+    include_sample_seeds: bool = False,
+) -> List[Dict[str, Any]]:
+    """Retrieve all matching custom ransom notes formatted for Ransomware Monitor.
+
+    Excludes previously auto-seeded demo notes by default so fabricated records do
+    not pollute intelligence matching or statistics.
+    """
     init_db()
     data = list_custom_notes(q=q, group=group, page=1, page_size=1000)
     out = []
     for item in data.get("notes", []):
+        if not include_sample_seeds and item.get("is_sample_seed"):
+            continue
         cid = item["id"]
         note_text = item.get("note_content") or ""
         out.append({
@@ -423,96 +432,54 @@ def get_all_custom_notes_for_monitor(q: str = "", group: str = "") -> List[Dict[
             "source": "Custom DB",
             "sources": ["Custom DB"],
             "is_custom": True,
+            "is_sample_seed": bool(item.get("is_sample_seed")),
             "size": len(note_text.encode("utf-8")),
             "raw": item,
         })
     return out
 
 
-def seed_sample_notes_if_empty() -> None:
-    """Pre-populate 2 high-fidelity custom notes if the table is freshly created."""
+LEGACY_SEEDED_SAMPLE_IDS = frozenset({"crn-sample-lockbit3", "crn-sample-akira"})
+_LEGACY_SEEDED_WALLETS = frozenset({
+    "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+    "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+})
+
+
+def is_legacy_sample_seed(note_or_id: Any) -> bool:
+    """Safely identify records previously created by the removed demo seeder."""
+    if isinstance(note_or_id, str):
+        return note_or_id.replace("custom:", "").strip() in LEGACY_SEEDED_SAMPLE_IDS
+    if isinstance(note_or_id, dict):
+        nid = str(note_or_id.get("id") or note_or_id.get("custom_id") or "").replace("custom:", "").strip()
+        if nid in LEGACY_SEEDED_SAMPLE_IDS:
+            return True
+        # Secondary signature check only for exact legacy demo wallet + demo author pairs
+        wallet = str(note_or_id.get("crypto_wallet") or "").strip()
+        author = str(note_or_id.get("author") or "").strip()
+        if wallet in _LEGACY_SEEDED_WALLETS and author in ("lead_incident_responder", "dfir_analyst"):
+            return True
+    return False
+
+
+def find_legacy_sample_seeds() -> List[Dict[str, Any]]:
+    """Return any previously auto-seeded demo ransom notes without modifying or deleting them."""
+    init_db()
     with get_db_connection() as conn:
-        c = conn.execute("SELECT COUNT(*) as cnt FROM custom_ransom_notes;").fetchone()["cnt"]
-        if c > 0:
-            return
+        rows = conn.execute("SELECT * FROM custom_ransom_notes ORDER BY created_at DESC;").fetchall()
+    flagged = []
+    for r in rows:
+        d = dict(r)
+        if is_legacy_sample_seed(d):
+            d["tags"] = _parse_tags(d.get("tags"))
+            d["is_sample_seed"] = True
+            flagged.append(d)
+    return flagged
 
-        sample1 = {
-            "id": "crn-sample-lockbit3",
-            "group_name": "LockBit 3.0",
-            "family": "LockBit Black",
-            "filename": "README_LOCKBIT3_CUSTOM.txt",
-            "extension": ".txt",
-            "note_content": """====================== LockBit 3.0 Ransomware Notice ======================
-Your data has been stolen and encrypted using strong military-grade algorithms.
-To recover your files and prevent leaked customer records, contact our support portal:
 
-1) Download Tor Browser from https://www.torproject.org/
-2) Open our negotiation portal: http://lockbit77vvxcuvdqut2kh556df536y6cq2e5g5x6d5h3w6nklqyid.onion
-3) Enter your Decryption ID: 9F8A-43B2-8821-EAA0
-
-Ransom Demand: $750,000 USD (payable in BTC or XMR)
-Primary Wallet: bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq
-Emergency Tox ID: 41B3E0A08C99D542AA91E1390497529481DF9C75A18C7E61
-
-DO NOT rename files. DO NOT use third-party decryptors or your data will be permanently destroyed.""",
-            "snippet": "LockBit 3.0 Ransomware Notice - Your data has been stolen and encrypted using strong military-grade algorithms...",
-            "contact_onion": "http://lockbit77vvxcuvdqut2kh556df536y6cq2e5g5x6d5h3w6nklqyid.onion",
-            "contact_email": "lockbit_support@tutanota.com",
-            "contact_matrix": "41B3E0A08C99D542AA91E1390497529481DF9C75A18C7E61",
-            "ransom_amount": "$750,000 USD",
-            "crypto_wallet": "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-            "analyst_notes": "Recovered from IR engagement 2026-Q1. Sample includes Tox failover and dual Tor onion endpoints.",
-            "tags": ["lockbit", "double-extortion", "ir-case-2026", "lockbit-black"],
-            "author": "lead_incident_responder",
-            "discovered_at": "2026-11-15",
-        }
-
-        sample2 = {
-            "id": "crn-sample-akira",
-            "group_name": "Akira",
-            "family": "Akira Linux/ESXi",
-            "filename": "akira_readme.txt",
-            "extension": ".txt",
-            "note_content": """Hi Friends,
-Whatever who you are and what your goals are, your network was compromised and sensitive virtual disks (.vmdk, .vmx) are encrypted.
-We also dumped confidential financial data, NDAs, and source code archives.
-
-To initiate negotiations and purchase decryptor:
-1. Visit: https://akiralkzxzq2dsrhfd4q69.onion
-2. Your Organization Code: AK-991284
-3. Telegram: @akira_support_bot
-
-We are not interested in destroying your business, only in receiving our fee.""",
-            "snippet": "Akira Ransomware - Your network was compromised and sensitive virtual disks (.vmdk, .vmx) are encrypted...",
-            "contact_onion": "https://akiralkzxzq2dsrhfd4q69.onion",
-            "contact_email": "",
-            "contact_matrix": "@akira_support_bot",
-            "ransom_amount": "$350,000 USD",
-            "crypto_wallet": "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
-            "analyst_notes": "Observed in VMware ESXi hypervisor attack targeting staging clusters.",
-            "tags": ["akira", "esxi", "linux-variant", "vm-encryption"],
-            "author": "dfir_analyst",
-            "discovered_at": "2026-11-18",
-        }
-
-        for s in (sample1, sample2):
-            now_ts = int(time.time())
-            conn.execute("""
-                INSERT INTO custom_ransom_notes (
-                    id, group_name, family, filename, extension, note_content, snippet,
-                    contact_email, contact_onion, contact_matrix, ransom_amount,
-                    crypto_wallet, analyst_notes, tags, author, discovered_at,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-            """, (
-                s["id"], s["group_name"], s["family"], s["filename"], s["extension"],
-                s["note_content"], s["snippet"], s["contact_email"], s["contact_onion"],
-                s["contact_matrix"], s["ransom_amount"], s["crypto_wallet"],
-                s["analyst_notes"], json.dumps(s["tags"]), s["author"], s["discovered_at"],
-                now_ts, now_ts
-            ))
-        conn.commit()
-        logger.info("Seeded initial custom ransom notes.")
+def seed_sample_notes_if_empty() -> None:
+    """Deprecated no-op: fabricated demo ransom notes are no longer auto-seeded."""
+    return None
 
 
 # Auto-initialize on module load

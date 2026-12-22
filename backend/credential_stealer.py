@@ -995,11 +995,6 @@ def _read_text_file(fpath: str, max_bytes: int = 25 * 1024 * 1024) -> str:
     return text.replace("\ufeff", "").replace("\x00", "")
 
 
-def _is_non_cred_filename(filename: str) -> bool:
-    fn = (filename or "").lower()
-    return fn in NON_CRED_FILENAMES or fn.startswith(("cookies", "autofill", "history", "credit", "cc_", "process", "installed"))
-
-
 def _fallback_domain_from_filename(filename: str) -> str:
     stem = os.path.splitext(os.path.basename(filename or ""))[0]
     cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", stem).strip("-._").lower()
@@ -1467,8 +1462,9 @@ def _upsert_credentials_accurate(
             if rule_id is not None:
                 matched_rule_hits[rule_id] = matched_rule_hits.get(rule_id, 0) + 1
 
+            stored_pass = _encrypt_password_for_storage(pass_plain)
             rows_to_upsert.append((
-                domain, url, username, email, pass_plain, pass_hash, fam,
+                domain, url, username, email, stored_pass, pass_hash, fam,
                 vip, vcountry, vos, vhwid,
                 source_type, src_trim, fn_trim, pname_trim,
                 matched_flag, ts, ts,
@@ -3108,179 +3104,11 @@ def ingest_staged_files(
 # External Cloud Link Resolver (Pixeldrain, GoFile, MediaFire, Mega, Direct)
 # ---------------------------------------------------------------------------
 def _download_external_link(url: str, dest_dir: str, max_bytes: int, job_id: Optional[str] = None, remaining_files: int = 10, should_stop: Optional[Callable[[], bool]] = None, on_file: Optional[Callable[[str], None]] = None) -> List[str]:
-    """Resolves Pixeldrain, GoFile, MediaFire, Mega, or direct links into downloaded local files."""
-    downloaded: List[str] = []
-    if remaining_files <= 0:
-        return downloaded
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0"}
-    extra = tuple(get_settings().get("extra_extensions", []))
-    cloud_extensions = (".zip", ".rar", ".7z", ".txt", ".log", ".csv") + extra
-
-    def _record(path: str) -> None:
-        downloaded.append(path)
-        if on_file:
-            try:
-                on_file(path)
-            except Exception as exc:
-                raise TelegramFileParseError(str(exc)) from exc
-
-    def _stream_to_file(dl_url: str, fallback_name: str, extra_headers: Optional[Dict[str, str]] = None) -> Optional[str]:
-        if should_stop and should_stop():
-            raise TelegramSyncStopped()
-        if shutil.disk_usage(tempfile.gettempdir()).free < DISK_FLOOR_BYTES:
-            raise RuntimeError("Free disk space is below the 2 GiB safety floor")
-        h = dict(headers)
-        if extra_headers:
-            h.update(extra_headers)
-        with requests.get(dl_url, headers=h, stream=True, timeout=60, allow_redirects=True) as resp:
-            resp.raise_for_status()
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            if "text/html" in ctype and not fallback_name.endswith(".html"):
-                return None
-            cdisp = resp.headers.get("Content-Disposition") or ""
-            fname = fallback_name
-            m_fn = re.search(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';]+)', cdisp, re.I)
-            if m_fn:
-                fname = urllib.parse.unquote(m_fn.group(1)).strip()
-            fname = re.sub(r'[<>:"/\\|?*]', "_", fname)[:140] or fallback_name
-            out_path = os.path.join(dest_dir, fname)
-            size = 0
-            try:
-                with open(out_path, "wb") as f:
-                    for chunk in resp.iter_content(chunk_size=65536):
-                        if should_stop and should_stop():
-                            raise TelegramSyncStopped()
-                        if not chunk:
-                            continue
-                        size += len(chunk)
-                        if size > max_bytes:
-                            raise ValueError("Remote archive exceeds max_archive_mb limit")
-                        if shutil.disk_usage(tempfile.gettempdir()).free < DISK_FLOOR_BYTES:
-                            raise RuntimeError("Free disk space is below the 2 GiB safety floor")
-                        f.write(chunk)
-            except Exception:
-                if os.path.exists(out_path):
-                    os.remove(out_path)
-                raise
-            return out_path
-
-    low = url.lower()
-    try:
-        # 1. Pixeldrain
-        m_pd_file = re.search(r"pixeldrain\.com/u/([A-Za-z0-9]+)", url, re.I)
-        if m_pd_file:
-            fid = m_pd_file.group(1)
-            dl_url = f"https://pixeldrain.com/api/file/{fid}?download"
-            p = _stream_to_file(dl_url, f"pixeldrain_{fid}.zip")
-            if p:
-                _record(p)
-            return downloaded
-
-        m_pd_list = re.search(r"pixeldrain\.com/l/([A-Za-z0-9]+)", url, re.I)
-        if m_pd_list:
-            lid = m_pd_list.group(1)
-            meta = requests.get(f"https://pixeldrain.com/api/list/{lid}", headers=headers, timeout=20).json()
-            for fobj in (meta.get("files") or [])[:remaining_files]:
-                if should_stop and should_stop():
-                    raise TelegramSyncStopped()
-                fid = fobj.get("id")
-                fname = fobj.get("name") or f"{fid}.zip"
-                if fid and fname.lower().endswith(cloud_extensions):
-                    p = _stream_to_file(f"https://pixeldrain.com/api/file/{fid}?download", fname)
-                    if p:
-                        _record(p)
-            return downloaded
-
-        # 2. GoFile
-        m_gf = re.search(r"gofile\.io/d/([A-Za-z0-9]+)", url, re.I)
-        if m_gf:
-            cid = m_gf.group(1)
-            acc = requests.post("https://api.gofile.io/accounts", headers=headers, timeout=20).json()
-            token = ((acc.get("data") or {}).get("token")) or ""
-            if token:
-                info = requests.get(
-                    f"https://api.gofile.io/contents/{cid}?wt=4fd6sg89d7s6",
-                    headers={**headers, "Authorization": f"Bearer {token}"},
-                    timeout=20,
-                ).json()
-                children = ((info.get("data") or {}).get("children")) or {}
-                for _, child in list(children.items())[:remaining_files]:
-                    if should_stop and should_stop():
-                        raise TelegramSyncStopped()
-                    link = child.get("link")
-                    fname = child.get("name") or f"gofile_{cid}.zip"
-                    if link and fname.lower().endswith(cloud_extensions):
-                        p = _stream_to_file(link, fname, {"Cookie": f"accountToken={token}"})
-                        if p:
-                            _record(p)
-            return downloaded
-
-        # 3. MediaFire
-        if "mediafire.com/" in low:
-            html_resp = requests.get(url, headers=headers, timeout=25)
-            m_dl = re.search(r'href="(https?://download\d+\.mediafire\.com/[^"]+)"', html_resp.text, re.I)
-            if m_dl:
-                p = _stream_to_file(m_dl.group(1), "mediafire_log.zip")
-                if p:
-                    _record(p)
-            return downloaded
-
-        # 4. Mega (using megadl CLI if present on host)
-        if "mega.nz/" in low or "mega.co.nz/" in low:
-            megadl = shutil.which("megadl")
-            if megadl:
-                if shutil.disk_usage(tempfile.gettempdir()).free < DISK_FLOOR_BYTES:
-                    raise RuntimeError("Free disk space is below the 2 GiB safety floor")
-                existing = set(os.listdir(dest_dir))
-                proc = subprocess.Popen([megadl, "--path", dest_dir, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                started = time.monotonic()
-                try:
-                    while proc.poll() is None:
-                        if should_stop and should_stop():
-                            raise TelegramSyncStopped()
-                        if shutil.disk_usage(tempfile.gettempdir()).free < DISK_FLOOR_BYTES:
-                            raise RuntimeError("Free disk space is below the 2 GiB safety floor")
-                        if time.monotonic() - started >= 120:
-                            raise TimeoutError("Mega download exceeded 120 seconds")
-                        time.sleep(0.25)
-                except (TelegramSyncStopped, RuntimeError, TimeoutError):
-                    proc.kill()
-                    proc.wait()
-                    for fn in set(os.listdir(dest_dir)) - existing:
-                        path = os.path.join(dest_dir, fn)
-                        if os.path.isfile(path):
-                            os.remove(path)
-                    raise
-                if proc.returncode == 0:
-                    for fn in set(os.listdir(dest_dir)) - existing:
-                        if should_stop and should_stop():
-                            raise TelegramSyncStopped()
-                        path = os.path.join(dest_dir, fn)
-                        if not os.path.isfile(path):
-                            continue
-                        if os.path.getsize(path) > max_bytes or len(downloaded) >= remaining_files:
-                            os.remove(path)
-                            if job_id:
-                                _job_update(job_id, log_msg=f"Skipped Mega file {fn}: exceeds max_archive_mb or file budget")
-                            continue
-                        _record(path)
-            elif job_id:
-                _job_update(job_id, log_msg=f"Mega link discovered ({url}) — install megatools (`megadl`) to auto-fetch Mega URLs.")
-            return downloaded
-
-        # 5. Direct Archive / Txt URLs
-        parsed_path = urllib.parse.urlparse(url).path.lower()
-        if parsed_path.endswith(cloud_extensions):
-            fname = os.path.basename(parsed_path) or "direct_log.zip"
-            p = _stream_to_file(url, fname)
-            if p:
-                _record(p)
-    except (TelegramSyncStopped, TelegramFileParseError):
-        raise
-    except Exception as exc:
-        if job_id:
-            _job_update(job_id, log_msg=f"Cloud link fetch skipped ({url[:70]}): {exc}")
-    return downloaded
+    """External cloud-host scraping (GoFile/MediaFire/Pixeldrain/Mega) is disabled.
+    Ingest authorized local stealer archives or uploads instead.
+    """
+    logger.info("Skipping external cloud-host link %s (external scrapers disabled; use local evidence ingestion).", str(url or "")[:120])
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -3798,6 +3626,160 @@ def _build_cs_fts_query(clean_q: str) -> Optional[str]:
     return None
 
 
+_CRED_ENC_PREFIX_V1 = "enc:v1:"
+_CRED_ENC_PREFIX = "enc:v2:"
+CS_KEY_PATH = os.environ.get("MANTIS_CS_KEY_FILE") or os.path.join(DATA_DIR, "credential_stealer.key")
+_CS_DATA_KEY_LOCK = threading.Lock()
+
+
+def _legacy_v1_cipher_key() -> Optional[bytes]:
+    """Legacy v1 key derived from auth_service.SECRET_KEY (read-only fallback for v1 records)."""
+    try:
+        import auth_service
+        secret = getattr(auth_service, "SECRET_KEY", None)
+        if isinstance(secret, bytes) and secret:
+            return hashlib.sha256(b"mantis-credential-stealer-v1:" + secret).digest()
+    except Exception:
+        pass
+    env_secret = (os.environ.get("MANTIS_SECRET_KEY") or "").encode("utf-8")
+    if env_secret:
+        return hashlib.sha256(b"mantis-credential-stealer-v1:" + env_secret).digest()
+    return None
+
+
+def _cred_cipher_key_with_source() -> Tuple[Optional[bytes], str]:
+    """Return a dedicated 256-bit data-encryption key independent of MANTIS_SECRET_KEY.
+
+    Priority:
+      1. MANTIS_CS_DATA_KEY env var (portable across backup/restore & secret rotation).
+      2. Dedicated key file CS_KEY_PATH (auto-generated with 0600 permissions on POSIX).
+    """
+    env_key = (os.environ.get("MANTIS_CS_DATA_KEY") or "").strip()
+    if env_key:
+        return hashlib.sha256(b"mantis-cs-data-key-v2:" + env_key.encode("utf-8")).digest(), "env:MANTIS_CS_DATA_KEY"
+    key_path = CS_KEY_PATH
+    with _CS_DATA_KEY_LOCK:
+        try:
+            if os.path.isfile(key_path):
+                with open(key_path, "rb") as fh:
+                    raw = fh.read().strip()
+                if len(raw) >= 32:
+                    return hashlib.sha256(b"mantis-cs-data-key-v2:" + raw).digest(), f"file:{os.path.basename(key_path)}"
+            os.makedirs(os.path.dirname(key_path) or ".", exist_ok=True)
+            generated = os.urandom(32).hex().encode("ascii")
+            with open(key_path, "wb") as fh:
+                fh.write(generated)
+            try:
+                os.chmod(key_path, 0o600)
+            except OSError:
+                pass
+            return hashlib.sha256(b"mantis-cs-data-key-v2:" + generated).digest(), f"file:{os.path.basename(key_path)}"
+        except Exception as exc:
+            logger.warning("Dedicated credential_stealer key unavailable: %s", exc)
+            return _legacy_v1_cipher_key(), "fallback:session_secret"
+
+
+def _cred_cipher_key() -> Optional[bytes]:
+    key, _ = _cred_cipher_key_with_source()
+    return key
+
+
+def _encrypt_password_for_storage(pw: str) -> str:
+    """Encrypt a plaintext password with AES-256-GCM (v2 dedicated key)."""
+    if not pw or pw.startswith(_CRED_ENC_PREFIX):
+        return pw
+    if pw.startswith(_CRED_ENC_PREFIX_V1):
+        pw = _decrypt_password_from_storage(pw)
+        if not pw:
+            return ""
+    key = _cred_cipher_key()
+    if not key:
+        return pw
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        import base64
+        nonce = os.urandom(12)
+        ct = AESGCM(key).encrypt(nonce, pw.encode("utf-8"), None)
+        return (
+            _CRED_ENC_PREFIX
+            + base64.urlsafe_b64encode(nonce).decode("ascii")
+            + ":"
+            + base64.urlsafe_b64encode(ct).decode("ascii")
+        )
+    except Exception:
+        return pw
+
+
+def _decrypt_password_from_storage(stored: str) -> str:
+    """Transparently decrypt enc:v2 / enc:v1 stored values while preserving legacy plaintext rows."""
+    if not stored:
+        return ""
+    if stored.startswith(_CRED_ENC_PREFIX):
+        prefix = _CRED_ENC_PREFIX
+        key = _cred_cipher_key()
+    elif stored.startswith(_CRED_ENC_PREFIX_V1):
+        prefix = _CRED_ENC_PREFIX_V1
+        key = _legacy_v1_cipher_key()
+    else:
+        return stored
+    if not key:
+        return ""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        import base64
+        body = stored[len(prefix):]
+        nonce_b64, ct_b64 = body.split(":", 1)
+        nonce = base64.urlsafe_b64decode(nonce_b64)
+        ct = base64.urlsafe_b64decode(ct_b64)
+        return AESGCM(key).decrypt(nonce, ct, None).decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
+def migrate_credential_encryption(batch_size: int = 1000) -> Dict[str, Any]:
+    """Non-destructively migrate legacy plaintext and enc:v1 rows to dedicated-key enc:v2."""
+    ensure_db()
+    key, key_source = _cred_cipher_key_with_source()
+    if not key:
+        return {"ok": False, "migrated": 0, "remaining": 0, "key_source": "unavailable"}
+    conn = connect_db()
+    migrated = 0
+    try:
+        rows = conn.execute(
+            "SELECT id, password_plain FROM cs_credentials WHERE password_plain != '' AND password_plain NOT LIKE 'enc:v2:%' LIMIT ?",
+            (max(1, int(batch_size or 1000)),),
+        ).fetchall()
+        for r in rows:
+            raw = str(r["password_plain"] or "")
+            plain = _decrypt_password_from_storage(raw) if raw.startswith(_CRED_ENC_PREFIX_V1) else raw
+            if not plain:
+                continue
+            enc = _encrypt_password_for_storage(plain)
+            if enc.startswith(_CRED_ENC_PREFIX):
+                conn.execute("UPDATE cs_credentials SET password_plain = ? WHERE id = ?", (enc, r["id"]))
+                migrated += 1
+        conn.commit()
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM cs_credentials WHERE password_plain != '' AND password_plain NOT LIKE 'enc:v2:%'"
+        ).fetchone()[0]
+        return {"ok": True, "migrated": migrated, "remaining": int(remaining or 0), "key_source": key_source}
+    finally:
+        conn.close()
+
+
+def encrypt_legacy_plaintext_credentials(batch_size: int = 1000) -> int:
+    """Backward-compatible wrapper returning migrated row count."""
+    return int(migrate_credential_encryption(batch_size=batch_size).get("migrated", 0))
+
+
+def _mask_password_value(pw: str) -> str:
+    if not pw:
+        return ""
+    if len(pw) <= 2:
+        return "••••••••"
+    return f"{pw[0]}{'•' * min(8, max(4, len(pw) - 2))}{pw[-1]}"
+
+
 def search_credentials(
     q: str = "",
     family: str = "",
@@ -3805,6 +3787,7 @@ def search_credentials(
     watchlist_only: bool = False,
     limit: int = 100,
     offset: int = 0,
+    include_plaintext: bool = False,
 ) -> Dict[str, Any]:
     ensure_db()
     clauses = ["1=1"]
@@ -3870,11 +3853,25 @@ def search_credentials(
                 ).fetchall()
             else:
                 raise
+        items = []
+        for r in rows:
+            item = dict(r)
+            raw_stored = str(item.get("password_plain") or "")
+            decrypted = _decrypt_password_from_storage(raw_stored)
+            item["password_encrypted_at_rest"] = raw_stored.startswith(_CRED_ENC_PREFIX)
+            if not include_plaintext:
+                item["password_plain"] = _mask_password_value(decrypted)
+                item["password_masked"] = True
+            else:
+                item["password_plain"] = decrypted
+                item["password_masked"] = False
+            items.append(item)
         return {
             "total": total,
             "limit": lim,
             "offset": off,
-            "items": [dict(r) for r in rows],
+            "plaintext_included": bool(include_plaintext),
+            "items": items,
         }
     finally:
         conn.close()
@@ -4015,12 +4012,21 @@ def export_credentials_csv(
     family: str = "",
     source_type: str = "",
     watchlist_only: bool = False,
+    include_plaintext: bool = False,
 ) -> str:
-    data = search_credentials(q=q, family=family, source_type=source_type, watchlist_only=watchlist_only, limit=5000, offset=0)
+    data = search_credentials(
+        q=q,
+        family=family,
+        source_type=source_type,
+        watchlist_only=watchlist_only,
+        limit=5000,
+        offset=0,
+        include_plaintext=include_plaintext,
+    )
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow([
-        "id", "domain", "url", "username", "email", "password_plain",
+        "id", "domain", "url", "username", "email", "password_plain" if include_plaintext else "password_masked",
         "stealer_family", "victim_ip", "victim_country", "victim_os",
         "source_type", "source_name", "file_name", "parser_name", "matched_watchlist", "last_seen",
     ])

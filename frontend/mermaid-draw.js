@@ -14,6 +14,7 @@
     'use strict';
 
     const STORAGE_KEY = 'mantis_mermaid_viewer_v1';
+    const MERMAID_LOCAL = 'vendor/mermaid.min.js';
     const MERMAID_CDN = 'https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js';
 
     const FONTS = [
@@ -456,11 +457,19 @@
                 return;
             }
             const s = document.createElement('script');
-            s.src = MERMAID_CDN;
+            s.src = MERMAID_LOCAL;
             s.async = true;
             s.setAttribute('data-mermaid-sdk', '1');
             s.onload = () => resolve(window.mermaid);
-            s.onerror = (err) => reject(err);
+            s.onerror = () => {
+                const cdn = document.createElement('script');
+                cdn.src = MERMAID_CDN;
+                cdn.async = true;
+                cdn.setAttribute('data-mermaid-sdk', '1');
+                cdn.onload = () => resolve(window.mermaid);
+                cdn.onerror = (err) => reject(err);
+                document.head.appendChild(cdn);
+            };
             document.head.appendChild(s);
         });
     }
@@ -798,7 +807,7 @@
 
         const config = {
             startOnLoad: false,
-            securityLevel: 'loose',
+            securityLevel: 'strict',
             fontFamily: `'${state.fontFamily}', sans-serif`,
             flowchart: {
                 htmlLabels: true,

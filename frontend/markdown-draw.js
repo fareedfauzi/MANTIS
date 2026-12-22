@@ -16,9 +16,12 @@
     'use strict';
 
     const STORAGE_KEY = 'mantis_markdown_viewer_v1';
+    const MARKED_LOCAL = 'vendor/marked.min.js';
+    const MERMAID_LOCAL = 'vendor/mermaid.min.js';
     const MARKED_CDN = 'https://cdn.jsdelivr.net/npm/marked/marked.min.js';
     const MERMAID_CDN = 'https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js';
     const HLJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js';
+    const OFFLINE_PLACEHOLDER_SVG = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="160" viewBox="0 0 480 160"><rect width="480" height="160" rx="8" fill="#0f172a" stroke="#334155"/><text x="240" y="86" fill="#94a3b8" font-family="monospace" font-size="14" text-anchor="middle">Local / Offline Diagram Placeholder</text></svg>');
 
     const PRESETS = {
         'dfir-postmortem': {
@@ -320,7 +323,16 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
             return;
         }
         const script = document.createElement('script');
-        script.src = MARKED_CDN;
+        script.src = MARKED_LOCAL;
+        script.onerror = () => {
+            const cdn = document.createElement('script');
+            cdn.src = MARKED_CDN;
+            cdn.onload = () => {
+                state.markedReady = true;
+                if (callback) callback();
+            };
+            document.head.appendChild(cdn);
+        };
         script.onload = () => {
             state.markedReady = true;
             if (callback) callback();
@@ -356,14 +368,20 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
             return;
         }
         const script = document.createElement('script');
-        script.src = MERMAID_CDN;
+        script.src = MERMAID_LOCAL;
+        script.onerror = () => {
+            const cdn = document.createElement('script');
+            cdn.src = MERMAID_CDN;
+            cdn.onload = script.onload;
+            document.head.appendChild(cdn);
+        };
         script.onload = () => {
             state.mermaidReady = true;
             try {
                 window.mermaid.initialize({
                     startOnLoad: false,
                     theme: state.theme === 'white' ? 'default' : 'dark',
-                    securityLevel: 'loose',
+                    securityLevel: 'strict',
                     fontFamily: `'JetBrains Mono', monospace`
                 });
             } catch (e) { /* ignore */ }
@@ -514,7 +532,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
             window.mermaid.initialize({
                 startOnLoad: false,
                 theme: state.theme === 'white' ? 'default' : 'dark',
-                securityLevel: 'loose',
+                securityLevel: 'strict',
                 fontFamily: `'JetBrains Mono', monospace`
             });
         } catch (e) { /* ignore */ }
@@ -1062,7 +1080,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
             case 'code-block': surroundSelection('```bash\n', '\n```', 'echo "hello world"'); break;
             case 'quote': prefixLines('> '); break;
             case 'link': surroundSelection('[', '](https://example.com)', 'link text'); break;
-            case 'image': surroundSelection('![', '](https://images.unsplash.com/photo-1550751827-4bd374c3f58b?w=600)', 'diagram image'); break;
+            case 'image': surroundSelection('![', `](${OFFLINE_PLACEHOLDER_SVG})`, 'diagram image'); break;
             case 'table':
                 insertAtCursor('\n| Column 1 | Column 2 | Column 3 |\n|---|---|---|\n| Item A | Value 1 | Active |\n| Item B | Value 2 | Pending |\n\n');
                 break;

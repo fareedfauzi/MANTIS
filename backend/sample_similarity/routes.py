@@ -116,12 +116,20 @@ async def add_samples(family_id: int, files: List[UploadFile] = File(...), use_v
 @router.post("/compare")
 async def compare(file: UploadFile = File(...), use_vt: bool = Form(False)):
     tmpdir = tempfile.mkdtemp(prefix="mantis-sim-")
-    staged = await _stage([file], tmpdir)
+    try:
+        staged = await _stage([file], tmpdir)
+    except Exception:
+        _rm_tree(tmpdir)
+        raise
     if not staged:
         _rm_tree(tmpdir)
         raise HTTPException(status_code=400, detail="The uploaded file is empty")
     name, path = staged[0]
-    return service.start_compare(name, path, use_vt)
+    try:
+        return service.start_compare(name, path, use_vt)
+    except Exception:
+        _rm_tree(tmpdir)
+        raise
 
 
 @router.get("/vt/status")

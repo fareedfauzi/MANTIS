@@ -192,6 +192,8 @@
             }
             return;
         }
+        // Clicking anywhere outside open dropdowns closes them.
+        closeAll();
     }, true);
 
     document.addEventListener('keydown', (e) => {

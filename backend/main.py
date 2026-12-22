@@ -260,8 +260,45 @@ _SERVER_MODE_PUBLIC_PATHS = {
     "/api/meta/startup-progress",
     "/api/meta/startup-status",
 }
-# Only MANTIS login/session endpoints are public in server mode; AI OAuth & settings MUST require auth.
-_SERVER_MODE_PUBLIC_PREFIXES = ("/api/auth/",)
+# Only MANTIS login/session endpoints and token-authenticated agent endpoints
+# bypass browser session-cookie auth in server mode (every /api/agent/* route
+# enforces its own Depends(require_agent) bearer/header token check).
+_SERVER_MODE_PUBLIC_PREFIXES = ("/api/auth/", "/api/agent/")
+
+
+def get_current_user(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    mantis_session: Optional[str] = Cookie(None),
+) -> Dict[str, Any]:
+    """Resolve active user. Checks session token; in workstation mode defaults to local analyst."""
+    token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    elif mantis_session:
+        token = mantis_session.strip()
+
+    if token:
+        user = auth_service.verify_session_token(token)
+        if user:
+            user["mode"] = "server" if deployment_config.is_server_mode() else "workstation"
+            return user
+
+    if not deployment_config.is_server_mode():
+        return {
+            "id": "workstation_user",
+            "username": "local_analyst",
+            "role": "admin",
+            "mode": "workstation",
+        }
+
+    raise HTTPException(status_code=401, detail="Authentication required in Team Server mode.")
+
+
+def require_admin_user(current_user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Administrator role required.")
+    return current_user
 
 
 def _enforce_server_mode_auth(request: Request) -> None:
@@ -289,7 +326,17 @@ def _enforce_server_mode_auth(request: Request) -> None:
     return None
 
 
-app = FastAPI(title="MANTIS", dependencies=[Depends(_enforce_server_mode_auth)])
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    start_background_update_loops()
+    try:
+        yield
+    finally:
+        stop_background_update_loops()
+
+app = FastAPI(title="MANTIS", lifespan=_app_lifespan, dependencies=[Depends(_enforce_server_mode_auth)])
 import tg_mtproto
 app.include_router(tg_mtproto.router)
 _background_updates_started = False
@@ -327,7 +374,6 @@ def _sigma_sync_then_warm_index() -> None:
         logger.warning("Sigma rule index warm-up failed: %s", e)
 
 
-@app.on_event("startup")
 def start_background_update_loops():
     global _background_updates_started, _startup_executor
     if _background_updates_started:
@@ -382,7 +428,6 @@ def start_background_update_loops():
     logger.info("MANTIS startup: fast tasks submitted in %.2fs (heavy tasks deferred, see per-task finish logs)", time.monotonic() - t0)
 
 
-@app.on_event("shutdown")
 def stop_background_update_loops():
     global _startup_executor
     _infra_monitor_stop.set()
@@ -537,10 +582,28 @@ def get_auto_update_status_endpoint():
     return data_updater.get_auto_update_status()
 
 
+_auto_update_lock = threading.Lock()
+_auto_update_running = False
+
+
+def _run_auto_update_background() -> None:
+    global _auto_update_running
+    try:
+        data_updater.run_full_data_update(force=True, caller="user_api")
+    finally:
+        with _auto_update_lock:
+            _auto_update_running = False
+
+
 @app.post("/api/meta/auto-update-now")
-def trigger_auto_update_now_endpoint():
+def trigger_auto_update_now_endpoint(admin: Dict[str, Any] = Depends(require_admin_user)):
     """Triggers an immediate background synchronization across all data/ resources."""
-    threading.Thread(target=data_updater.run_full_data_update, kwargs={"force": True, "caller": "user_api"}, daemon=True).start()
+    global _auto_update_running
+    with _auto_update_lock:
+        if _auto_update_running:
+            return {"success": True, "already_running": True, "message": "A background update is already running."}
+        _auto_update_running = True
+    threading.Thread(target=_run_auto_update_background, daemon=True).start()
     return {"success": True, "message": "Full background update initiated for all datasets in data/."}
 
 
@@ -561,14 +624,26 @@ def get_deployment_config():
 
 
 @app.post("/api/config/deployment/mode")
-def set_deployment_mode_endpoint(req: DeploymentModeRequest):
+def set_deployment_mode_endpoint(
+    req: DeploymentModeRequest,
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
     """Updates deployment mode (workstation vs server) and persists to .env."""
-    if deployment_config.is_server_mode() and req.mode.lower() == "workstation":
+    requested = (req.mode or "").strip().lower()
+    if requested not in ("server", "team", "team_server", "workstation", "local"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid deployment mode. Expected 'workstation' or 'server'.",
+        )
+    if deployment_config.is_server_mode() and requested in ("workstation", "local"):
         raise HTTPException(
             status_code=400,
             detail="Switching to Workstation mode from the web interface is disabled while running in Team Server mode. Configure MANTIS_MODE at startup via run.bat or .env."
         )
-    mode = deployment_config.set_deployment_mode(req.mode)
+    try:
+        deployment_config.set_deployment_mode(requested)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return deployment_config.get_deployment_summary()
 
 
@@ -605,41 +680,6 @@ class ResetUserPasswordRequest(BaseModel):
 class UserKeySaveRequest(BaseModel):
     provider: str
     key: str
-
-
-def get_current_user(
-    request: Request,
-    authorization: Optional[str] = Header(None),
-    mantis_session: Optional[str] = Cookie(None),
-) -> Dict[str, Any]:
-    """Resolve active user. Checks session token; in workstation mode defaults to local analyst."""
-    token = None
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization.split(" ", 1)[1].strip()
-    elif mantis_session:
-        token = mantis_session.strip()
-
-    if token:
-        user = auth_service.verify_session_token(token)
-        if user:
-            user["mode"] = "server" if deployment_config.is_server_mode() else "workstation"
-            return user
-
-    if not deployment_config.is_server_mode():
-        return {
-            "id": "workstation_user",
-            "username": "local_analyst",
-            "role": "admin",
-            "mode": "workstation",
-        }
-
-    raise HTTPException(status_code=401, detail="Authentication required in Team Server mode.")
-
-
-def require_admin_user(current_user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Administrator role required.")
-    return current_user
 
 
 from ti_cases_routes import build_router as build_ti_cases_router
@@ -683,7 +723,7 @@ async def staging_upload_endpoint(
 def staging_delete_item_endpoint(
     category: str = Query(...),
     filename: str = Query(...),
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    admin: Dict[str, Any] = Depends(require_admin_user),
 ):
     """Delete a file or folder from server drop zones via Web UI."""
     if category not in ("samples", "stealer_logs"):
@@ -816,6 +856,7 @@ def auth_delete_user(user_id: str, admin: Dict[str, Any] = Depends(require_admin
 @app.post("/api/auth/password")
 def auth_change_password(
     req: ChangePasswordRequest,
+    request: Request,
     response: Response,
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
@@ -834,8 +875,7 @@ def auth_change_password(
             detail=f"New password must be at least {auth_service.MIN_ADMIN_PASSWORD_LEN} characters long."
         )
 
-    persist_env = (current_user.get("role") == "admin")
-    auth_service.set_user_password(current_user["id"], req.new_password, persist_env=persist_env)
+    auth_service.set_user_password(current_user["id"], req.new_password, persist_env=False)
 
     # Issue refreshed session token
     refreshed_user = auth_service.get_user_by_id(current_user["id"]) or user
@@ -853,7 +893,7 @@ def auth_change_password(
     return {
         "success": True,
         "token": new_token,
-        "message": "Password updated successfully." + (" (Saved to .env)" if persist_env else "")
+        "message": "Password updated successfully."
     }
 
 
@@ -874,11 +914,10 @@ def auth_reset_user_password(
             detail=f"New password must be at least {auth_service.MIN_ADMIN_PASSWORD_LEN} characters long."
         )
 
-    persist_env = (user.get("role") == "admin")
-    auth_service.set_user_password(user_id, req.new_password, persist_env=persist_env)
+    auth_service.set_user_password(user_id, req.new_password, persist_env=False)
     return {
         "success": True,
-        "message": f"Password for '{user['username']}' updated successfully." + (" (Saved to .env)" if persist_env else "")
+        "message": f"Password for '{user['username']}' updated successfully."
     }
 
 
@@ -2377,7 +2416,7 @@ def ai_case_sources():
 
 
 @app.get("/api/ai/case/list")
-def ai_case_list(limit: int = 30):
+def ai_case_list(limit: int = 30, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.list_cases(limit=limit)
     except Exception:
@@ -2386,7 +2425,7 @@ def ai_case_list(limit: int = 30):
 
 
 @app.get("/api/ai/case/{case_id}")
-def ai_case_get(case_id: str):
+def ai_case_get(case_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.get_case(case_id)
     except ValueError as e:
@@ -2397,7 +2436,7 @@ def ai_case_get(case_id: str):
 
 
 @app.post("/api/ai/case/sync")
-def ai_case_sync(req: AiCaseSyncRequest):
+def ai_case_sync(req: AiCaseSyncRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.sync_case_from_context(req.page_context or {}, note=req.note or "Manual case sync.")
     except ValueError as e:
@@ -2408,7 +2447,7 @@ def ai_case_sync(req: AiCaseSyncRequest):
 
 
 @app.post("/api/ai/case/step")
-def ai_case_step(req: AiCaseStepRequest):
+def ai_case_step(req: AiCaseStepRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.case_step(req.dict())
     except ValueError as e:
@@ -2419,7 +2458,7 @@ def ai_case_step(req: AiCaseStepRequest):
 
 
 @app.post("/api/ai/case/run-next")
-def ai_case_run_next(req: AiCaseRunNextRequest):
+def ai_case_run_next(req: AiCaseRunNextRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.run_case_next_source(req.dict())
     except ValueError as e:
@@ -2430,7 +2469,7 @@ def ai_case_run_next(req: AiCaseRunNextRequest):
 
 
 @app.post("/api/ai/case/run-auto")
-def ai_case_run_auto(req: AiCaseAutoRunRequest):
+def ai_case_run_auto(req: AiCaseAutoRunRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.run_case_auto(req.dict())
     except ValueError as e:
@@ -2441,7 +2480,7 @@ def ai_case_run_auto(req: AiCaseAutoRunRequest):
 
 
 @app.get("/api/ai/case/{case_id}/related")
-def ai_case_related(case_id: str, limit: int = 10):
+def ai_case_related(case_id: str, limit: int = 10, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.related_cases(case_id, limit=limit)
     except ValueError as e:
@@ -2452,7 +2491,7 @@ def ai_case_related(case_id: str, limit: int = 10):
 
 
 @app.get("/api/ai/case/{case_id}/report")
-def ai_case_report(case_id: str):
+def ai_case_report(case_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.draft_case_report(case_id)
     except ValueError as e:
@@ -2474,9 +2513,12 @@ def ai_agent_start(req: AiAgentStartRequest, current_user: Dict[str, Any] = Depe
 
 
 @app.post("/api/ai/agent/next")
-def ai_agent_next(req: AiAgentNextRequest):
+def ai_agent_next(req: AiAgentNextRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.agent_next(req.dict())
+        return ai_mod.agent_next(req.dict(), scope_id=scope_id, is_admin=is_admin)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except TimeoutError as e:
         raise HTTPException(status_code=504, detail=str(e))
     except ai_mod.AIProviderError as e:
@@ -2489,9 +2531,12 @@ def ai_agent_next(req: AiAgentNextRequest):
 
 
 @app.post("/api/ai/agent/stop")
-def ai_agent_stop(req: AiAgentStopRequest):
+def ai_agent_stop(req: AiAgentStopRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return ai_mod.stop_agent(req.agent_run_id, req.reason)
+        return ai_mod.stop_agent(req.agent_run_id, req.reason, scope_id=scope_id, is_admin=is_admin)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -2500,10 +2545,15 @@ def ai_agent_stop(req: AiAgentStopRequest):
 
 
 @app.get("/api/ai/agent/{agent_run_id}")
-def ai_agent_status(agent_run_id: str):
+def ai_agent_status(agent_run_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    scope_id, is_admin = _ai_user_ctx(current_user)
     run = ai_mod.AGENT_RUNS.get(agent_run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Unknown agent run.")
+    try:
+        ai_mod._assert_agent_run_access(run, scope_id, is_admin)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     return ai_mod._public_agent_state(run)
 
 
@@ -5108,7 +5158,7 @@ def yara_rules_export_valid(req: YaraRepositorySelection):
 
 
 @app.post("/api/yara/rules/delete-invalid")
-def yara_rules_delete_invalid(req: YaraRepositorySelection):
+def yara_rules_delete_invalid(req: YaraRepositorySelection, admin: Dict[str, Any] = Depends(require_admin_user)):
     if not req.repos:
         raise HTTPException(status_code=400, detail="Select at least one repository")
     try:
@@ -5184,7 +5234,7 @@ def yara_rule_save_route(req: YaraRuleSaveRequest):
 
 @app.delete("/api/yara/rule")
 @app.post("/api/yara/rule/delete")
-def yara_rule_delete_route(req: YaraRuleDeleteRequest):
+def yara_rule_delete_route(req: YaraRuleDeleteRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
     repo = (req.repo or "").strip()
     rule = (req.rule or "").strip()
     if not repo or not rule:
@@ -5416,11 +5466,11 @@ def create_sigma_rule(req: SigmaRuleCreateRequest):
     return res
 
 @app.delete("/api/sigma/rule")
-def delete_sigma_rule_delete(repo: str, filename: str):
+def delete_sigma_rule_delete(repo: str, filename: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     return sigma_repos.delete_rule(repo_id=repo, filename=filename)
 
 @app.post("/api/sigma/rule/delete")
-def delete_sigma_rule_post(req: SigmaRuleDeleteRequest):
+def delete_sigma_rule_post(req: SigmaRuleDeleteRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
     return sigma_repos.delete_rule(repo_id=req.repo, filename=req.filename)
 
 @app.get("/api/sigma/emerging")
@@ -5512,7 +5562,7 @@ def update_sigma_source(req: SigmaSourceUpdateRequest):
 
 
 @app.post("/api/sigma/sources/delete")
-def delete_sigma_source(req: SigmaSourceDeleteRequest):
+def delete_sigma_source(req: SigmaSourceDeleteRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
     res = sigma_updater.remove_source(req.id, delete_rules=req.delete_rules)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("message", "Could not remove source"))
@@ -5883,7 +5933,7 @@ def cti_category_rename(req: CtiCategoryRenameRequest):
 
 
 @app.post("/api/cti/categories/delete")
-def cti_category_delete_post(req: CtiCategoryDeleteRequest):
+def cti_category_delete_post(req: CtiCategoryDeleteRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
     cat = (req.name or "").strip()
     if not cat:
         raise HTTPException(status_code=400, detail="Category name is required")
@@ -5892,7 +5942,7 @@ def cti_category_delete_post(req: CtiCategoryDeleteRequest):
 
 
 @app.delete("/api/cti/categories/{category_name:path}")
-def cti_category_delete(category_name: str):
+def cti_category_delete(category_name: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     cat = (category_name or "").strip()
     if not cat:
         raise HTTPException(status_code=400, detail="Category name is required")
@@ -5924,7 +5974,7 @@ def cti_source_add(req: CtiSourceAddRequest):
 
 
 @app.delete("/api/cti/sources/{source_id}")
-def cti_source_delete(source_id: str):
+def cti_source_delete(source_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     sid = (source_id or "").strip()
     if not sid:
         raise HTTPException(status_code=400, detail="source id is required")
@@ -6533,8 +6583,17 @@ def api_osv_query(req: OSVQueryRequest):
     )
 
 
+_SANDBOXED_HTML_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": (
+        "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
+        "img-src data:; font-src data:"
+    ),
+}
+
+
 @app.post("/api/ai/case/{case_id}/assess")
-def ai_case_assess_post(case_id: str):
+def ai_case_assess_post(case_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.generate_case_assessment_db(case_id)
     except ValueError as e:
@@ -6544,7 +6603,7 @@ def ai_case_assess_post(case_id: str):
         raise HTTPException(status_code=500, detail="MANTIS AI case assess failed. Check backend logs for diagnostics.")
 
 @app.get("/api/ai/case/{case_id}/export")
-def ai_case_export(case_id: str):
+def ai_case_export(case_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     from fastapi.responses import PlainTextResponse
     try:
         data = ai_case_mod.export_case_markdown(case_id)
@@ -6556,7 +6615,7 @@ def ai_case_export(case_id: str):
         raise HTTPException(status_code=500, detail="MANTIS AI case export failed.")
 
 @app.get("/api/ai/case/{case_id}/export-json")
-def ai_case_export_json(case_id: str):
+def ai_case_export_json(case_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     from fastapi.responses import JSONResponse
     try:
         case = ai_case_mod.get_case(case_id)
@@ -6582,7 +6641,7 @@ class AiCaseAeadRequest(BaseModel):
 
 
 @app.post("/api/ai/case/aead-run")
-def ai_case_aead_run(req: AiCaseAeadRequest):
+def ai_case_aead_run(req: AiCaseAeadRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.run_case_aead(req.dict())
     except Exception as e:
@@ -6591,11 +6650,11 @@ def ai_case_aead_run(req: AiCaseAeadRequest):
 
 
 @app.get("/api/ai/case/{case_id}/report-html")
-def ai_case_report_html(case_id: str):
+def ai_case_report_html(case_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     from fastapi.responses import HTMLResponse
     try:
         data = ai_case_mod.generate_case_html_report(case_id)
-        return HTMLResponse(data["html"])
+        return HTMLResponse(data["html"], headers=_SANDBOXED_HTML_HEADERS)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -6623,20 +6682,20 @@ def ai_report_get_file(filename: str):
             case_id = safe_name.replace("mantis_report_", "").replace(".html", "")
             try:
                 data = ai_case_mod.generate_case_html_report(case_id)
-                return HTMLResponse(data["html"])
+                return HTMLResponse(data["html"], headers=_SANDBOXED_HTML_HEADERS)
             except Exception:
                 pass
         raise HTTPException(status_code=404, detail="Report not found")
     try:
         with open(fpath, "r", encoding="utf-8") as f:
-            return HTMLResponse(f.read())
+            return HTMLResponse(f.read(), headers=_SANDBOXED_HTML_HEADERS)
     except Exception as e:
         logger.exception("Serving AI report failed")
         raise HTTPException(status_code=500, detail="Failed to read AI report.")
 
 
 @app.delete("/api/ai/reports/{filename}")
-def ai_report_delete_file(filename: str):
+def ai_report_delete_file(filename: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     reports_dir = os.path.join(ai_case_mod.DATA_DIR, "reports")
     safe_name = os.path.basename(filename)
     fpath = os.path.join(reports_dir, safe_name)
@@ -7013,6 +7072,8 @@ class IdaLocateRequest(BaseModel):
 @app.get("/api/binary-lab/tools/ida-browse")
 def binary_lab_tools_ida_browse(initial: str = "", admin: Dict[str, Any] = Depends(require_admin_user)):
     """Windows: native folder picker to choose the existing IDA Pro installation folder."""
+    if deployment_config.is_server_mode():
+        raise HTTPException(status_code=400, detail="Native folder picker is disabled in Team Server mode.")
     if os.name != "nt":
         raise HTTPException(status_code=501, detail="Folder picker is only available on Windows.")
     start = (initial or "").strip().strip('"').strip("'")
@@ -7217,7 +7278,7 @@ def binary_lab_resume_job(job_id: str, current_user: Dict[str, Any] = Depends(ge
 
 
 @app.delete("/api/binary-lab/jobs/{job_id}")
-def binary_lab_delete_job(job_id: str):
+def binary_lab_delete_job(job_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         binary_lab_mod.delete_job(job_id)
         return {"deleted": True}
@@ -7286,476 +7347,11 @@ def binary_lab_create_case(job_id: str, payload: dict = None):
         raise HTTPException(status_code=404, detail=str(exc))
 
 
-# ---------------------------------------------------------------------------
-# Malware Repository & Threat DB (MWDB Lite) Endpoints
-# ---------------------------------------------------------------------------
-
-class UpdateSampleRequest(BaseModel):
-    threat_actor: Optional[str] = None
-    malware_family: Optional[str] = None
-    description: Optional[str] = None
-    tlp: Optional[str] = None
-    tags: Optional[List[str]] = None
-
-
-@app.get("/api/malware-db/samples")
-def mwdb_list_samples(
-    q: Optional[str] = None,
-    tag: Optional[str] = None,
-    actor: Optional[str] = None,
-    family: Optional[str] = None,
-    tlp: Optional[str] = None,
-    limit: int = 50,
-    offset: int = 0,
-):
-    """Search and paginate samples with FTS5 and filtering."""
-    return mwdb_mod.list_samples(
-        query=q,
-        tag=tag,
-        actor=actor,
-        family=family,
-        tlp=tlp,
-        limit=limit,
-        offset=offset,
-    )
-
-
-@app.post("/api/malware-db/upload")
-async def mwdb_upload_samples(
-    files: List[UploadFile] = File(...),
-    threat_actor: Optional[str] = Form(None),
-    malware_family: Optional[str] = Form(None),
-    tags: Optional[str] = Form(None),
-    description: Optional[str] = Form(None),
-    tlp: str = Form("amber"),
-    current_user: Dict[str, Any] = Depends(get_current_user),
-):
-    """Upload one or more malware binaries into the Malware DB repository."""
-    if not files:
-        raise HTTPException(status_code=400, detail="No files provided for upload.")
-
-    tag_list = []
-    if tags:
-        tag_list = [t.strip() for t in re.split(r"[,;\s]+", tags) if t.strip()]
-
-    username = current_user.get("username", "local_analyst") if current_user else "local_analyst"
-    results = []
-
-    for f in files:
-        if not f.filename:
-            continue
-        try:
-            content = await f.read()
-            if not content:
-                continue
-            saved = mwdb_mod.add_sample(
-                file_bytes=content,
-                filename=f.filename,
-                threat_actor=threat_actor,
-                malware_family=malware_family,
-                tags=tag_list,
-                description=description,
-                tlp=tlp,
-                uploaded_by=username,
-            )
-            results.append(saved)
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Error saving {f.filename}: {e}")
-
-    return {
-        "success": True,
-        "count": len(results),
-        "samples": results,
-    }
-
-
-@app.get("/api/malware-db/sample/{sha256}")
-def mwdb_get_sample(sha256: str):
-    """Fetch complete metadata, tags, and metrics for a sample."""
-    sample = mwdb_mod.get_sample(sha256)
-    if not sample:
-        raise HTTPException(status_code=404, detail="Sample not found.")
-    return sample
-
-
-@app.patch("/api/malware-db/sample/{sha256}")
-def mwdb_update_sample(
-    sha256: str,
-    req: UpdateSampleRequest,
-    current_user: Dict[str, Any] = Depends(get_current_user),
-):
-    """Update sample metadata, threat actor, family, and tags."""
-    updated = mwdb_mod.update_sample_metadata(
-        sha256=sha256,
-        threat_actor=req.threat_actor,
-        malware_family=req.malware_family,
-        description=req.description,
-        tlp=req.tlp,
-        tags=req.tags,
-    )
-    if not updated:
-        raise HTTPException(status_code=404, detail="Sample not found.")
-    return updated
-
-
-@app.delete("/api/malware-db/sample/{sha256}")
-def mwdb_delete_sample(
-    sha256: str,
-    current_user: Dict[str, Any] = Depends(get_current_user),
-):
-    """Delete a sample from the repository."""
-    if not mwdb_mod.delete_sample(sha256):
-        raise HTTPException(status_code=404, detail="Sample not found.")
-    return {"success": True, "deleted": sha256}
-
-
-@app.get("/api/malware-db/sample/{sha256}/download")
-def mwdb_download_sample(sha256: str):
-    """Download sample binary packed inside a password-protected ZIP (password: infected)."""
-    try:
-        zip_bytes, zip_filename = mwdb_mod.build_sample_zip(sha256, password="infected")
-        return Response(
-            content=zip_bytes,
-            media_type="application/zip",
-            headers={
-                "Content-Disposition": f'attachment; filename="{zip_filename}"',
-                "X-Archive-Password": "infected",
-            },
-        )
-    except FileNotFoundError as fnf:
-        raise HTTPException(status_code=404, detail=str(fnf))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to generate ZIP archive: {e}")
-
-
-@app.post("/api/malware-db/sample/{sha256}/stage")
-def mwdb_stage_sample_to_dropzone(
-    sha256: str,
-    current_user: Dict[str, Any] = Depends(get_current_user),
-):
-    """Copy or stage a sample into staging/samples so Binary Lab can access it."""
-    sample = mwdb_mod.get_sample(sha256)
-    if not sample:
-        raise HTTPException(status_code=404, detail="Sample not found.")
-    src = sample.get("file_path")
-    if not src or not os.path.exists(src):
-        raise HTTPException(status_code=404, detail="Sample file missing from disk.")
-
-    target_name = sample.get("original_filename") or f"{sha256[:16]}.bin"
-    staging_target = os.path.join(deployment_config.STAGING_SAMPLES_DIR, target_name)
-    shutil.copy2(src, staging_target)
-    return {
-        "success": True,
-        "staged_path": staging_target,
-        "filename": target_name,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Credential Stealer Intelligence & Harvester Endpoints
-# ---------------------------------------------------------------------------
-@app.get("/api/credential-stealer/overview")
-def cs_overview():
-    return cred_stealer_mod.get_overview()
-
-
-@app.get("/api/credential-stealer/credentials")
-def cs_credentials(
-    q: str = "",
-    family: str = "",
-    source_type: str = "",
-    watchlist_only: bool = False,
-    limit: int = 100,
-    offset: int = 0,
-):
-    return cred_stealer_mod.search_credentials(
-        q=q, family=family, source_type=source_type,
-        watchlist_only=watchlist_only, limit=limit, offset=offset,
-    )
-
-
-class CSBatchDeleteRequest(BaseModel):
-    sources: List[str] = []
-    raw_sources: List[str] = []
-    delete_all: bool = False
-
-
-@app.get("/api/credential-stealer/credentials/sources")
-def cs_get_credentials_sources():
-    return {"sources": cred_stealer_mod.get_credential_sources_stats()}
-
-
-@app.post("/api/credential-stealer/credentials/delete-batch")
-def cs_delete_credentials_batch(req: CSBatchDeleteRequest):
-    deleted = cred_stealer_mod.delete_credentials_by_sources(
-        source_keys=req.sources,
-        raw_sources=req.raw_sources,
-        delete_all=req.delete_all,
-    )
-    return {"deleted_count": deleted}
-
-
-@app.delete("/api/credential-stealer/credentials")
-def cs_delete_all_credentials():
-    return {"deleted_count": cred_stealer_mod.delete_all_credentials()}
-
-
-@app.delete("/api/credential-stealer/credentials/{cred_id}")
-def cs_delete_credential(cred_id: int):
-    if not cred_stealer_mod.delete_credential(cred_id):
-        raise HTTPException(status_code=404, detail="Credential record not found")
-    return {"deleted": True}
-
-
-@app.post("/api/credential-stealer/credentials/export")
-def cs_export_credentials(payload: Optional[dict] = None):
-    from fastapi.responses import Response
-    body = payload or {}
-    csv_text = cred_stealer_mod.export_credentials_csv(
-        q=str(body.get("q") or ""),
-        family=str(body.get("family") or ""),
-        source_type=str(body.get("source_type") or ""),
-        watchlist_only=bool(body.get("watchlist_only", False)),
-    )
-    return Response(
-        content=csv_text,
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="mantis_stealer_credentials.csv"'},
-    )
-
-
-@app.post("/api/credential-stealer/browse-folder")
-def cs_browse_folder():
-    return cred_stealer_mod.browse_local_folder()
-
-
-@app.post("/api/credential-stealer/browse-file")
-def cs_browse_file():
-    return cred_stealer_mod.browse_local_file()
-
-
-@app.get("/api/credential-stealer/sources")
-def cs_list_sources():
-    return {
-        "local": cred_stealer_mod.list_local_sources(),
-        "telegram": cred_stealer_mod.list_tg_sources(),
-        "settings": cred_stealer_mod.get_settings(),
-        "ai_status": cred_stealer_mod.get_mantis_ai_status(),
-    }
-
-
-@app.post("/api/credential-stealer/sources/local")
-def cs_add_local_source(payload: dict):
-    try:
-        return cred_stealer_mod.add_and_scan_local_folder(
-            folder_path=str((payload or {}).get("folder_path") or ""),
-            label=str((payload or {}).get("label") or ""),
-            recursive=bool((payload or {}).get("recursive", True)),
-            auto_weekly=bool((payload or {}).get("auto_weekly", True)),
-            background=bool((payload or {}).get("background", True)),
-            delete_after_parse=bool((payload or {}).get("delete_after_parse", False)),
-            parser_name=str((payload or {}).get("parser_name") or "") or None,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post("/api/credential-stealer/sources/local/{source_id}/scan")
-def cs_scan_local_source(source_id: int, payload: Optional[dict] = None):
-    try:
-        del_opt = None if not payload or "delete_after_parse" not in payload else bool(payload["delete_after_parse"])
-        parser_name = str((payload or {}).get("parser_name") or "") or None
-        return cred_stealer_mod.scan_local_source_by_id(
-            source_id, background=True, delete_after_parse=del_opt, parser_name=parser_name
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-
-
-@app.delete("/api/credential-stealer/sources/local/{source_id}")
-def cs_delete_local_source(source_id: int):
-    if not cred_stealer_mod.delete_local_source(source_id):
-        raise HTTPException(status_code=404, detail="Local source not found")
-    return {"deleted": True}
-
-
-@app.post("/api/credential-stealer/sources/upload")
-async def cs_upload_logs(
-    files: List[UploadFile] = File(...),
-    parser_name: Optional[str] = Form(None),
-):
-    if not files:
-        raise HTTPException(status_code=400, detail="No files provided")
-    with tempfile.TemporaryDirectory(prefix="mantis-cs-up-") as tmpdir:
-        staged = []
-        for uf in files:
-            safe_name = re.sub(r'[<>:"/\\|?*]', "_", os.path.basename(uf.filename or "log.txt"))
-            dst = os.path.join(tmpdir, safe_name)
-            with open(dst, "wb") as out:
-                while True:
-                    chunk = await uf.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-            staged.append((safe_name, dst))
-        # Parsing/extracting archives is blocking; run it off the event loop so the
-        # whole server (every other tab/request) stays responsive during an upload.
-        return await asyncio.to_thread(
-            cred_stealer_mod.ingest_staged_files,
-            staged,
-            source_label="Browser Upload",
-            parser_name=(parser_name or "").strip() or None,
-        )
-
-
-@app.post("/api/credential-stealer/sources/telegram")
-def cs_add_telegram_source(payload: dict):
-    try:
-        return cred_stealer_mod.add_tg_source(
-            username=str((payload or {}).get("username") or ""),
-            title=str((payload or {}).get("title") or ""),
-            download_mode=str((payload or {}).get("download_mode") or "all"),
-            max_messages=int((payload or {}).get("max_messages", 0)),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post("/api/credential-stealer/sources/telegram/{channel_id}/sync")
-def cs_sync_telegram_source(channel_id: int):
-    try:
-        return cred_stealer_mod.sync_tg_source_async(channel_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404 if "not found" in str(exc) else 409, detail=str(exc))
-
-
-@app.post("/api/credential-stealer/sources/telegram/{channel_id}/stop")
-def cs_stop_telegram_source(channel_id: int):
-    try:
-        return cred_stealer_mod.stop_tg_source(channel_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404 if "not found" in str(exc) else 409, detail=str(exc))
-
-
-@app.delete("/api/credential-stealer/sources/telegram/{channel_id}")
-def cs_delete_telegram_source(channel_id: int):
-    if not cred_stealer_mod.delete_tg_source(channel_id):
-        raise HTTPException(status_code=404, detail="Telegram channel source not found")
-    return {"deleted": True}
-
-
-@app.post("/api/credential-stealer/settings")
-def cs_update_settings(payload: dict):
-    return cred_stealer_mod.save_settings(payload or {})
-
-
-@app.post("/api/credential-stealer/sync-all")
-def cs_sync_all():
-    return cred_stealer_mod.sync_all_async(job_type="manual_all")
-
-
-@app.get("/api/credential-stealer/parsers")
-def cs_list_parsers():
-    return {
-        "parsers": cred_stealer_mod.list_parsers(),
-        "unparsed_queue": cred_stealer_mod.list_unparsed_queue("pending"),
-        "ai_status": cred_stealer_mod.get_mantis_ai_status(),
-    }
-
-
-@app.post("/api/credential-stealer/parsers/ai-generate")
-def cs_ai_generate_parser(payload: dict):
-    try:
-        return cred_stealer_mod.ai_generate_parser(
-            sample_snippet=str((payload or {}).get("sample_snippet") or ""),
-            hint_family=str((payload or {}).get("hint_family") or ""),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"AI parser generation failed: {exc}")
-
-
-@app.post("/api/credential-stealer/parsers/test")
-def cs_test_parser(payload: dict):
-    try:
-        return cred_stealer_mod.test_parser_pattern(
-            sample_text=str((payload or {}).get("sample_text") or ""),
-            pattern=str((payload or {}).get("pattern") or ""),
-            mode=str((payload or {}).get("mode") or "block_regex"),
-            stealer_family=str((payload or {}).get("stealer_family") or "Custom"),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post("/api/credential-stealer/parsers")
-def cs_save_parser(payload: dict):
-    try:
-        return cred_stealer_mod.save_parser_and_reparse(
-            name=str((payload or {}).get("name") or ""),
-            stealer_family=str((payload or {}).get("stealer_family") or "Custom"),
-            mode=str((payload or {}).get("mode") or "block_regex"),
-            pattern=str((payload or {}).get("pattern") or ""),
-            description=str((payload or {}).get("description") or ""),
-            sample_text=str((payload or {}).get("sample_text") or ""),
-            reparse_queue=bool((payload or {}).get("reparse_queue", True)),
-        )
-    except (ValueError, re.error) as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.delete("/api/credential-stealer/parsers/{parser_id}")
-def cs_delete_parser(parser_id: int):
-    if not cred_stealer_mod.delete_parser(parser_id):
-        raise HTTPException(status_code=404, detail="Custom parser not found or built-in parsers cannot be deleted")
-    return {"deleted": True}
-
-
-@app.delete("/api/credential-stealer/unparsed/{unparsed_id}")
-def cs_dismiss_unparsed(unparsed_id: int):
-    if not cred_stealer_mod.dismiss_unparsed_item(unparsed_id):
-        raise HTTPException(status_code=404, detail="Unparsed queue item not found")
-    return {"dismissed": True}
-
-
-@app.delete("/api/credential-stealer/unparsed")
-def cs_dismiss_all_unparsed():
-    return {"dismissed_count": cred_stealer_mod.dismiss_all_unparsed()}
-
-
-@app.get("/api/credential-stealer/watchlist")
-def cs_list_watchlist():
-    return {"items": cred_stealer_mod.list_watchlist()}
-
-
-@app.post("/api/credential-stealer/watchlist")
-def cs_add_watchlist(payload: dict):
-    try:
-        return cred_stealer_mod.add_watchlist_target(
-            target_type=str((payload or {}).get("target_type") or "domain"),
-            value=str((payload or {}).get("value") or ""),
-            description=str((payload or {}).get("description") or ""),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.delete("/api/credential-stealer/watchlist/{item_id}")
-def cs_delete_watchlist(item_id: int):
-    if not cred_stealer_mod.delete_watchlist_target(item_id):
-        raise HTTPException(status_code=404, detail="Watchlist item not found")
-    return {"deleted": True}
-
-
-@app.get("/api/credential-stealer/jobs")
-def cs_list_jobs(limit: int = 30):
-    return {"jobs": cred_stealer_mod.list_jobs(limit=limit)}
-
-
-@app.delete("/api/credential-stealer/jobs")
-def cs_clear_jobs():
-    return {"deleted_count": cred_stealer_mod.clear_jobs()}
+# Domain routers extracted in Phase 6 (Malware Repository & Credential Stealer)
+from routers.malware_db_routes import build_router as build_malware_db_router
+from routers.credential_stealer_routes import build_router as build_credential_stealer_router
+app.include_router(build_malware_db_router(get_current_user, require_admin_user))
+app.include_router(build_credential_stealer_router(get_current_user, require_admin_user))
 
 
 # Mount frontend static files as fallback route (must remain at the end of the file)

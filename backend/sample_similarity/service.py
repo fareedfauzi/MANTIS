@@ -106,13 +106,22 @@ def _connect(path: Optional[str] = None) -> sqlite3.Connection:
     return conn
 
 
-def init_db(path: Optional[str] = None) -> None:
-    os.makedirs(os.path.dirname(path or DB_PATH), exist_ok=True)
+_INITIALIZED_PATHS: set[str] = set()
+
+
+def init_db(path: Optional[str] = None, *, force: bool = False) -> None:
+    target = os.path.abspath(path or DB_PATH)
+    if not force and target in _INITIALIZED_PATHS and os.path.exists(target):
+        return
     with _LOCK:
-        conn = _connect(path)
+        if not force and target in _INITIALIZED_PATHS and os.path.exists(target):
+            return
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        conn = _connect(target)
         try:
             conn.executescript(SCHEMA)
             conn.commit()
+            _INITIALIZED_PATHS.add(target)
         finally:
             conn.close()
 

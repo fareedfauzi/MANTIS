@@ -81,11 +81,11 @@ class TgModeATests(unittest.TestCase):
                 "token", "example_bot", threading.Event()
             )
 
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["controller_chat_id"], "123456")
-        self.assertEqual(result["message_id"], 4)
-        self.assertEqual(_FakeClient.sent, [("@example_bot", "/start")])
-        self.assertEqual(calls[0], ("deleteWebhook", {"drop_pending_updates": False}))
+        # Phase 5 disabled active Mode A C2 interference (deleteWebhook / /start)
+        self.assertFalse(result.get("ok"))
+        self.assertIn("disabled", (result.get("error") or "").lower())
+        self.assertEqual(_FakeClient.sent, [])
+        self.assertEqual(calls, [])
 
     def test_native_dump_stores_forwarded_message_content(self):
         forwarded = {

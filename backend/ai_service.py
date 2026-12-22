@@ -128,10 +128,8 @@ AGENT_LIMIT_CAPS = {
 AGENT_RUNS: Dict[str, Dict[str, Any]] = {}
 CORRELATION_OVERRIDES: Dict[str, Dict[str, Dict[str, str]]] = {}
 
-HASH_RE = re.compile(r"\b[a-fA-F0-9]{32}\b|\b[a-fA-F0-9]{40}\b|\b[a-fA-F0-9]{64}\b|\b[a-fA-F0-9]{96}\b|\b[a-fA-F0-9]{128}\b")
-IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-DOMAIN_RE = re.compile(r"\b(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}\b")
-URL_RE = re.compile(r"\bhttps?://[^\s\"'<>]+", re.I)
+from ioc_utils import DOMAIN_RE, HASH_RE, IP_RE, URL_RE
+
 SENSITIVE_ARTIFACT_RE = re.compile(
     r"(?:\d{6,}:[A-Za-z0-9_-]{20,}|BEGIN [A-Z ]*PRIVATE KEY|password\s*[:=]|api[_-]?key\s*[:=]|"
     r"session[_-]?cookie|authorization\s*[:=]|Bearer\s+[A-Za-z0-9._\-]{12,})",
@@ -2730,45 +2728,52 @@ def generate_threat_assessment_summary(
 
     usable_sources = {e.get("source") for e in assessment.get("source_evidence", [])
                       if isinstance(e, dict) and e.get("status") in {"contributed", "unassessed"}}
+    findings_by_source = {
+        e.get("source"): (e.get("findings") or [])
+        for e in assessment.get("source_evidence", [])
+        if isinstance(e, dict) and e.get("source")
+    }
     source_rows = [(name, value) for name, value in (results or {}).items()
                    if isinstance(value, dict) and name not in {"threat_assessment", "i2a"}
                    and name in usable_sources and not name.startswith("threat_assessment_") and not value.get("error")]
-    source_chunks = [(name, [raw[i:i + 12000] for i in range(0, len(raw), 12000)] or [""])
-                     for name, value in source_rows
-                     for raw in [json.dumps(value, ensure_ascii=True, default=str)]]
-    total_steps = sum(len(chunks) for _, chunks in source_chunks) + len(source_rows) + 3
+    # Prioritize sources with concrete findings; cap per-source LLM synthesis calls
+    # to avoid runaway sequential fan-out while preserving full deterministic evidence.
+    source_rows.sort(key=lambda item: (len(findings_by_source.get(item[0]) or []), len(str(sources_intel.get(item[0]) or ""))), reverse=True)
+    max_llm_sources = 6
+    max_source_chars = 16000
+    llm_source_rows = source_rows[:max_llm_sources]
+    deterministic_source_rows = source_rows[max_llm_sources:]
+
+    total_steps = len(llm_source_rows) + 3
     source_summaries = {}
     provider = AIProvider(settings, is_admin=is_admin)
     completed_steps = 0
-    for n, ((name, value), (_, chunks)) in enumerate(zip(source_rows, source_chunks), 1):
+    for n, (name, value) in enumerate(llm_source_rows, 1):
         evidence = {"source": name, "parsed": sources_intel.get(name),
-                    "findings": next((e.get("findings") for e in assessment.get("source_evidence", [])
-                                      if e.get("source") == name), [])}
-        partials = []
-        for chunk_no, raw_chunk in enumerate(chunks, 1):
-            progress(completed_steps, total_steps, f"Reviewing {name} ({n}/{len(source_rows)}), part {chunk_no}/{len(chunks)}")
-            try:
-                partial = _clean_threat_assessment_summary_text(provider.generate([
-                    {"role": "system", "content": "Summarize this part of a single IOC intelligence source in at most 120 words. Preserve concrete indicator links, actor mentions, dates, malware, contradictions, and provenance. Do not infer attribution. Return plain text."},
-                    {"role": "user", "content": json.dumps(evidence, ensure_ascii=True, default=str) + "\nRaw result part:\n" + raw_chunk},
-                ], response_format="text", max_output_tokens=min(1200, int(settings.get("max_output_tokens") or 1200))))
-                if partial:
-                    partials.append(partial)
-            except Exception as exc:
-                logger.warning("Source %s part %d synthesis failed: %s", name, chunk_no, exc)
-            completed_steps += 1
-            progress(completed_steps, total_steps, f"Reviewed {name} part {chunk_no}/{len(chunks)}")
+                    "findings": findings_by_source.get(name, [])}
+        raw_excerpt = json.dumps(value, ensure_ascii=True, default=str)[:max_source_chars]
+        progress(completed_steps, total_steps, f"Reviewing {name} ({n}/{len(llm_source_rows)})")
         try:
             source_summary = _clean_threat_assessment_summary_text(provider.generate([
-                {"role": "system", "content": "Merge these parts of one IOC intelligence source into at most 150 words. Retain unique, concrete findings and contradictions with provenance. Do not infer attribution. Return plain text."},
-                {"role": "user", "content": json.dumps({**evidence, "part_summaries": partials}, ensure_ascii=True, default=str)},
+                {"role": "system", "content": "Summarize this single IOC intelligence source in at most 150 words. Preserve concrete indicator links, actor mentions, dates, malware, contradictions, and provenance. Do not infer attribution. Return plain text."},
+                {"role": "user", "content": json.dumps(evidence, ensure_ascii=True, default=str)[:8000] + "\nRaw result excerpt:\n" + raw_excerpt},
             ], response_format="text", max_output_tokens=min(1200, int(settings.get("max_output_tokens") or 1200))))
-            source_summaries[name] = source_summary or "No usable summary returned."
+            source_summaries[name] = source_summary or "; ".join(str(f) for f in evidence["findings"]) or "No usable summary returned."
         except Exception as exc:
             logger.warning("Source %s synthesis failed: %s", name, exc)
-            source_summaries[name] = " ".join(partials) or "; ".join(str(f) for f in evidence["findings"]) or "Source synthesis unavailable."
+            source_summaries[name] = "; ".join(str(f) for f in evidence["findings"]) or "Source synthesis unavailable."
         completed_steps += 1
         progress(completed_steps, total_steps, f"Reviewed {name}")
+
+    for name, _value in deterministic_source_rows:
+        f_list = findings_by_source.get(name, [])
+        parsed_item = sources_intel.get(name)
+        if f_list:
+            source_summaries[name] = "; ".join(str(f) for f in f_list)[:600]
+        elif parsed_item:
+            source_summaries[name] = json.dumps(parsed_item, ensure_ascii=True, default=str)[:600]
+        else:
+            source_summaries[name] = "Observed with no high-signal deterministic findings."
 
     # Search the indexed CTI corpus using the indicator and candidate names. A
     # candidate-name hit alone is background context, never IOC attribution.
@@ -3633,14 +3638,28 @@ def start_agent(
     AGENT_RUNS[run_id] = run
     _add_context_to_run(run, context, "root", 0)
     log_agent_audit(run_id, "agent", "", {}, 1, 0, "started")
-    return agent_next({"agent_run_id": run_id})
+    return agent_next({"agent_run_id": run_id}, scope_id=resolved_scope, is_admin=is_admin)
 
 
-def agent_next(payload: Dict[str, Any]) -> Dict[str, Any]:
+def _assert_agent_run_access(run: Dict[str, Any], scope_id: Optional[str], is_admin: bool) -> None:
+    if scope_id is None:
+        return
+    owner_scope = run.get("scope_id") or _ai_storage.SCOPE_WORKSTATION
+    if owner_scope != scope_id and not is_admin:
+        raise PermissionError("You do not have permission to access this agent run.")
+
+
+def agent_next(
+    payload: Dict[str, Any],
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     run_id = str(payload.get("agent_run_id") or "")
     run = AGENT_RUNS.get(run_id)
     if not run:
         raise ValueError("Unknown agent run.")
+    _assert_agent_run_access(run, scope_id, is_admin)
     if run.get("status") != "running":
         return _public_agent_state(run)
 
@@ -3718,10 +3737,17 @@ def agent_next(payload: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def stop_agent(run_id: str, reason: str = "Analyst requested stop.") -> Dict[str, Any]:
+def stop_agent(
+    run_id: str,
+    reason: str = "Analyst requested stop.",
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
     run = AGENT_RUNS.get(str(run_id or ""))
     if not run:
         raise ValueError("Unknown agent run.")
+    _assert_agent_run_access(run, scope_id, is_admin)
     run["stop_requested"] = True
     if run.get("status") == "running":
         return _stop_run(run, reason, status="stopped")

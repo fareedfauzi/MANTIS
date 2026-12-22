@@ -142,7 +142,10 @@
     // Data Loaders
     // -----------------------------------------------------------------------
     const fetchVaultResults = (filters) => {
-        const qs = new URLSearchParams(filters);
+        const qs = new URLSearchParams({
+            ...filters,
+            include_plaintext: state.revealAll ? 'true' : 'false',
+        });
         return api(`/api/credential-stealer/credentials?${qs.toString()}`);
     };
 
@@ -1523,8 +1526,15 @@
                     await loadJobs();
                     renderShell();
                 } else if (btnId === 'cs-toggle-reveal-all') {
-                    state.revealAll = !state.revealAll;
-                    renderActiveSection();
+                    const nextReveal = !state.revealAll;
+                    state.revealAll = nextReveal;
+                    try {
+                        state.credsData = await fetchVaultResults(state.filters);
+                        renderActiveSection();
+                    } catch (err) {
+                        state.revealAll = !nextReveal;
+                        showToast(err.message || 'Unable to reveal plaintext credentials.', true);
+                    }
                 } else if (btnId === 'cs-btn-delete-mgmt') {
                     if (button.disabled) return;
                     await openDeleteMgmtModal();
@@ -1532,7 +1542,7 @@
                     const res = await fetch('/api/credential-stealer/credentials/export', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(state.filters),
+                        body: JSON.stringify({ ...state.filters, include_plaintext: !!state.revealAll }),
                     });
                     const blob = await res.blob();
                     const a = document.createElement('a');

@@ -578,15 +578,15 @@ In **Team Server Mode**, MANTIS enforces multi-user access with private, encrypt
   - Secure login with PBKDF2-HMAC password hashing and signed session tokens.
   - **Admin**: Full access, user account provisioning, server deployment configuration.
   - **Analyst**: Full investigation workbench, IOC enrichment, and personal key vault.
-  - **Zero Default Password**: On every server startup, MANTIS autogenerates a fresh secure random administrator password and prints it clearly in the terminal console.
+  - **Zero Default Password**: On first server bootstrap (when no admin account exists yet), MANTIS autogenerates a fresh secure random administrator password and prints it once in the terminal console. Passwords are stored hashed in `backend/data/mantis_auth.db` and are never written in plaintext to `.env`.
   - **Admin Password Reset**:
-    - **In Web UI**: Open **Settings &rarr; Team Management** and click **Change My Password** (persists to `.env` so restarts honor it).
+    - **In Web UI**: Open **Settings &rarr; Team Management** and click **Change My Password** (updates the PBKDF2-HMAC hash in `mantis_auth.db` and revokes existing sessions).
     - **From Terminal / CLI**: Run `python backend/auth_service.py --reset-admin [new_password]` anytime from the server shell.
-    - **Environment / `.env`**: Set `MANTIS_ADMIN_PASSWORD=your_custom_password` (min 8 characters).
-- **Personal Encrypted Key Vault**:
-  - Each analyst configures their own API keys (VirusTotal, Shodan, Censys, OpenAI, etc.) in **Settings &rarr; API Keys**.
-  - Keys are encrypted at rest with **AES-256-GCM** using a persistent server secret (`MANTIS_SECRET_KEY`).
+    - **Bootstrap via Environment**: Set `MANTIS_ADMIN_PASSWORD=your_custom_password` (min 8 characters) for initial bootstrap, then unset it once created.
+- **Personal Encrypted Key Vault & Credential Evidence Encryption**:
+  - Each analyst configures their own API keys (VirusTotal, Shodan, Censys, OpenAI, etc.) in **Settings &rarr; API Keys**, encrypted at rest with **AES-256-GCM** using `MANTIS_SECRET_KEY`.
   - Analysts cannot view, access, or burn each other's quota.
+  - Credential Stealer evidence passwords are encrypted at rest (`enc:v2:`) using a dedicated 256-bit data key (`MANTIS_CS_DATA_KEY` env var or auto-generated `backend/data/credential_stealer.key`), independent of `MANTIS_SECRET_KEY` so session-secret rotation and backup/restore do not break decryption. Administrators can migrate legacy plaintext or `enc:v1:` rows in place via `POST /api/credential-stealer/credentials/migrate-encryption`.
 - **Zero Friction for Workstations**:
   - In **Workstation Mode**, authentication is automatically bypassed with a local analyst profile, preserving the seamless local PC experience.
 
@@ -636,4 +636,4 @@ The full user guide is in [`docs/`](docs/README.md). Start with [Getting Started
 - [Threat Intelligence](docs/threat-intelligence.md), [Threat Knowledge](docs/threat-knowledge.md), [Sigma Rules](docs/sigma-rules.md), [YARA](docs/yara.md), [Similarity](docs/similarity.md)
 - [Monitoring](docs/monitoring.md), [Telegram Toolkit](docs/telegram-toolkit.md), [Drawing Tools](docs/drawing-tools.md)
 - [AI Binary Analysis Lab](docs/ai_binary_lab.md), [VT Samples Downloader](docs/vt_bulk_downloader.md)
-- Reference: [API Reference](docs/api-reference.md), [Data and Storage](docs/data-and-storage.md)
+- Reference: [API Reference](docs/api-reference.md), [Data and Storage](docs/data-and-storage.md), [Security & Technical Debt](docs/security-debt.md)

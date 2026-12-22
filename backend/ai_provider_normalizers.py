@@ -14,10 +14,7 @@ from ai_pivot_policy import (
 from intel_query import is_domain, is_hash, is_ip, is_url, normalize_domain, normalize_ip, normalize_url
 
 
-HASH_RE = re.compile(r"\b[a-fA-F0-9]{32}\b|\b[a-fA-F0-9]{40}\b|\b[a-fA-F0-9]{64}\b|\b[a-fA-F0-9]{96}\b|\b[a-fA-F0-9]{128}\b")
-IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-DOMAIN_RE = re.compile(r"\b(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}\b")
-URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.I)
+from ioc_utils import DOMAIN_RE, HASH_RE, IP_RE, URL_RE
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
 
 ACTOR_KEYS = {"actor", "actors", "adversary", "adversaries", "threat_actor", "threat_actors", "apt", "group", "groups"}

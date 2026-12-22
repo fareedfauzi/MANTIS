@@ -241,11 +241,10 @@ AI_EXPOSURE_PROFILES = {
 
 
 def _add_ai_exposure_profiles():
-    rules_path = os.path.join(os.path.dirname(__file__), "data", "c2_hunting_rules", "ai_red_team_rules.json")
-    with open(rules_path, "r", encoding="utf-8") as source:
-        rules = {item["id"]: item for item in json.load(source)}
+    import c2_hunting_catalog
+    rules = {item["id"]: item for item in c2_hunting_catalog.load_ai_red_team_rules() if isinstance(item, dict) and item.get("id")}
     for profile_id, (name, description, rule_ids) in AI_EXPOSURE_PROFILES.items():
-        selected = [rules[rule_id] for rule_id in rule_ids]
+        selected = [rules[rule_id] for rule_id in rule_ids if rule_id in rules]
         base = {}
         extra = []
         for item in selected:

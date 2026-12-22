@@ -5,6 +5,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Security
+- **Team Server Authentication, RBAC & Isolation**: Fixed authentication-disable bypass, `auth_change_password` `NameError`, monotonic same-second session revocation, admin RBAC on system-wide routes, per-user resource ownership isolation, and Hermes `/api/agent/` middleware authentication without bypassing user auth.
+- **SSRF & DNS-Rebinding TOCTOU Protection**: Added pinned-IP outbound HTTP(S) transport (`_PinnedIPHTTPSAdapter` + `_safe_http_request` in `backend/ai_providers/adapters.py`, `_PinnedHTTPSHandler` + `_ValidatedRedirectHandler` in `backend/tool_installer.py`) preserving TLS SNI, certificate verification, and `Host` headers while blocking private/loopback/metadata targets and unsafe redirects for non-admin Team Server users and IDA downloads (preserving local Ollama/LM Studio for Workstation and admin users).
+- **Credential Storage & Password Hygiene**: Stopped persisting plaintext administrator passwords in `.env`; upgraded Credential Stealer password storage to dedicated-key AES-256-GCM (`enc:v2:` via `MANTIS_CS_DATA_KEY` or `backend/data/credential_stealer.key`, independent of `MANTIS_SECRET_KEY`) with transparent `enc:v1:`/plaintext read compatibility and admin-only in-place migration (`POST /api/credential-stealer/credentials/migrate-encryption`). Masked plaintext credentials by default.
+- **XSS, Sandboxing, Archive & CLI Hardening**: Escaped Malware DB rendering, enforced sandboxed CSP headers on served AI HTML reports, hardened `tool_installer.py` archive extraction against Zip Slip, set Mermaid `securityLevel: 'strict'` in Drawing Studios, and blocked unsafe Windows `.cmd`/`.bat` argv prompt injection in CLI AI providers.
+
+### Fixed
+- **Detection & Intelligence Accuracy**: Corrected Sigma fail-closed evaluation and unified converter target aliases (`normalize_sigma_target`); fixed C2 fingerprint/JARM/SilentPush URL handling, C2Intel CSV & CINS feed parsing, Binary Lab job pagination, Today's Intelligence `48h`/`30d` date ranges, structured provenance-aware AI correlation, and capped excessive LLM calls in Threat Assessment.
+- **Data Integrity & UI Fixes**: Removed fabricated ransom-note seeding and excluded legacy sample-seeded records from matching/statistics without deleting genuine evidence; fixed `sample_similarity` tempdir leak, `top-nav.js` outside-click close, non-Chromium download fallback in `samples-downloader.js`, and Windows AI provider test-harness compatibility.
+
+### Performance
+- Lazy-loaded the 1.19 MB `world-map-data.js` asset on demand instead of at initial page load.
+- Moved blocking Telegram MTProto SQLite and archive operations off the async event loop (`asyncio.to_thread`).
+- Optimized X Monitor search with FTS5 and batch entity queries, eliminated repeated DB initialization in X Monitor and Sample Similarity, and added thread-safe bounded TTL caches across `intel_query.py`.
+
+### Changed
+- **Engine Consolidation & Architecture**: Extracted `backend/ioc_utils.py`, `backend/routers/malware_db_routes.py`, `backend/routers/credential_stealer_routes.py`, and `frontend/app-utils.js`; migrated FastAPI `@app.on_event` hooks to `@asynccontextmanager` `lifespan`; unified C2/Infra URL loaders, Sigma converter registries, and deduplicated RSS/Breach Watcher/OpenPhish feeds; bundled verified offline `mermaid@10.9.1` and `marked@12.0.2` under `frontend/vendor/` with license attribution (`THIRD_PARTY_LICENSES.md`).
+
+### Removed
+- Retired deprecated AI AEAD execution code (`run_case_aead`) while preserving historical reports and API compatibility.
+- Disabled active Telegram Mode A C2 interference (`deleteWebhook` / `/start` / message probing) in backend and UI; retained passive monitoring and local artifact analysis.
+- Disabled brittle external file-host scrapers in Credential Stealer; retained authorized local/staged evidence analysis.
+- Removed confirmed dead files (`backend/tg_auth.py`, `backend/similarity_service.py`, `backend/similarity_ida_extract.py`, `backend/similarity_headless_ida_runner.py`, `frontend/vt-monitoring.js`, `frontend/vt-monitoring.css`, `frontend/misp_cb_renderers.js`, `docs/infra_hunting.md`), unused `intel_query.py` helpers, and orphaned `acquire_*.json` generation.
+
+### Migration & Release Checks
+- **Operator Migration**: Remove any legacy plaintext `MANTIS_ADMIN_PASSWORD` from `.env` once bootstrapped; back up `backend/data/credential_stealer.key` (or set `MANTIS_CS_DATA_KEY`) alongside `credential_stealer.db`; optionally run `POST /api/credential-stealer/credentials/migrate-encryption` as admin to upgrade legacy plaintext/`enc:v1:` rows to `enc:v2:`.
+- **Pre-Release Checks**: Complete Linux/Docker container startup and smoke validation and run automated dependency advisory scanning (`pip-audit` / `urllib3>=2.2.2` upgrade check) prior to tagging a public release. See `docs/security-debt.md` for tracked residual debt.
+
+### Tests (Phases 2–7)
+- Added `backend/test_phase2_security.py`, `backend/test_phase3_functional.py`, `backend/test_phase4_cleanup.py`, `backend/test_phase5_consolidation.py`, `backend/test_phase6_architecture.py`, and `backend/test_phase7_integration.py` (152 / 152 passing across all 16 suites).
+
 ### Added
 - **Native Offensive AI Intelligence integration**: keyless daily structured and curated feed ingestion with full metadata, source resolution, atomic last-known-good caching, snapshots and deltas, statistics, CSV/JSON export, complete IOC Search records and pivots, Infra Search/Pivot correlation and filters, AI Red Team exposure summaries, targeted MANTIS AI retrieval with citations, and versioned TI case evidence.
 - **Comprehensive NetAPI Integration** (`backend/netapi_service.py`, CC BY 4.0):

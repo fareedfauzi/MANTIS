@@ -345,6 +345,11 @@ class AIProviderEcosystemTests(unittest.TestCase):
 
     def _make_mock_cli(self, name: str, script_body: str) -> str:
         path = Path(self.tmpdir.name) / name
+        if sys.platform == "win32":
+            path.write_text(script_body, encoding="utf-8")
+            wrapper = Path(self.tmpdir.name) / (Path(name).stem + ".cmd")
+            wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{path}" %*\r\n', encoding="utf-8")
+            return str(wrapper)
         path.write_text("#!/usr/bin/env python3\n" + script_body, encoding="utf-8")
         os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         return str(path)
@@ -604,11 +609,22 @@ print(json.dumps({"argv": sys.argv[1:], "stdin": stdin_data}))
                     "timeout_seconds": 15,
                     "max_output_tokens": 512,
                 })
-                res = adp.generate([{"role": "user", "content": "hello cli"}])
-                parsed = json.loads(res.content)
-                self.assertIn("--model", parsed["argv"])
-                self.assertIn(model, parsed["argv"])
-                self.assertNotIn("--dangerously-skip-permissions", parsed["argv"])
+                if sys.platform == "win32" and pid in ("antigravity", "copilot_cli", "opencode"):
+                    # SEC-10: argv-prompt CLI providers must refuse Windows .cmd/.bat wrappers
+                    with self.assertRaises(ap.AIProviderError):
+                        adp.generate([{"role": "user", "content": "hello cli"}])
+                    # Verify safe command construction for a native .exe path
+                    spec = registry.get_provider_spec(pid)
+                    cmd, _ = cli_exec.build_cli_command(spec, "C:\\Tools\\mock_cli.exe", "hello cli", model=model)
+                    self.assertIn("--model", cmd)
+                    self.assertIn(model, cmd)
+                    self.assertNotIn("--dangerously-skip-permissions", cmd)
+                else:
+                    res = adp.generate([{"role": "user", "content": "hello cli"}])
+                    parsed = json.loads(res.content)
+                    self.assertIn("--model", parsed["argv"])
+                    self.assertIn(model, parsed["argv"])
+                    self.assertNotIn("--dangerously-skip-permissions", parsed["argv"])
 
         # Empty stdout CLI MUST raise AIProviderError (never fabricate "OK")
         empty_cli = self._make_mock_cli("empty_cli.py", "import sys\nsys.exit(0)\n")
@@ -944,9 +960,9 @@ print(json.dumps({"argv": sys.argv[1:], "stdin": stdin_data}))
 
         # 4. Binary Lab job resume preserves scope_id and does NOT store plaintext api_key in job JSON
         import shutil
-        sample_file = Path(self.tmpdir.name) / "sample.elf"
-        real_elf = shutil.which("true") or "/bin/true"
-        shutil.copy2(real_elf, sample_file)
+        sample_file = Path(self.tmpdir.name) / ("sample.exe" if sys.platform == "win32" else "sample.elf")
+        real_bin = shutil.which("true") or ("/bin/true" if os.path.exists("/bin/true") else sys.executable)
+        shutil.copy2(real_bin, sample_file)
         binary_lab.save_settings({
             "use_mantis_ai": False,
             "provider": "openai",

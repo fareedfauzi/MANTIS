@@ -142,29 +142,8 @@ def _fetch_rss_feed(source_name: str, url: str) -> List[Dict[str, Any]]:
 
 
 def _fetch_infostealers_github() -> List[Dict[str, Any]]:
-    items = []
-    url = "https://raw.githubusercontent.com/infostealers-stats/data-breach/main/README.md"
-    try:
-        resp = requests.get(url, headers=HTTP_HEADERS, timeout=10)
-        if resp.status_code == 200:
-            lines = resp.text.splitlines()
-            for line in lines:
-                if "|" in line and not line.startswith("#") and not line.startswith("|-"):
-                    parts = [p.strip() for p in line.split("|")]
-                    if len(parts) >= 3 and parts[1] and parts[1] != "Breach Name":
-                        name = parts[1]
-                        date_str = parts[2] if len(parts) > 2 else ""
-                        items.append({
-                            "source": "Infostealers Stats",
-                            "title": f"Breach Record: {name}",
-                            "summary": f"Confirmed data breach incident reported for {name} ({date_str}).",
-                            "published": date_str,
-                            "url": "https://github.com/infostealers-stats/data-breach",
-                            "type": "dataset"
-                        })
-    except Exception as exc:
-        logger.warning(f"Error fetching Infostealers Github: {exc}")
-    return items[:100]
+    """Deprecated: brittle README markdown table scraping removed in favor of structured feeds."""
+    return []
 
 
 def _fetch_recentbreaches() -> List[Dict[str, Any]]:
@@ -290,13 +269,12 @@ def _refresh_feed_items(now: float) -> List[Dict[str, Any]]:
         ("HaveIBeenPwned RSS", "https://haveibeenpwned.com/feed/breaches/"),
         ("DataBreaches.net", "https://databreaches.net/feed/"),
         ("DarkWebInformer", "https://darkwebinformer.com/rss/"),
-        ("Securenza CTI", "https://news.securenza.be/rss.xml"),
+        # Securenza CTI is already collected in cti_articles.db; omitted here to avoid duplicate polling.
     ]
 
     all_items = []
     with ThreadPoolExecutor(max_workers=8) as pool:
         futures = [pool.submit(_fetch_rss_feed, name, url) for name, url in feeds_to_fetch]
-        futures.append(pool.submit(_fetch_infostealers_github))
         futures.append(pool.submit(_fetch_recentbreaches))
         futures.append(pool.submit(_fetch_databreach_watch))
 

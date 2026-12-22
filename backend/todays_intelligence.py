@@ -111,12 +111,11 @@ VENDOR_ADVISORY_FEEDS = [
 ]
 
 SECURITY_NEWS_FEEDS = [
-    {"source": "BleepingComputer", "url": "https://www.bleepingcomputer.com/feed/"},
-    {"source": "The Hacker News", "url": "https://feeds.feedburner.com/TheHackersNews"},
+    # BleepingComputer, The Hacker News, and Securenza are already collected
+    # in cti_articles.db; keep only non-duplicated feeds here to avoid redundant polling.
     {"source": "SecurityWeek", "url": "https://www.securityweek.com/feed/"},
     {"source": "KrebsOnSecurity", "url": "https://krebsonsecurity.com/feed/"},
     {"source": "Help Net Security", "url": "https://www.helpnetsecurity.com/feed/"},
-    {"source": "Securenza", "url": "https://news.securenza.be/rss.xml"},
 ]
 
 
@@ -211,8 +210,12 @@ def _range_start_dt(mode: str) -> datetime:
     now = _now()
     if mode == "24h":
         return now - timedelta(hours=24)
+    if mode == "48h":
+        return now - timedelta(hours=48)
     if mode == "7d":
         return now - timedelta(days=7)
+    if mode == "30d":
+        return now - timedelta(days=30)
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 

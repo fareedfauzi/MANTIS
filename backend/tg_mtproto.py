@@ -1,5 +1,6 @@
 import os
 import time
+import asyncio
 import json
 import logging
 import re
@@ -198,11 +199,52 @@ async def sync_channel_history(req: SyncHistoryReq):
     conn = None
     connected = False
 
+    def _load_channel_and_targets():
+        c = connect_db()
+        try:
+            ch = c.execute(
+                "SELECT * FROM tg_monitored_channels WHERE id = ?", (req.channel_id,)
+            ).fetchone()
+            if not ch:
+                return None, []
+            return dict(ch), get_target_assets(conn=c)
+        finally:
+            c.close()
+
+    def _persist_sync_batch(records, exposures, entity_id, entity_title, ch_username):
+        c = connect_db()
+        inserted_exposures = 0
+        try:
+            for exp_row in exposures:
+                cur = c.execute(
+                    "INSERT OR IGNORE INTO tg_stealer_exposures (message_id, channel_id, domain, url, username, password_masked, password_hash, stealer_family, matched_asset, observed_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    exp_row,
+                )
+                inserted_exposures += max(0, cur.rowcount)
+            for msg_row in records:
+                c.execute(
+                    "INSERT INTO tg_channel_messages (channel_id, message_id, timestamp, sender, text, has_media, media_type, file_name, file_size, extracted_iocs)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT(channel_id, message_id) DO UPDATE SET text=excluded.text, extracted_iocs=excluded.extracted_iocs",
+                    msg_row,
+                )
+            c.execute(
+                "UPDATE tg_monitored_channels SET "
+                "total_messages = (SELECT COUNT(*) FROM tg_channel_messages WHERE channel_id = ?), "
+                "last_message_id = COALESCE((SELECT MAX(message_id) FROM tg_channel_messages WHERE channel_id = ?), 0), "
+                "telegram_id = ?, title = ?, last_fetched_at = ? WHERE id = ?",
+                (req.channel_id, req.channel_id, entity_id,
+                 entity_title or ch_username,
+                 time.strftime("%Y-%m-%dT%H:%M:%S"), req.channel_id),
+            )
+            c.commit()
+            return inserted_exposures
+        finally:
+            c.close()
+
     try:
-        conn = connect_db()
-        channel = conn.execute(
-            "SELECT * FROM tg_monitored_channels WHERE id = ?", (req.channel_id,)
-        ).fetchone()
+        channel, targets = await asyncio.to_thread(_load_channel_and_targets)
         if not channel:
             raise HTTPException(status_code=404, detail="Monitored channel not found")
         channel_username = channel["username"]
@@ -220,9 +262,8 @@ async def sync_channel_history(req: SyncHistoryReq):
             hash=0
         ))
 
-        targets = get_target_assets(conn=conn)
-        saved_count = 0
-        new_exposures = 0
+        msg_rows = []
+        exposure_rows = []
 
         for msg in history.messages:
             if not getattr(msg, 'message', None) and not getattr(msg, 'media', None):
@@ -237,7 +278,7 @@ async def sync_channel_history(req: SyncHistoryReq):
             file_name = ""
             file_size = 0
 
-            # File download and processing with STRICT INSTANT CLEANUP
+            # File download and processing with STRICT INSTANT CLEANUP (offloaded off event loop)
             if channel["auto_download_files"] and getattr(msg, 'file', None) and msg.file.name:
                 file_name = os.path.basename(str(msg.file.name)).strip()
                 file_name = re.sub(r"[^A-Za-z0-9._-]", "_", file_name)[:180]
@@ -248,16 +289,12 @@ async def sync_channel_history(req: SyncHistoryReq):
                     tmp_file_path = os.path.join(TEMP_DOWNLOAD_DIR, f"tg_{msg.id}_{file_name}")
                     try:
                         await client.download_media(msg, file=tmp_file_path)
-                        # Process and IMMEDIATELY delete original & temp unpacked files
-                        res = process_and_cleanup_archive(tmp_file_path)
+                        res = await asyncio.to_thread(process_and_cleanup_archive, tmp_file_path)
                         for exp in res.get("exposures", []):
                             matched = match_target_assets(exp["domain"], exp["username"], targets)
-                            cursor = conn.execute(
-                                "INSERT OR IGNORE INTO tg_stealer_exposures (message_id, channel_id, domain, url, username, password_masked, password_hash, stealer_family, matched_asset, observed_at)"
-                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            exposure_rows.append(
                                 (msg.id, req.channel_id, exp["domain"], exp["url"], exp["username"], exp["password_masked"], exp["password_hash"], exp["stealer_family"], matched, date_str)
                             )
-                            new_exposures += max(0, cursor.rowcount)
                         for k, v in res.get("iocs", {}).items():
                             if k in iocs:
                                 iocs[k] = list(set(iocs[k] + v))[:50]
@@ -274,33 +311,24 @@ async def sync_channel_history(req: SyncHistoryReq):
             direct_exps = parse_credential_lines(text)
             for exp in direct_exps:
                 matched = match_target_assets(exp["domain"], exp["username"], targets)
-                cursor = conn.execute(
-                    "INSERT OR IGNORE INTO tg_stealer_exposures (message_id, channel_id, domain, url, username, password_masked, password_hash, stealer_family, matched_asset, observed_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                exposure_rows.append(
                     (msg.id, req.channel_id, exp["domain"], exp["url"], exp["username"], exp["password_masked"], exp["password_hash"], exp["stealer_family"], matched, date_str)
                 )
-                new_exposures += max(0, cursor.rowcount)
 
-            conn.execute(
-                "INSERT INTO tg_channel_messages (channel_id, message_id, timestamp, sender, text, has_media, media_type, file_name, file_size, extracted_iocs)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT(channel_id, message_id) DO UPDATE SET text=excluded.text, extracted_iocs=excluded.extracted_iocs",
+            msg_rows.append(
                 (req.channel_id, msg.id, date_str, getattr(msg, 'sender_id', ''), text, has_media, media_type, file_name, file_size, json.dumps(iocs))
             )
-            saved_count += 1
 
-        conn.execute(
-            "UPDATE tg_monitored_channels SET "
-            "total_messages = (SELECT COUNT(*) FROM tg_channel_messages WHERE channel_id = ?), "
-            "last_message_id = COALESCE((SELECT MAX(message_id) FROM tg_channel_messages WHERE channel_id = ?), 0), "
-            "telegram_id = ?, title = ?, last_fetched_at = ? WHERE id = ?",
-            (req.channel_id, req.channel_id, getattr(entity, "id", None),
-             getattr(entity, "title", "") or channel_username,
-             time.strftime("%Y-%m-%dT%H:%M:%S"), req.channel_id),
+        new_exposures = await asyncio.to_thread(
+            _persist_sync_batch,
+            msg_rows,
+            exposure_rows,
+            getattr(entity, "id", None),
+            getattr(entity, "title", "") or channel_username,
+            channel_username,
         )
-        conn.commit()
 
-        return {"ok": True, "synced_messages": saved_count, "new_exposures": new_exposures}
+        return {"ok": True, "synced_messages": len(msg_rows), "new_exposures": new_exposures}
     except HTTPException:
         raise
     except Exception as e:

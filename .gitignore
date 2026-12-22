@@ -33,6 +33,7 @@ env/
 !.env.example
 *.session
 *.session-journal
+backend/data/credential_stealer.key
 
 # ==========================================
 # Databases

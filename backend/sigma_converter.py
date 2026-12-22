@@ -55,6 +55,24 @@ SUPPORTED_TARGETS = [
     {"id": "sysmon", "name": "Sysmon XML EventFilter", "lang": "xml", "icon": "fa-file-code"},
 ]
 
+SIGMA_TARGET_ALIASES: Dict[str, str] = {
+    "elastic_dsl": "elasticsearch_dsl",
+    "elastic": "elastic_kql",
+    "kql": "sentinel",
+    "mde": "defender",
+    "chronicle": "secops",
+    "logscale": "crowdstrike",
+    "humio": "crowdstrike",
+    "aql": "qradar",
+    "spl": "splunk",
+}
+
+
+def normalize_sigma_target(target: str) -> str:
+    """Normalize SIEM/EDR target aliases to canonical Sigma converter target IDs."""
+    key = str(target or "").strip().lower()
+    return SIGMA_TARGET_ALIASES.get(key, key)
+
 
 def _normalize_yaml_for_pysigma(raw_yaml: str) -> str:
     """
@@ -145,6 +163,7 @@ def convert_sigma_rule(
     provider: Optional[str] = None,
     model: Optional[str] = None
 ) -> Dict[str, Any]:
+    target = normalize_sigma_target(target)
     """
     Converts a Sigma YAML rule into the requested target query format.
     Supports 3 modes:
@@ -483,6 +502,31 @@ def _splunk_val(field: str, mods: List[str], val: Any) -> str:
         return f'{field}="{val_str}"'
 
 
+def _kql_field_for_value(field: str, val: Any, field_map: Dict[str, str]) -> str:
+    """Use FolderPath when Image/ParentImage/TargetFilename matches a path, FileName for bare names."""
+    val_str = str(val or "")
+    has_path_sep = "\\" in val_str or "/" in val_str
+    if field == "Image":
+        return "FolderPath" if has_path_sep else "FileName"
+    if field == "ParentImage":
+        return "InitiatingProcessFolderPath" if has_path_sep else "InitiatingProcessFileName"
+    if field == "TargetFilename":
+        return "FolderPath" if has_path_sep else "FileName"
+    return field_map.get(field, field)
+
+
+def _kql_project_columns(table: str) -> str:
+    if table == "DeviceProcessEvents":
+        return "Timestamp, DeviceName, ActionType, FileName, FolderPath, ProcessCommandLine"
+    if table == "DeviceNetworkEvents":
+        return "Timestamp, DeviceName, ActionType, RemoteIP, RemotePort, InitiatingProcessFileName"
+    if table == "DeviceFileEvents":
+        return "Timestamp, DeviceName, ActionType, FileName, FolderPath, InitiatingProcessFileName"
+    if table == "DeviceRegistryEvents":
+        return "Timestamp, DeviceName, ActionType, RegistryKey, RegistryValueName, RegistryValueData"
+    return "Timestamp, DeviceName, ActionType, AccountName"
+
+
 # 2. MICROSOFT SENTINEL / DEFENDER (KQL)
 def _convert_to_sentinel(detection: Dict[str, Any], condition: str, logsource: Dict[str, Any]) -> str:
     category = logsource.get("category", "")
@@ -497,18 +541,18 @@ def _convert_to_sentinel(detection: Dict[str, Any], condition: str, logsource: D
         table = "DeviceRegistryEvents"
 
     field_map = {
-        "Image": "FileName",
+        "Image": "FolderPath",
         "CommandLine": "ProcessCommandLine",
-        "ParentImage": "InitiatingProcessFileName",
+        "ParentImage": "InitiatingProcessFolderPath",
         "ParentCommandLine": "InitiatingProcessCommandLine",
         "User": "AccountName",
         "DestinationIp": "RemoteIP",
         "DestinationPort": "RemotePort",
-        "TargetFilename": "FileName"
+        "TargetFilename": "FolderPath",
     }
 
     def fmt_kql(field: str, mods: List[str], val: Any) -> str:
-        mapped = field_map.get(field, field)
+        mapped = _kql_field_for_value(field, val, field_map)
         return _kql_val(mapped, mods, val)
 
     sub_queries = {}
@@ -518,13 +562,13 @@ def _convert_to_sentinel(detection: Dict[str, Any], condition: str, logsource: D
         sub_queries[name] = _compile_selection_block(block, fmt_kql, op_and=" and ", op_or=" or ")
 
     rendered_cond = _render_boolean_expression(condition, sub_queries, op_and=" and ", op_or=" or ", op_not=" not ")
-    return f"{table}\n| where {rendered_cond}\n| project Timestamp, DeviceName, ActionType, {table == 'DeviceProcessEvents' and 'FileName, ProcessCommandLine' or 'AccountName'}"
+    return f"{table}\n| where {rendered_cond}\n| project {_kql_project_columns(table)}"
 
 
 def _kql_val(field: str, mods: List[str], val: Any) -> str:
     val_str = str(val).replace('"', '\\"')
     if "contains" in mods:
-        return f'{field} has "{val_str}"'
+        return f'{field} contains "{val_str}"'
     elif "startswith" in mods:
         return f'{field} startswith "{val_str}"'
     elif "endswith" in mods:
@@ -546,18 +590,18 @@ def _convert_to_defender(detection: Dict[str, Any], condition: str, logsource: D
         table = "DeviceRegistryEvents"
 
     field_map = {
-        "Image": "FileName",
+        "Image": "FolderPath",
         "CommandLine": "ProcessCommandLine",
-        "ParentImage": "InitiatingProcessFileName",
+        "ParentImage": "InitiatingProcessFolderPath",
         "ParentCommandLine": "InitiatingProcessCommandLine",
         "User": "AccountName",
         "DestinationIp": "RemoteIP",
         "DestinationPort": "RemotePort",
-        "TargetFilename": "FileName"
+        "TargetFilename": "FolderPath",
     }
 
     def fmt_defender_kql(field: str, mods: List[str], val: Any) -> str:
-        mapped = field_map.get(field, field)
+        mapped = _kql_field_for_value(field, val, field_map)
         return _kql_val(mapped, mods, val)
 
     sub_queries = {}
@@ -567,7 +611,7 @@ def _convert_to_defender(detection: Dict[str, Any], condition: str, logsource: D
         sub_queries[name] = _compile_selection_block(block, fmt_defender_kql, op_and=" and ", op_or=" or ")
 
     rendered_cond = _render_boolean_expression(condition, sub_queries, op_and=" and ", op_or=" or ", op_not=" not ")
-    return f"{table}\n| where {rendered_cond}\n| project Timestamp, DeviceName, ActionType, FileName, ProcessCommandLine"
+    return f"{table}\n| where {rendered_cond}\n| project {_kql_project_columns(table)}"
 
 
 
@@ -829,6 +873,28 @@ def _convert_to_sumologic(detection: Dict[str, Any], condition: str, logsource: 
 
 
 # 10. POWERSHELL (Get-WinEvent)
+def _ps_logsource_filter(logsource: Dict[str, Any]) -> str:
+    category = str(logsource.get("category") or "").strip().lower()
+    service = str(logsource.get("service") or "").strip().lower()
+    if service == "security":
+        return "LogName = 'Security'"
+    if service == "system":
+        return "LogName = 'System'"
+    if service in ("powershell", "ps_script", "ps_module"):
+        return "LogName = 'Microsoft-Windows-PowerShell/Operational'"
+    if category == "network_connection":
+        return "LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 3"
+    if category == "file_event":
+        return "LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 11"
+    if category in ("registry_event", "registry_set", "registry_add"):
+        return "LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = @(12, 13, 14)"
+    if category == "dns_query":
+        return "LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 22"
+    if category == "process_creation":
+        return "LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 1"
+    return "LogName = 'Microsoft-Windows-Sysmon/Operational'"
+
+
 def _convert_to_powershell(detection: Dict[str, Any], condition: str, logsource: Dict[str, Any]) -> str:
     sub_queries = {}
     for name, block in detection.items():
@@ -837,8 +903,9 @@ def _convert_to_powershell(detection: Dict[str, Any], condition: str, logsource:
         sub_queries[name] = _compile_selection_block(block, _ps_val, op_and=" -and ", op_or=" -or ")
 
     rendered_cond = _render_boolean_expression(condition, sub_queries, op_and=" -and ", op_or=" -or ", op_not=" -not ")
+    filter_hash = _ps_logsource_filter(logsource or {})
     return f"""# Query Windows Event Logs with PowerShell
-Get-WinEvent -FilterHashtable @{{ LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 1 }} -MaxEvents 500 |
+Get-WinEvent -FilterHashtable @{{ {filter_hash} }} -MaxEvents 500 |
     Where-Object {{
         $msg = $_.Message
         {rendered_cond}
@@ -847,17 +914,44 @@ Get-WinEvent -FilterHashtable @{{ LogName = 'Microsoft-Windows-Sysmon/Operationa
 
 def _ps_val(field: str, mods: List[str], val: Any) -> str:
     val_str = str(val).replace("'", "''")
+    escaped_val = re.escape(val_str)
+    clean_field = str(field or "").strip()
+    if clean_field and clean_field != "keyword":
+        escaped_fld = re.escape(clean_field)
+        if "startswith" in mods:
+            return f"$msg -match '(?mi)^{escaped_fld}:\\s*{escaped_val}'"
+        elif "endswith" in mods:
+            return f"$msg -match '(?mi)^{escaped_fld}:.*{escaped_val}\\r?$'"
+        elif "re" in mods:
+            return f"$msg -match '(?mi)^{escaped_fld}:.*{val_str}'"
+        else:
+            return f"$msg -match '(?mi)^{escaped_fld}:.*{escaped_val}'"
     if "contains" in mods:
-        return f"$msg -match '{re.escape(val_str)}'"
+        return f"$msg -match '{escaped_val}'"
     elif "startswith" in mods:
-        return f"$msg -match '^{re.escape(val_str)}'"
+        return f"$msg -match '^{escaped_val}'"
     elif "endswith" in mods:
-        return f"$msg -match '{re.escape(val_str)}$'"
+        return f"$msg -match '{escaped_val}$'"
     else:
-        return f"$msg -match '{re.escape(val_str)}'"
+        return f"$msg -match '{escaped_val}'"
 
 
 # 11. SYSMON XML EVENTFILTER
+def _sysmon_excluded_blocks(condition: str, block_names: List[str]) -> set:
+    """Identify selection blocks explicitly negated in a Sigma condition (e.g. `not filter`, `not 1 of filter*`)."""
+    excluded: set = set()
+    cond_l = str(condition or "")
+    for name in block_names:
+        if re.search(rf"\bnot\s+{re.escape(name)}\b", cond_l, flags=re.IGNORECASE):
+            excluded.add(name)
+    for m in re.finditer(r"\bnot\s+(?:1\s+of|any\s+of|all\s+of)\s+([a-zA-Z0-9_\*]+)\b", cond_l, flags=re.IGNORECASE):
+        pat = "^" + re.escape(m.group(1)).replace(r"\*", ".*") + "$"
+        for name in block_names:
+            if re.match(pat, name, flags=re.IGNORECASE):
+                excluded.add(name)
+    return excluded
+
+
 def _convert_to_sysmon_xml(detection: Dict[str, Any], condition: str, logsource: Dict[str, Any]) -> str:
     category = logsource.get("category", "process_creation")
     tag = "ProcessCreate" if category == "process_creation" else (
@@ -866,12 +960,19 @@ def _convert_to_sysmon_xml(detection: Dict[str, Any], condition: str, logsource:
         )
     )
 
-    items_xml = []
-    for name, block in detection.items():
-        if name == "condition" or name.startswith("_"):
-            continue
+    block_names = [n for n in detection.keys() if n != "condition" and not n.startswith("_")]
+    excluded_blocks = _sysmon_excluded_blocks(condition, block_names)
+    unsupported_note = ""
+    if "|" in str(condition or "") or re.search(r"\bnear\b", str(condition or ""), re.IGNORECASE):
+        unsupported_note = f"  <!-- WARNING: Sigma condition '{condition}' uses aggregation/near syntax not natively expressible in Sysmon XML -->\n"
 
-        def add_xml_item(fld: str, mods: List[str], val: Any):
+    include_xml: List[str] = []
+    exclude_xml: List[str] = []
+    for name in block_names:
+        block = detection[name]
+        target_list = exclude_xml if name in excluded_blocks else include_xml
+
+        def add_xml_item(fld: str, mods: List[str], val: Any, _out=target_list):
             cond_attr = "contains" if "contains" in mods else (
                 "end with" if "endswith" in mods else (
                     "begin with" if "startswith" in mods else (
@@ -881,15 +982,21 @@ def _convert_to_sysmon_xml(detection: Dict[str, Any], condition: str, logsource:
             )
             val_text = ";".join(str(v) for v in val) if isinstance(val, list) else str(val)
             val_text = val_text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            items_xml.append(f'      <{fld} condition="{cond_attr}">{val_text}</{fld}>')
+            _out.append(f'      <{fld} condition="{cond_attr}">{val_text}</{fld}>')
             return ""
 
         _compile_selection_block(block, add_xml_item, op_and=" AND ", op_or=" OR ")
 
+    sections = []
+    if include_xml:
+        sections.append(f'    <{tag} onmatch="include">\n' + "\n".join(include_xml) + f"\n    </{tag}>")
+    if exclude_xml:
+        sections.append(f'    <{tag} onmatch="exclude">\n' + "\n".join(exclude_xml) + f"\n    </{tag}>")
+    if not sections:
+        sections.append(f'    <{tag} onmatch="include" />')
+
     return f"""<Sysmon schemaversion="4.90">
-  <EventFiltering>
-    <{tag} onmatch="include">
-{chr(10).join(items_xml)}
-    </{tag}>
+{unsupported_note}  <EventFiltering>
+{chr(10).join(sections)}
   </EventFiltering>
 </Sysmon>"""

@@ -729,79 +729,9 @@ def extract_features(payload: Any) -> Dict[str, Any]:
 
 
 def _engine_search_url(provider: str, query: str) -> str:
-    provider = (provider or "").lower().strip()
-    query = (query or "").strip()
-    if not query:
-        return ""
-
-    ip_match = re.search(r'\b(?:\d{1,3}\.){3}\d{1,3}\b', query)
-    is_pure_ip = bool(re.match(r'^(?:net:)?(?:ip:)?\s*"?((?:\d{1,3}\.){3}\d{1,3})"?$', query))
-    is_pure_domain = bool(re.match(r'^(?:domain:)?\s*"?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})"?$', query)) and not is_pure_ip
-    raw_ip = ip_match.group(0) if ip_match else ""
-
-    if provider == "shodan":
-        if is_pure_ip and raw_ip:
-            return f"https://www.shodan.io/host/{raw_ip}"
-        clean_q = re.sub(r'\bip:"?([0-9.]+)"?', r'net:\1', query)
-        clean_q = re.sub(r'\basn:"?(?:AS)?(\d+)"?', r'asn:AS\1', clean_q)
-        return f"https://www.shodan.io/search?query={urllib.parse.quote(clean_q)}"
-
-    if provider == "censys":
-        if is_pure_ip and raw_ip:
-            return f"https://search.censys.io/hosts/{raw_ip}"
-        clean_q = re.sub(r'\bip\s*:\s*"([0-9.]+)"', r'ip: \1', query)
-        return f"https://search.censys.io/search?resource=hosts&q={urllib.parse.quote(clean_q)}"
-
-    if provider == "fofa":
-        b64 = base64.b64encode(query.encode("utf-8")).decode("ascii")
-        return f"https://fofa.info/result?qbase64={b64}"
-
-    if provider == "netlas":
-        clean_q = re.sub(r'\bip:"([0-9.]+)"', r'ip:\1', query)
-        return f"https://app.netlas.io/responses/?q={urllib.parse.quote(clean_q)}"
-
-    if provider == "urlscan":
-        if is_pure_ip and raw_ip:
-            return f"https://urlscan.io/ip/{raw_ip}"
-        if is_pure_domain:
-            dom = re.sub(r'^domain:\s*"?|"?$', '', query)
-            return f"https://urlscan.io/domain/{dom}"
-        clean_q = re.sub(r'files\.sha256:"?([a-f0-9]{64})"?', r'hash:\1', query, flags=re.IGNORECASE)
-        frag = urllib.parse.quote(clean_q, safe=':="/+*')
-        return f"https://urlscan.io/search/#{frag}"
-
-    if provider == "greynoise":
-        if is_pure_ip and raw_ip:
-            return f"https://viz.greynoise.io/ip/{raw_ip}"
-        return f"https://viz.greynoise.io/query?gnql={urllib.parse.quote(query)}"
-
-    if provider == "silentpush":
-        if raw_ip:
-            return f"https://explore.silentpush.com/enrichment/ip/{raw_ip}"
-        if is_pure_domain:
-            dom = re.sub(r'^domain:\s*"?|"?$', '', query)
-            return f"https://explore.silentpush.com/enrichment/domain/{dom}"
-        return "https://explore.silentpush.com/"
-
-    if provider == "etugen":
-        if is_pure_ip and raw_ip:
-            return f"https://app.etugen.io/trashpile/host/{raw_ip}"
-        return f"https://app.etugen.io/search?q={urllib.parse.quote(query)}"
-
-    if provider == "zoomeye":
-        if is_pure_ip and raw_ip:
-            return f"https://www.zoomeye.ai/searchResult?q=ip%3D%22{raw_ip}%22"
-        return f"https://www.zoomeye.ai/searchResult?q={urllib.parse.quote(query)}"
-
-    if provider == "validin":
-        if raw_ip:
-            return f"https://app.validin.com/ip/{raw_ip}"
-        if is_pure_domain:
-            dom = re.sub(r'^domain:\s*"?|"?$', '', query)
-            return f"https://app.validin.com/domain/{dom}"
-        return f"https://app.validin.com/search?q={urllib.parse.quote(query)}"
-
-    return ""
+    """Delegate external search URL construction to the unified C2 hunting catalog."""
+    import c2_hunting_catalog
+    return c2_hunting_catalog._get_external_url(provider, query)
 
 
 def _quote(value: str) -> str:

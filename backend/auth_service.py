@@ -104,28 +104,34 @@ def get_db_connection() -> sqlite3.Connection:
 MIN_ADMIN_PASSWORD_LEN = 8
 
 
-def update_env_admin_password(new_password: str) -> None:
-    """Persist or update MANTIS_ADMIN_PASSWORD in .env so a custom password survives restarts."""
-    os.environ["MANTIS_ADMIN_PASSWORD"] = new_password
+def remove_obsolete_env_admin_password() -> bool:
+    """Remove obsolete plaintext MANTIS_ADMIN_PASSWORD from .env and process env."""
+    os.environ.pop("MANTIS_ADMIN_PASSWORD", None)
+    if not os.path.exists(ENV_PATH):
+        return False
     try:
-        lines = []
-        found = False
-        if os.path.exists(ENV_PATH):
-            with open(ENV_PATH, "r", encoding="utf-8") as f:
-                for line in f:
-                    if line.strip().startswith("MANTIS_ADMIN_PASSWORD="):
-                        lines.append(f"MANTIS_ADMIN_PASSWORD={new_password}\n")
-                        found = True
-                    else:
-                        lines.append(line)
-        if not found:
-            if lines and not lines[-1].endswith("\n"):
-                lines[-1] += "\n"
-            lines.append(f"\n# Administrator password\nMANTIS_ADMIN_PASSWORD={new_password}\n")
-        with open(ENV_PATH, "w", encoding="utf-8") as f:
-            f.writelines(lines)
+        removed = False
+        kept = []
+        with open(ENV_PATH, "r", encoding="utf-8") as f:
+            for line in f:
+                if line.strip().startswith("MANTIS_ADMIN_PASSWORD="):
+                    removed = True
+                    continue
+                kept.append(line)
+        if removed:
+            with open(ENV_PATH, "w", encoding="utf-8") as f:
+                f.writelines(kept)
+            logger.info("Removed obsolete plaintext MANTIS_ADMIN_PASSWORD from .env.")
+        return removed
     except Exception as e:
-        logger.warning(f"Could not persist MANTIS_ADMIN_PASSWORD to .env: {e}")
+        logger.warning("Could not remove obsolete MANTIS_ADMIN_PASSWORD from .env: %s", e)
+        return False
+
+
+def update_env_admin_password(new_password: str) -> None:
+    """Deprecated: plaintext administrator passwords are no longer persisted to .env."""
+    remove_obsolete_env_admin_password()
+    logger.info("Skipping plaintext MANTIS_ADMIN_PASSWORD write to .env (stored hashed in users.db).")
 
 
 def set_user_password(user_id: str, new_password: str, persist_env: bool = False) -> None:
@@ -134,15 +140,20 @@ def set_user_password(user_id: str, new_password: str, persist_env: bool = False
         raise ValueError(f"Password must be at least {MIN_ADMIN_PASSWORD_LEN} characters long.")
     salt = secrets.token_bytes(16)
     pw_hash = _hash_password(new_password, salt)
+    is_admin_account = False
     with get_db_connection() as conn:
+        row = conn.execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
+        is_admin_account = bool(row and row["role"] == "admin")
         conn.execute(
             "UPDATE users SET password_hash = ?, salt = ? WHERE id = ?",
             (pw_hash, salt.hex(), user_id),
         )
         conn.commit()
     revoke_user_sessions(user_id)
+    if is_admin_account and not os.environ.get("MANTIS_KEEP_ENV_ADMIN_PASSWORD"):
+        remove_obsolete_env_admin_password()
     if persist_env:
-        update_env_admin_password(new_password)
+        logger.info("Ignoring persist_env=True for user_id=%s to avoid storing plaintext password in .env.", user_id)
 
 
 def init_users_db(rotate_admin: bool = False) -> None:
@@ -280,8 +291,8 @@ def create_user(username: str, password: str, role: str = "analyst") -> Dict[str
     username = username.strip().lower()
     if not username or len(username) < 3:
         raise ValueError("Username must be at least 3 characters long.")
-    if not password or len(password) < 6:
-        raise ValueError("Password must be at least 6 characters long.")
+    if not password or len(password) < MIN_ADMIN_PASSWORD_LEN:
+        raise ValueError(f"Password must be at least {MIN_ADMIN_PASSWORD_LEN} characters long.")
     if role not in ("admin", "analyst"):
         role = "analyst"
 
@@ -374,11 +385,22 @@ def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
 def create_session_token(user: Dict[str, Any], expires_in_seconds: int = 86400 * 7) -> str:
     """Generate a tamper-proof signed session token."""
     now = int(time.time())
+    iat = now
+    try:
+        with get_db_connection() as conn:
+            epoch = conn.execute(
+                "SELECT revoked_before FROM session_revocations WHERE user_id = ?",
+                (user["id"],),
+            ).fetchone()
+            if epoch and iat <= int(epoch["revoked_before"]):
+                iat = int(epoch["revoked_before"]) + 1
+    except sqlite3.OperationalError:
+        pass
     payload = {
         "sub": user["id"],
         "name": user["username"],
         "role": user["role"],
-        "iat": now,
+        "iat": iat,
         # Unique per issuance: without it two logins in the same second produced
         # byte-identical tokens, so logging one out logged them both out.
         "jti": secrets.token_hex(8),
@@ -427,14 +449,20 @@ def revoke_session(token: str) -> bool:
 
 
 def revoke_user_sessions(user_id: str) -> None:
-    """Invalidate every token issued for a user before now (password change, role change)."""
+    """Invalidate every token issued for a user before now (password change, role change).
+
+    Monotonically increments revoked_before when called multiple times within the
+    same second so tokens minted between back-to-back resets are also invalidated.
+    """
     if not user_id:
         return
     try:
         with get_db_connection() as conn:
             conn.execute(
                 "INSERT INTO session_revocations (user_id, revoked_before) VALUES (?, ?) "
-                "ON CONFLICT(user_id) DO UPDATE SET revoked_before = excluded.revoked_before",
+                "ON CONFLICT(user_id) DO UPDATE SET revoked_before = "
+                "CASE WHEN excluded.revoked_before > session_revocations.revoked_before "
+                "THEN excluded.revoked_before ELSE session_revocations.revoked_before + 1 END",
                 (user_id, int(time.time())),
             )
             conn.commit()
@@ -472,7 +500,7 @@ def verify_session_token(token: str) -> Optional[Dict[str, Any]]:
                     return None
                 epoch = conn.execute("SELECT revoked_before FROM session_revocations WHERE user_id = ?",
                                      (payload["sub"],)).fetchone()
-                if epoch and int(payload.get("iat", 0)) < int(epoch["revoked_before"]):
+                if epoch and int(payload.get("iat", 0)) <= int(epoch["revoked_before"]):
                     return None
             except sqlite3.OperationalError:
                 # Older database without the revocation tables: keep working.

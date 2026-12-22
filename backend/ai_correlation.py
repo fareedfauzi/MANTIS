@@ -28,10 +28,53 @@ COMMON_VALUES = {
     "msvc", "visual studio", "plugx", "cobalt strike", "t1059",
 }
 
-HASH_RE = re.compile(r"\b[a-fA-F0-9]{32}\b|\b[a-fA-F0-9]{40}\b|\b[a-fA-F0-9]{64}\b|\b[a-fA-F0-9]{96}\b|\b[a-fA-F0-9]{128}\b")
-IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-DOMAIN_RE = re.compile(r"\b(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}\b")
-URL_RE = re.compile(r"\bhttps?://[^\s\"'<>]+", re.I)
+_NON_DOMAIN_EXTENSIONS = {
+    ".dll", ".exe", ".sys", ".ocx", ".scr", ".cpl", ".drv", ".msi", ".msp",
+    ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".py",
+    ".pyc", ".sh", ".elf", ".so", ".dylib", ".bin", ".dat", ".tmp", ".log",
+    ".txt", ".json", ".xml", ".yml", ".yaml", ".ini", ".cfg", ".conf", ".pdb",
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".pdf", ".doc",
+    ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf", ".png", ".jpg",
+    ".jpeg", ".gif", ".bmp", ".svg", ".ico", ".css", ".html", ".htm", ".php",
+    ".asp", ".aspx", ".jsp", ".local", ".example", ".test", ".invalid",
+}
+
+_NON_INFRA_DOMAINS = {
+    "virustotal.com", "attack.mitre.org", "mitre.org", "github.com",
+    "raw.githubusercontent.com", "shodan.io", "censys.io", "urlscan.io",
+    "abuseipdb.com", "otx.alienvault.com", "alienvault.com",
+    "malpedia.caad.fkie.fraunhofer.de", "bazaar.abuse.ch", "threatfox.abuse.ch",
+    "urlhaus.abuse.ch", "greynoise.io", "hybrid-analysis.com", "any.run",
+    "tria.ge", "misp-project.org", "cve.org", "nvd.nist.gov", "cisa.gov",
+    "wikipedia.org", "w3.org", "schemas.microsoft.com", "microsoft.com",
+    "google.com", "example.com", "localhost",
+}
+
+_SKIP_INFRA_KEY_MARKERS = (
+    "source", "provider", "repository", "reference", "permalink", "report_url",
+    "external_url", "doc_url", "filename", "file_name", "original_filename",
+    "imports", "exports", "dll", "pe_section", "pdb", "symbol",
+)
+
+
+def _is_valid_infra_domain(candidate: str) -> bool:
+    d = str(candidate or "").strip().lower().rstrip(".")
+    if not d or "." not in d or d in COMMON_VALUES:
+        return False
+    if any(d.endswith(ext) for ext in _NON_DOMAIN_EXTENSIONS):
+        return False
+    for blocked in _NON_INFRA_DOMAINS:
+        if d == blocked or d.endswith("." + blocked):
+            return False
+    return True
+
+
+def _url_hostname(url: str) -> str:
+    m = re.match(r"^https?://([^/:?#]+)", str(url or "").strip(), re.I)
+    return (m.group(1) or "").strip().lower() if m else ""
+
+from ioc_utils import DOMAIN_RE, HASH_RE, IP_RE, URL_RE
+
 PDB_RE = re.compile(r"[A-Za-z]:\\[^\"'\n\r]{3,}\.pdb|[^\"'\s/\\]+\.pdb", re.I)
 PATH_RE = re.compile(r"/[A-Za-z0-9_.~%/-]{4,}", re.I)
 UA_RE = re.compile(r"(?:Mozilla/[^\n\r\"']+|[A-Za-z0-9_.-]+/[0-9][A-Za-z0-9_.-]*)")
@@ -205,34 +248,9 @@ def walk(value: Any, path: str = ""):
 def extract_features(entity: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     data = entity.get("data", entity)
     features: Dict[str, List[Dict[str, Any]]] = {}
-    blob = json.dumps(data, ensure_ascii=True, default=str)
     source_hint = merge_sources([entity.get("source"), collect_sources(data), entity.get("label"), entity.get("id")])
     if not source_hint:
         source_hint = ["MANTIS local evidence"]
-
-    for match in HASH_RE.findall(blob):
-        add_feature(features, "hash", match, source_hint)
-    for match in URL_RE.findall(blob):
-        add_feature(features, "url", match, source_hint)
-        try:
-            for path in PATH_RE.findall(match):
-                add_feature(features, "uri_path", path, source_hint)
-        except Exception:
-            pass
-    for match in IP_RE.findall(blob):
-        parts = match.split(".")
-        if all(0 <= int(p) <= 255 for p in parts):
-            add_feature(features, "ip", match, source_hint)
-    for match in DOMAIN_RE.findall(blob):
-        if not match.lower().endswith((".local", ".example", ".test", ".pdb")):
-            add_feature(features, "domain", match, source_hint)
-    for match in PDB_RE.findall(blob):
-        add_pdb_features(features, match, source_hint)
-    for match in MUTEX_RE.findall(blob):
-        add_feature(features, "mutex", match, source_hint)
-    for match in CONFIG_TEXT_RE.findall(blob):
-        if not is_common(match):
-            add_feature(features, "config", match, source_hint)
 
     for path, value in walk(data):
         key = path.lower()
@@ -240,6 +258,8 @@ def extract_features(entity: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
             artifact_type = norm(value.get("type") or value.get("kind") or "")
             artifact_value = value.get("value")
             if artifact_type and artifact_value and artifact_type in FEATURE_RULES:
+                if artifact_type == "domain" and not _is_valid_infra_domain(str(artifact_value)):
+                    continue
                 add_feature(features, artifact_type, artifact_value, source_hint)
             continue
         if isinstance(value, list):
@@ -252,6 +272,39 @@ def extract_features(entity: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
             continue
         if "sources" in key and isinstance(value, str):
             src = value
+
+        # Structured provenance-aware IOC extraction from scalar field values
+        for match in HASH_RE.findall(value_text):
+            add_feature(features, "hash", match, src)
+        for match in PDB_RE.findall(value_text):
+            add_pdb_features(features, match, src)
+        for match in MUTEX_RE.findall(value_text):
+            add_feature(features, "mutex", match, src)
+        for match in CONFIG_TEXT_RE.findall(value_text):
+            if not is_common(match):
+                add_feature(features, "config", match, src)
+
+        skip_infra = any(marker in key for marker in _SKIP_INFRA_KEY_MARKERS)
+        if not skip_infra:
+            for match in URL_RE.findall(value_text):
+                host = _url_hostname(match)
+                if host and not _is_valid_infra_domain(host) and not IP_RE.fullmatch(host):
+                    continue
+                add_feature(features, "url", match, src)
+                try:
+                    # Extract URI path only from the path portion after host
+                    path_part = re.sub(r"^https?://[^/?#]+", "", match, flags=re.I).split("?", 1)[0].split("#", 1)[0]
+                    if path_part and len(path_part) >= 4 and PATH_RE.fullmatch(path_part):
+                        add_feature(features, "uri_path", path_part, src)
+                except Exception:
+                    pass
+            for match in IP_RE.findall(value_text):
+                parts = match.split(".")
+                if all(0 <= int(p) <= 255 for p in parts):
+                    add_feature(features, "ip", match, src)
+            for match in DOMAIN_RE.findall(value_text):
+                if _is_valid_infra_domain(match):
+                    add_feature(features, "domain", match, src)
 
         if any(k in key for k in ("cert", "certificate", "sha1_fingerprint", "fingerprint_sha1")):
             if len(norm(value_text)) >= 16 and not is_common(value_text):

@@ -53,7 +53,6 @@
     <link rel="stylesheet" href="chart-creator.css?v=1">
     <link rel="stylesheet" href="dashboard-charts.css?v=1">
     <link rel="stylesheet" href="ransomware-monitor.css?v=6">
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
 </head>
 
 
@@ -1883,153 +1882,7 @@
 
 
 
-            <div id="mantis-ai-pane" class="mantis-ai-page dark-scroll" style="display: none;">
-
-                <section class="mantis-ai-search-card">
-
-                    <div class="mantis-ai-brand">
-
-                        <i class="fa-solid fa-wand-magic-sparkles"></i>
-
-                        <div>
-
-                            <h1>MANTIS AI</h1>
-
-                            <p>Threat intelligence search and reasoning</p>
-
-                        </div>
-
-                    </div>
-
-                    <div class="mantis-ai-tabs" id="mantis-ai-search-tabs">
-
-                        <button type="button" class="active" data-ai-search-kind="auto"><i class="fa-solid fa-bolt"></i>
-
-                            Auto</button>
-
-                        <button type="button" data-ai-search-kind="hash"><i class="fa-solid fa-hashtag"></i>
-
-                            Hash</button>
-
-                        <button type="button" data-ai-search-kind="domain"><i class="fa-solid fa-globe"></i>
-
-                            Domain</button>
-
-                        <button type="button" data-ai-search-kind="ip"><i class="fa-solid fa-location-crosshairs"></i>
-
-                            IP</button>
-
-                        <button type="button" data-ai-search-kind="url"><i class="fa-solid fa-link"></i> URL</button>
-
-                        <button type="button" data-ai-search-kind="keyword"><i class="fa-solid fa-magnifying-glass"></i>
-
-                            Keyword</button>
-
-                    </div>
-
-                    <div class="mantis-ai-search-box">
-
-                        <i class="fa-solid fa-fingerprint"></i>
-
-                        <textarea id="mantis-ai-search-input" rows="3"
-
-                            placeholder="Hash, domain, IP, URL, malware family, threat actor, campaign, TTP, or multiple same-type IoCs"></textarea>
-
-                        <button type="button" id="mantis-ai-search-run" class="btn-primary"><i
-
-                                class="fa-solid fa-magnifying-glass"></i> Search</button>
-
-                    </div>
-
-                    <div class="mantis-ai-options">
-
-                        <label><input type="checkbox" id="mantis-ai-auto-summary" checked> Summarize</label>
-
-                        <label><input type="checkbox" id="mantis-ai-auto-pivots" checked> Pivots</label>
-
-                        <label><input type="checkbox" id="mantis-ai-auto-panel" checked> Open panel</label>
-
-                    </div>
-
-                </section>
-
-                <section class="mantis-ai-workflows">
-
-                    <button type="button" data-mantis-ai-workflow="assist">
-
-                        <i class="fa-solid fa-comments"></i>
-
-                        <span>Assist</span>
-
-                    </button>
-
-                    <button type="button" data-mantis-ai-workflow="summarize">
-
-                        <i class="fa-solid fa-list-check"></i>
-
-                        <span>Summarize Findings</span>
-
-                    </button>
-
-                    <button type="button" data-mantis-ai-workflow="pivots">
-
-                        <i class="fa-solid fa-code-branch"></i>
-
-                        <span>Recommend Pivots</span>
-
-                    </button>
-
-                    <button type="button" data-mantis-ai-workflow="compare">
-
-                        <i class="fa-solid fa-code-compare"></i>
-
-                        <span>Compare Relationship</span>
-
-                    </button>
-
-                    <button type="button" data-mantis-ai-workflow="attribution">
-
-                        <i class="fa-solid fa-scale-balanced"></i>
-
-                        <span>Attribution</span>
-
-                    </button>
-
-                    <button type="button" data-mantis-ai-workflow="agent">
-
-                        <i class="fa-solid fa-route"></i>
-
-                        <span>Agent Investigation</span>
-
-                    </button>
-
-                    <button type="button" data-mantis-ai-workflow="report">
-
-                        <i class="fa-solid fa-file-lines"></i>
-
-                        <span>Draft Report</span>
-
-                    </button>
-
-                </section>
-
-                <section class="mantis-ai-context">
-
-                    <div>
-
-                        <h3>Current Investigation</h3>
-
-                        <p id="mantis-ai-context-text">No active evidence loaded.</p>
-
-                    </div>
-
-                    <button type="button" id="mantis-ai-open-panel" class="btn-secondary"><i
-
-                            class="fa-solid fa-up-right-from-square"></i> Open AI Panel</button>
-
-                </section>
-
-            </div>
+            
 
 
 
@@ -4790,7 +4643,7 @@
 
                                         <div>
 
-                                            <div class="tg-mode-name">Mode A &mdash; Native</div>
+                                            <div class="tg-mode-name">Mode A &mdash; Native (Disabled)</div>
 
                                             <div class="tg-mode-meta">User API + Message Explorer</div>
 
@@ -4798,7 +4651,7 @@
 
                                     </div>
 
-                                    <div class="tg-mode-desc">Uses your MTProto account to send /start, then the bot token forwards target-chat messages into MANTIS.</div>
+                                    <div class="tg-mode-desc">Active C2 bot interference (deleteWebhook / /start / probing) is disabled. Use passive modes instead.</div>
 
                                 </label>
 
@@ -5785,6 +5638,7 @@
     <script src="startup-loader.js"></script>
     <script src="top-nav.js?v=34"></script>
     <script src="ti-cases.js?v=2"></script>
+    <script src="app-utils.js?v=1"></script>
     <script src="app.js?v=100"></script>
 
     <script src="infra-hunt.js?v=11"></script>
@@ -5810,7 +5664,6 @@
     <script src="dashboard-charts.js?v=1"></script>
     <script src="chart-creator.js?v=1"></script>
     <script src="html2canvas.min.js"></script>
-    <script src="world-map-data.js?v=1"></script>
     <script src="mapchart-draw.js?v=10"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
     <script src="markdown-draw.js?v=5"></script>
