@@ -7350,8 +7350,10 @@ def binary_lab_create_case(job_id: str, payload: dict = None):
 # Domain routers extracted in Phase 6 (Malware Repository & Credential Stealer)
 from routers.malware_db_routes import build_router as build_malware_db_router
 from routers.credential_stealer_routes import build_router as build_credential_stealer_router
+from routers.api_catalog_routes import build_router as build_api_catalog_router
 app.include_router(build_malware_db_router(get_current_user, require_admin_user))
 app.include_router(build_credential_stealer_router(get_current_user, require_admin_user))
+app.include_router(build_api_catalog_router(app))
 
 
 # Mount frontend static files as fallback route (must remain at the end of the file)

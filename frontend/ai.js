@@ -2856,27 +2856,55 @@
     }
 
     function updateStatusBadge() {
-        const pill = document.getElementById('ai-status-pill');
-        if (!pill) return;
         const s = state.settings || {};
         const isReady = Boolean(s.available);
-        const verStatus = (s.verification && s.verification.status) || 'unverified';
-        if (isReady) {
-            pill.className = 'free-card-count';
-            pill.style.borderColor = '';
-            pill.style.color = '';
-            pill.style.background = '';
-            const provName = s.provider_label || s.provider || 'Configured';
-            const modelName = s.model || '';
-            const stateText = verStatus === 'verified' ? 'AI Verified' : 'AI Configured (Unverified)';
-            const icon = verStatus === 'verified' ? 'fa-circle-check' : 'fa-circle-dot';
-            pill.innerHTML = `<i class="fa-solid ${icon}" style="font-size: 10px; margin-right: 4px;"></i> ${stateText} (${escapeHtml(provName)}${modelName ? ' · ' + escapeHtml(modelName) : ''})`;
-        } else {
-            pill.className = 'free-card-count';
-            pill.style.borderColor = 'rgba(255,255,255,0.15)';
-            pill.style.color = '#94a3b8';
-            pill.style.background = 'rgba(255,255,255,0.05)';
-            pill.innerHTML = '<i class="fa-solid fa-circle-exclamation" style="font-size: 10px; margin-right: 4px;"></i> Not Configured';
+        const ver = s.verification || {};
+        const verStatus = ver.status || 'unverified';
+
+        const provEl = document.getElementById('ai-ov-provider');
+        const modelEl = document.getElementById('ai-ov-model');
+        const connEl = document.getElementById('ai-status-pill');
+        const authEl = document.getElementById('ai-ov-auth');
+
+        if (provEl) {
+            provEl.textContent = isReady ? (s.provider_label || s.provider || 'Configured') : 'Not configured';
+        }
+        if (modelEl) {
+            modelEl.textContent = (isReady && s.model) ? s.model : '—';
+        }
+        if (connEl) {
+            if (!isReady) {
+                connEl.className = 'ai-ov-status neutral';
+                connEl.innerHTML = '<i class="fa-regular fa-circle" aria-hidden="true"></i> Not Configured';
+            } else if (verStatus === 'verified') {
+                const ms = ver.latency_ms ? ` · ${ver.latency_ms}ms` : '';
+                connEl.className = 'ai-ov-status verified';
+                connEl.innerHTML = `<i class="fa-solid fa-circle-check" aria-hidden="true"></i> Verified${ms}`;
+            } else if (verStatus === 'failed') {
+                connEl.className = 'ai-ov-status failed';
+                connEl.innerHTML = '<i class="fa-solid fa-circle-xmark" aria-hidden="true"></i> Failed';
+            } else {
+                connEl.className = 'ai-ov-status warning';
+                connEl.innerHTML = '<i class="fa-solid fa-circle-dot" aria-hidden="true"></i> Configured (Unverified)';
+            }
+        }
+        if (authEl) {
+            const activeMeta = Array.isArray(s.providers)
+                ? s.providers.find((p) => p.id === s.provider)
+                : null;
+            if (!isReady || !activeMeta) {
+                authEl.textContent = '—';
+            } else if (activeMeta.requires_oauth) {
+                const acct = activeMeta.account_status || {};
+                authEl.textContent = acct.connected ? (acct.email || 'OAuth Connected') : 'OAuth Disconnected';
+            } else if (activeMeta.requires_executable) {
+                const exe = activeMeta.executable_status || {};
+                authEl.textContent = exe.executable_found ? 'CLI Detected' : 'CLI Not Found';
+            } else if (activeMeta.category === 'local') {
+                authEl.textContent = s.api_key_set ? 'Local · Token Set' : 'Local Runtime';
+            } else {
+                authEl.textContent = s.api_key_set ? 'API Key Encrypted' : 'No API Key';
+            }
         }
     }
 
@@ -2899,32 +2927,37 @@
         if (!settings || document.getElementById('mantis-ai-settings')) return;
 
         settings.innerHTML = `
-            <div class="settings-free-card">
-                <div class="free-card-header">
-                    <div class="free-card-title">
-                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+            <div id="mantis-ai-settings" class="ai-workbench">
+                <header class="ai-workbench-header">
+                    <div class="ai-workbench-title">
+                        <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
                         <div>
-                            <h4>MANTIS AI Engine</h4>
-                            <p>Unified provider configuration for MANTIS AI investigations, CTI briefs, YARA assistance, reporting, and Binary Analysis Lab.</p>
+                            <h3>MANTIS AI Settings</h3>
+                            <p>Configure the active inference engine used across investigations, CTI briefs, YARA assistance, reporting, and Binary Analysis Lab.</p>
                         </div>
                     </div>
-                    <span id="ai-status-pill" class="free-card-count">
-                        <i class="fa-solid fa-circle-exclamation" style="font-size: 10px; margin-right: 4px;"></i> Not Configured
-                    </span>
-                </div>
-            </div>
+                </header>
 
-            <div id="mantis-ai-settings" class="ai-settings-card">
-                <div class="ai-settings-card-header">
-                    <div class="ai-settings-card-title">
-                        <i class="fa-solid fa-sliders"></i>
-                        <div>
-                            <h4>Provider &amp; Model Configuration</h4>
-                            <p>Each provider stores its configuration and encrypted credentials independently on the server.</p>
-                        </div>
+                <div class="ai-engine-overview" id="ai-engine-overview" aria-label="Active AI Engine Status">
+                    <div class="ai-ov-item">
+                        <span class="ai-ov-label">Active Provider</span>
+                        <span class="ai-ov-value" id="ai-ov-provider">Not configured</span>
+                    </div>
+                    <div class="ai-ov-item">
+                        <span class="ai-ov-label">Active Model</span>
+                        <span class="ai-ov-value ai-mono-val" id="ai-ov-model">—</span>
+                    </div>
+                    <div class="ai-ov-item">
+                        <span class="ai-ov-label">Connection</span>
+                        <span class="ai-ov-status neutral" id="ai-status-pill"><i class="fa-regular fa-circle" aria-hidden="true"></i> Not Configured</span>
+                    </div>
+                    <div class="ai-ov-item">
+                        <span class="ai-ov-label">Authentication</span>
+                        <span class="ai-ov-value" id="ai-ov-auth">—</span>
                     </div>
                 </div>
-                <div id="mantis-ai-provider-mount"></div>
+
+                <div id="mantis-ai-provider-mount" class="ai-workbench-body"></div>
             </div>
         `;
 

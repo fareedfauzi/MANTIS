@@ -1,0 +1,367 @@
+/* ==========================================================================
+   MANTIS — API Endpoints Directory Page
+   ========================================================================== */
+
+#api-endpoints-pane {
+    padding: 20px 24px 40px;
+    max-width: 1440px;
+    margin: 0 auto;
+    color: var(--text-main);
+}
+
+.apic-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    margin-bottom: 18px;
+}
+
+.apic-title-wrap h2 {
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--text-main);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+}
+
+.apic-title-wrap h2 i {
+    color: var(--accent);
+}
+
+.apic-subtitle {
+    font-size: 13px;
+    color: var(--text-muted);
+    max-width: 740px;
+    line-height: 1.5;
+}
+
+.apic-header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.apic-link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-light);
+    background: var(--bg-card);
+    color: var(--text-main);
+    text-decoration: none;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.apic-link-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.apic-info-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+}
+
+.apic-stat-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+}
+
+.apic-stat-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+}
+
+.apic-stat-value {
+    font-size: 14px;
+    font-family: var(--font-mono);
+    color: var(--text-main);
+    word-break: break-all;
+}
+
+.apic-stat-note {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 4px;
+}
+
+.apic-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
+}
+
+.apic-search-box {
+    flex: 1 1 280px;
+    position: relative;
+}
+
+.apic-search-box i {
+    position: absolute;
+    left: 11px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-muted);
+    font-size: 13px;
+}
+
+.apic-search-input {
+    width: 100%;
+    padding: 8px 12px 8px 34px;
+    border-radius: 8px;
+    border: 1px solid var(--border-light);
+    background: var(--bg-main);
+    color: var(--text-main);
+    font-size: 13px;
+}
+
+.apic-search-input:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.apic-select {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border-light);
+    background: var(--bg-main);
+    color: var(--text-main);
+    font-size: 13px;
+    min-width: 170px;
+}
+
+.apic-method-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.apic-pill {
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-light);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 12px !important;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.apic-pill.active,
+.apic-pill:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: rgba(255, 204, 0, 0.08);
+}
+
+.apic-count-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.apic-group {
+    margin-bottom: 18px;
+}
+
+.apic-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.apic-group-count {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+}
+
+.apic-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 6px;
+    overflow: hidden;
+    transition: border-color 0.15s ease;
+}
+
+.apic-card:hover {
+    border-color: var(--border-light);
+}
+
+.apic-card-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    cursor: pointer;
+    flex-wrap: wrap;
+}
+
+.apic-method {
+    display: inline-block;
+    min-width: 60px;
+    text-align: center;
+    padding: 3px 8px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+}
+
+.apic-method-GET { background: rgba(46, 213, 115, 0.14); color: #2ed573; border: 1px solid rgba(46, 213, 115, 0.35); }
+.apic-method-POST { background: rgba(56, 189, 248, 0.14); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
+.apic-method-PUT { background: rgba(245, 158, 11, 0.14); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35); }
+.apic-method-PATCH { background: rgba(168, 85, 247, 0.16); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.35); }
+.apic-method-DELETE { background: rgba(255, 71, 87, 0.14); color: #ff4757; border: 1px solid rgba(255, 71, 87, 0.35); }
+
+.apic-path {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--text-main);
+    word-break: break-all;
+}
+
+.apic-summary {
+    flex: 1 1 200px;
+    font-size: 12px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.apic-auth-badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border-light);
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.apic-auth-admin { color: #ff6b81; border-color: rgba(255, 71, 87, 0.35); background: rgba(255, 71, 87, 0.08); }
+.apic-auth-agent_token { color: var(--accent); border-color: rgba(255, 204, 0, 0.35); background: rgba(255, 204, 0, 0.08); }
+.apic-auth-public { color: #2ed573; border-color: rgba(46, 213, 115, 0.35); background: rgba(46, 213, 115, 0.08); }
+
+.apic-row-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.apic-mini-btn {
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-light);
+    background: var(--bg-main);
+    color: var(--text-muted);
+    font-size: 11px !important;
+    cursor: pointer;
+}
+
+.apic-mini-btn:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+.apic-card-body {
+    display: none;
+    padding: 12px 14px 14px;
+    border-top: 1px solid var(--border);
+    background: rgba(6, 10, 18, 0.55);
+}
+
+.apic-card.open .apic-card-body {
+    display: block;
+}
+
+.apic-desc {
+    font-size: 12.5px;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+    line-height: 1.5;
+}
+
+.apic-sub-heading {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--accent);
+    margin: 10px 0 6px;
+}
+
+.apic-params-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    margin-bottom: 8px;
+}
+
+.apic-params-table th,
+.apic-params-table td {
+    text-align: left;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border);
+}
+
+.apic-params-table th {
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+.apic-code {
+    background: var(--bg-main);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: #e2e8f0;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.apic-empty {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--text-muted);
+    background: var(--bg-card);
+    border: 1px dashed var(--border-light);
+    border-radius: 10px;
+}

@@ -315,9 +315,11 @@ class TestMantisAIProviderUI(unittest.TestCase):
             self.assertEqual(server_after_ti_save.get("provider"), "ollama")
             self.assertEqual(server_after_ti_save.get("model"), "llama3.2-mock")
 
-            # 6. Clear Key on OpenAI clears ONLY OpenAI
+            # 6. Clear Key on OpenAI clears ONLY OpenAI (two-step inline confirmation)
             page.locator('#settings-ai-mount .ai-category-pill[data-category="api_key"]').click()
             page.click("#ai-btn-clear-key")
+            page.locator("#ai-btn-clear-key-confirm").wait_for(state="visible", timeout=5000)
+            page.click("#ai-btn-clear-key-confirm")
             page.locator("#ai-action-status.success").wait_for(state="visible", timeout=10000)
             self.assertEqual(page.locator("#ai-btn-clear-key").count(), 0)
             self.assertEqual(page.input_value("#ai-key"), "")
@@ -363,6 +365,7 @@ class TestMantisAIProviderUI(unittest.TestCase):
             self.assertEqual(page.locator("#ai-oauth-row").count(), 1)
             self.assertEqual(page.locator("#ai-oauth-badge").get_attribute("data-connected"), "false")
             self.assertTrue(page.locator("#ai-btn-oauth-disconnect").is_disabled())
+            page.locator("#ai-account-unavailable summary").click()
             unavail_txt = page.locator("#ai-account-unavailable").inner_text()
             self.assertIn("Claude", unavail_txt)
             self.assertIn("Qwen", unavail_txt)

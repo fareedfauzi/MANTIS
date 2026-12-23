@@ -790,6 +790,7 @@ document.addEventListener('DOMContentLoaded', () => {
         'intel-reports-pane',
         'opendir-pane',
         'discord-c2-pane',
+        'api-endpoints-pane',
         'hunting-library-pane',
         'ti-cases-pane',
         'infra-pivoting-pane',
@@ -1913,13 +1914,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // Only the chosen source keeps an active key field; with nothing chosen both stay disabled.
     const syncXProviderFields = () => {
         const chosen = xProviderValue();
+        const visibleSource = chosen || 'twitterapi';
         document.querySelectorAll('.x-source-field').forEach(field => {
-            const active = field.dataset.xSource === chosen;
-            field.classList.toggle('is-inactive', !active);
+            const isVisible = field.dataset.xSource === visibleSource;
+            field.hidden = !isVisible;
+            field.classList.toggle('is-inactive', false);
             const input = field.querySelector('input');
-            if (input) input.disabled = !active;
+            if (input) input.disabled = false;
             const eye = field.querySelector('.btn-toggle-key-mask');
-            if (eye) eye.hidden = !active;
+            if (eye) eye.hidden = false;
         });
         const clearBtn = document.getElementById('x-source-clear');
         if (clearBtn) clearBtn.hidden = !chosen;
@@ -2291,173 +2294,41 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
 
-    const updateApiCardStates = () => {
-        let configuredCount = 0;
-        document.querySelectorAll('#settings-view .form-group').forEach(group => {
-            const inputs = group.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]), textarea');
-            if (!inputs.length) return;
-            const hasKey = Array.from(inputs).some(i => !!(i.value || '').trim());
-            group.classList.toggle('has-key', hasKey);
-            const dot = group.querySelector('.api-card-status-dot');
-            if (dot) {
-                dot.title = hasKey ? 'Configured' : 'Not configured';
+    const updateApiCardStates = (opts) => {
+        if (window.MantisApiKeysUI) {
+            if (opts && opts.fromInput) {
+                window.MantisApiKeysUI.refreshAllCardVisuals({ refilter: false });
+            } else {
+                window.MantisApiKeysUI.captureSavedSnapshot();
             }
-            if (hasKey && group.classList.contains('api-key-card')) {
-                configuredCount++;
-            }
-        });
+        }
         const reposBox = document.getElementById('github-repos-box');
         const reposInput = document.getElementById('github-repos');
         if (reposBox && reposInput) reposBox.classList.toggle('has-key', !!(reposInput.value || '').trim());
-
-        const countBadge = document.getElementById('api-count-configured');
-        if (countBadge) countBadge.textContent = configuredCount;
-        const unconfiguredBadge = document.getElementById('api-count-not-configured');
-        if (unconfiguredBadge) unconfiguredBadge.textContent = document.querySelectorAll('#settings-section-api .api-key-card:not(.has-key)').length;
-        filterApiCards();
     };
 
-    const initApiSettingsInteractions = () => {
-        const searchInput = document.getElementById('api-keys-search-input');
-        const searchClear = document.getElementById('api-keys-search-clear');
-        const filterPills = document.querySelectorAll('.api-filter-pill');
-        const cards = document.querySelectorAll('#settings-section-api .api-key-card');
-        const countAll = document.getElementById('api-count-all');
+    const filterApiCards = () => window.MantisApiKeysUI?.applyFilters?.();
 
-        if (countAll && cards.length) {
-            countAll.textContent = cards.length;
-        }
-
-        // Dynamically compute category counts
-        ['hash', 'domain', 'ip', 'url', 'infra', 'keyword'].forEach(t => {
-            const badge = document.querySelector(`.api-filter-pill[data-filter="${t}"] .filter-count`);
-            if (badge) {
-                badge.textContent = Array.from(cards).filter(c => (c.dataset.types || '').toLowerCase().includes(t)).length;
-            }
-        });
-
-        let currentFilter = 'all';
-        let currentQuery = '';
-
-        const filterCards = () => {
-            cards.forEach(card => {
-                const hasKey = card.classList.contains('has-key');
-                const provider = (card.dataset.provider || '').toLowerCase();
-                const types = (card.dataset.types || '').toLowerCase();
-                const labelText = Array.from(card.querySelectorAll('label')).map(l => l.textContent || '').join(' ').toLowerCase();
-
-                let matchesFilter = true;
-                if (currentFilter === 'configured') {
-                    matchesFilter = hasKey;
-                } else if (currentFilter === 'not-configured') {
-                    matchesFilter = !hasKey;
-                } else if (currentFilter !== 'all') {
-                    matchesFilter = types.includes(currentFilter);
-                }
-
-                let matchesQuery = true;
-                if (currentQuery) {
-                    matchesQuery = provider.includes(currentQuery) ||
-                                   types.includes(currentQuery) ||
-                                   labelText.includes(currentQuery);
-                }
-
-                card.style.display = (matchesFilter && matchesQuery) ? '' : 'none';
-            });
-        };
-
-        if (searchInput) {
-            searchInput.addEventListener('input', (e) => {
-                currentQuery = e.target.value.trim().toLowerCase();
-                if (searchClear) searchClear.style.display = currentQuery ? 'block' : 'none';
-                filterCards();
-            });
-        }
-
-        if (searchClear) {
-            searchClear.addEventListener('click', () => {
-                if (searchInput) {
-                    searchInput.value = '';
-                    currentQuery = '';
-                    searchClear.style.display = 'none';
-                    filterCards();
-                    searchInput.focus();
-                }
-            });
-        }
-
-        filterPills.forEach(pill => {
-            pill.addEventListener('click', () => {
-                filterPills.forEach(p => p.classList.remove('active'));
-                pill.classList.add('active');
-                currentFilter = (pill.dataset.filter || 'all').toLowerCase();
-                filterCards();
-            });
-        });
-
-        document.querySelectorAll('#settings-section-api .btn-toggle-key-mask').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.preventDefault();
-                const input = btn.closest('.api-input-wrapper')?.querySelector('input');
-                if (!input) return;
-                const isPassword = input.type === 'password';
-                input.type = isPassword ? 'text' : 'password';
-                const icon = btn.querySelector('i');
-                if (icon) {
-                    icon.className = isPassword ? 'fa-regular fa-eye-slash' : 'fa-regular fa-eye';
-                }
-            });
-        });
-        return filterCards;
-    };
-    const filterApiCards = initApiSettingsInteractions();
-    document.querySelectorAll('#settings-view .form-group input, #settings-view .form-group textarea').forEach(input => {
-
-
-
-        input.addEventListener('input', () => {
-
-
-
-            const group = input.closest('.form-group');
-
-
-
-            if (group) {
-                group.classList.toggle('has-key', !!(input.value || '').trim());
-                updateApiCardStates();
-            }
-
-
-
-        });
-
-
-
-    });
-
-
-
-    document.getElementById('github-repos')?.addEventListener('input', updateApiCardStates);
+    document.getElementById('github-repos')?.addEventListener('input', () => updateApiCardStates({ fromInput: true }));
     xProviderRadios().forEach(radio => radio.addEventListener('change', () => {
         syncXProviderFields();
-        updateApiCardStates();
+        updateApiCardStates({ fromInput: true });
     }));
+    [['twitter-key', 'twitterapi'], ['x-official-key', 'x_official']].forEach(([inputId, val]) => {
+        document.getElementById(inputId)?.addEventListener('input', (e) => {
+            if ((e.target.value || '').trim() && !xProviderValue()) {
+                const r = xProviderRadios().find(rad => rad.value === val);
+                if (r) { r.checked = true; syncXProviderFields(); }
+            }
+        });
+    });
     document.getElementById('x-source-clear')?.addEventListener('click', () => {
         xProviderRadios().forEach(radio => { radio.checked = false; });
         syncXProviderFields();
-        updateApiCardStates();
+        updateApiCardStates({ fromInput: true });
     });
 
-
-
     updateApiCardStates();
-
-
-
-
-
-
 
     const SETTINGS_TITLES = {
         ai: 'Settings - MANTIS AI',
@@ -3144,6 +3015,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (mispVerifySslInput) localStorage.setItem('ioc_misp_verify_ssl', mispVerifySslInput.checked ? 'true' : 'false');
 
+            if (window.MantisApiKeysUI && typeof window.MantisApiKeysUI.saveMwdbConfigIfDirty === 'function') {
+                window.MantisApiKeysUI.saveMwdbConfigIfDirty().then((mwRes) => {
+                    if (mwRes && !mwRes.ok) {
+                        showNotification(mwRes.error || 'Failed to save MWDB configuration', 'error');
+                    } else {
+                        window.MantisApiKeysUI.captureSavedSnapshot();
+                    }
+                });
+            }
             showNotification('Settings saved successfully!');
             const saveFeedback = document.getElementById('api-save-feedback'); if (saveFeedback) { saveFeedback.style.display = 'inline-flex'; setTimeout(() => { saveFeedback.style.display = 'none'; }, 3500); }
 
@@ -15225,6 +15105,21 @@ const KEY_STORE = {
                 tabTitle.textContent = 'Discord C2 Dump';
                 currentViewIsAuxiliary = true;
                 window.initDiscordC2Dump?.();
+                return;
+
+            } else if (currentTab === 'api-endpoints') {
+                if (searchContainer) searchContainer.style.display = 'none';
+                if (sourceSelectorPanel) sourceSelectorPanel.style.display = 'none';
+                if (resultsContainer) resultsContainer.style.display = 'none';
+                if (headerActions) headerActions.style.display = 'none';
+                if (contentHeader) contentHeader.style.display = 'none';
+                hideResultsNavigation();
+                hideAuxiliaryPanes();
+                const pane = document.getElementById('api-endpoints-pane');
+                if (pane) pane.style.display = 'block';
+                tabTitle.textContent = 'API Endpoints';
+                currentViewIsAuxiliary = true;
+                window.initApiEndpoints?.();
                 return;
 
             } else if (currentTab === 'opendir') {

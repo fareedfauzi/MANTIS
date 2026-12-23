@@ -4,13 +4,13 @@
  *
  * Guarantees:
  * - Single source of truth driven by backend provider metadata (4 categories: api_key, local, cli, account).
- * - Displays ONLY fields relevant to the selected provider.
- * - Keeps per-provider configurations and unsaved edits independently; switching categories/providers
- *   or settings tabs never wipes saved configs or leaks credentials across providers.
- * - Never writes API keys or AI settings to localStorage/sessionStorage.
- * - Strictly separates Save Settings, Test Connection, Discover Models, Connect Account,
- *   Disconnect Account, and Clear Key (testing or connecting never silently mutates saved config).
- * - Clearly separates Account Auth Status, Executable Availability, and Verified Inference Status.
+ * - Progressive disclosure: shows only fields relevant to the selected provider; collapses advanced parameters
+ *   and OAuth explanations by default.
+ * - Logical configuration flow: Category -> Provider -> Connection -> Model -> Advanced -> Actions.
+ * - Keeps per-provider configurations and unsaved edits independently in memory (never touches localStorage).
+ * - Preserves focus and input state via targeted in-place DOM updates; prevents duplicate async submissions.
+ * - Strictly separates Save Settings, Test Connection, Discover Models, Connect/Disconnect, Discard, and
+ *   two-step confirmed Clear Key.
  */
 (function () {
     'use strict';
@@ -22,6 +22,12 @@
         { id: 'cli', label: 'CLI Tools' },
         { id: 'account', label: 'Account / OAuth' },
     ];
+    const CATEGORY_ICONS = {
+        api_key: 'fa-key',
+        local: 'fa-server',
+        cli: 'fa-terminal',
+        account: 'fa-user-shield',
+    };
 
     function esc(value) {
         return String(value == null ? '' : value)
@@ -92,6 +98,11 @@
         let useMantisAi = showInheritToggle ? true : false;
         let dirty = false;
         let exeProbeTimer = null;
+        let busyAction = null; // 'save' | 'test' | 'discover' | 'clear_key' | 'oauth' | null
+        let keyRevealed = false;
+        let confirmingClearKey = false;
+        let advancedOpen = false;
+        let modelFilterQuery = '';
 
         // Per-provider independent in-memory drafts (never touches localStorage)
         const drafts = {};
@@ -148,6 +159,46 @@
             return drafts[pid];
         }
 
+        function isCurrentProviderModified() {
+            if (showInheritToggle && serverState && typeof serverState.use_mantis_ai === 'boolean') {
+                if (useMantisAi !== Boolean(serverState.use_mantis_ai)) return true;
+                if (useMantisAi) return false;
+            }
+            const meta = getProviderMeta(selectedProvider);
+            const saved = getSavedConfig(selectedProvider);
+            const draft = getProviderDraft(selectedProvider);
+            if ((serverState && serverState.provider) !== selectedProvider && saved.saved) {
+                return true;
+            }
+            if ((draft.model || '').trim() !== (saved.model || '').trim()) return true;
+            if (meta && meta.requires_endpoint && (draft.endpoint || '').trim() !== (saved.endpoint || '').trim()) return true;
+            if (meta && meta.requires_executable && (draft.executable_path || '').trim() !== (saved.executable_path || '').trim()) return true;
+            if (meta && meta.accepts_api_key && draft.api_key_dirty && (draft.api_key || '').trim() !== (saved.api_key_set ? MASK : '')) return true;
+            if (showAdvancedLimits) {
+                if ((Number(draft.timeout_seconds) || 30) !== (Number(saved.timeout_seconds) || 30)) return true;
+                if ((Number(draft.max_output_tokens) || 2200) !== (Number(saved.max_output_tokens) || 2200)) return true;
+            }
+            return dirty;
+        }
+
+        function canDiscoverModels(meta, draft, savedCfg) {
+            if (!meta || !meta.supports_model_discovery) return { ok: false, reason: 'Model discovery is not supported for this provider.' };
+            if (meta.requires_endpoint && !(draft.endpoint || '').trim()) {
+                return { ok: false, reason: 'Enter an Endpoint URL in Connection Configuration first.' };
+            }
+            if (meta.accepts_api_key && meta.api_key_required) {
+                const rawKey = (draft.api_key || '').trim();
+                const hasKey = Boolean(savedCfg.api_key_set && !draft.api_key_dirty) || Boolean(rawKey && rawKey !== MASK);
+                if (!hasKey) {
+                    return { ok: false, reason: 'Enter an API Key in Connection Configuration first.' };
+                }
+            }
+            if (meta.requires_oauth && !(meta.account_status && meta.account_status.connected)) {
+                return { ok: false, reason: 'Connect your account first to discover models.' };
+            }
+            return { ok: true, reason: '' };
+        }
+
         function captureCurrentDomIntoDraft() {
             if (!container || !selectedProvider) return;
             const d = getProviderDraft(selectedProvider);
@@ -160,15 +211,14 @@
             if (epEl) d.endpoint = epEl.value;
             if (modelEl) d.model = modelEl.value;
             if (exeEl) d.executable_path = exeEl.value;
-            if (keyEl) {
-                d.api_key = keyEl.value;
-            }
+            if (keyEl) d.api_key = keyEl.value;
             if (timeoutEl) d.timeout_seconds = Number(timeoutEl.value) || 30;
             if (maxTokEl) d.max_output_tokens = Number(maxTokEl.value) || 2200;
         }
 
         function syncFromServer(data, opts) {
             const forceReset = Boolean(opts && opts.forceReset);
+            const skipRender = Boolean(opts && opts.skipRender);
             serverState = data || {};
             if (showInheritToggle && typeof serverState.use_mantis_ai === 'boolean') {
                 if (!dirty || forceReset) {
@@ -182,34 +232,37 @@
                 selectedProvider = meta ? meta.id : activePid;
                 activeCategory = meta ? meta.category : 'api_key';
                 dirty = false;
+                confirmingClearKey = false;
             } else {
-                // Refresh non-dirty saved configs without overwriting the active provider's unsaved draft
                 Object.keys(drafts).forEach((pid) => {
-                    if (pid !== selectedProvider) {
-                        delete drafts[pid];
-                    }
+                    if (pid !== selectedProvider) delete drafts[pid];
                 });
             }
-            if (container) {
+            if (container && !skipRender) {
                 render();
+            } else if (container && skipRender) {
+                updateDynamicStates();
             }
         }
 
-        function renderVerificationBadge(ver, savedCfg) {
+        function renderVerificationChip(ver, savedCfg, modified) {
+            if (modified) {
+                return `<span class="ai-state-chip modified" data-status="modified"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Unsaved edits — save or re-test</span>`;
+            }
             const status = (ver && ver.status) || 'unverified';
             if (status === 'verified') {
                 const ms = ver.latency_ms ? ` · ${ver.latency_ms}ms` : '';
                 const mod = ver.verified_model ? ` (${esc(ver.verified_model)})` : '';
-                return `<span class="ai-state-chip verified" data-status="verified">Inference: Verified${mod}${ms}</span>`;
+                return `<span class="ai-state-chip verified" data-status="verified"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Verified${mod}${ms}</span>`;
             }
             if (status === 'failed') {
-                const err = ver.error ? ` — ${esc(ver.error.slice(0, 120))}` : '';
-                return `<span class="ai-state-chip failed" data-status="failed">Inference: Verification Failed${err}</span>`;
+                const err = ver.error ? ` — ${esc(ver.error.slice(0, 100))}` : '';
+                return `<span class="ai-state-chip failed" data-status="failed"><i class="fa-solid fa-circle-xmark" aria-hidden="true"></i> Verification Failed${err}</span>`;
             }
             if (savedCfg && savedCfg.saved) {
-                return `<span class="ai-state-chip neutral" data-status="unverified">Inference: Saved (Not Verified)</span>`;
+                return `<span class="ai-state-chip neutral" data-status="unverified"><i class="fa-solid fa-circle-dot" aria-hidden="true"></i> Saved (Not Verified)</span>`;
             }
-            return `<span class="ai-state-chip neutral" data-status="unconfigured">Inference: Not Verified</span>`;
+            return `<span class="ai-state-chip neutral" data-status="unconfigured"><i class="fa-regular fa-circle" aria-hidden="true"></i> Not Configured</span>`;
         }
 
         function renderInheritedBanner() {
@@ -226,17 +279,17 @@
 
             return `
                 <div class="bl-mantis-ai-banner" id="${prefix}-mantis-banner">
-                    <div class="bl-mantis-ai-banner-content" style="width:100%">
-                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+                    <div class="bl-mantis-ai-banner-content">
+                        <div class="ai-inherit-head">
                             <strong>Inheriting MANTIS AI Profile: ${esc(providerLabel)}</strong>
                             <span class="ai-state-chip ${avail ? 'verified' : 'failed'}">${avail ? 'Ready' : 'Incomplete'}</span>
                         </div>
-                        <div style="font-size:12px;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:14px;align-items:center">
+                        <div class="ai-inherit-meta">
                             <span>Model: ${modelText}</span>
                             <span>${detailLine}</span>
-                            ${renderVerificationBadge(ver, { saved: avail })}
+                            ${renderVerificationChip(ver, { saved: avail }, false)}
                         </div>
-                        ${!avail && summary.unavailable_reason ? `<div style="margin-top:6px;font-size:12px;color:#f87171">${esc(summary.unavailable_reason)}</div>` : ''}
+                        ${!avail && summary.unavailable_reason ? `<div class="ai-inherit-error">${esc(summary.unavailable_reason)}</div>` : ''}
                     </div>
                 </div>
             `;
@@ -245,15 +298,14 @@
         function renderExecutableStatus(meta, draft) {
             const st = meta.executable_status || {};
             const customVal = (draft.executable_path || '').trim();
-            // If user edited custom path and hasn't re-validated yet, show current validation state
             const found = Boolean(st.executable_found);
             const pathStr = st.path || st.detected_path || '';
-            const verStr = st.version ? ` (${esc(st.version)})` : '';
+            const verStr = st.version ? ` · ${esc(st.version)}` : '';
             if (found) {
-                return `<div id="${prefix}-exe-status" class="ai-path-status-badge valid" data-exe-valid="true">Executable Found: <code>${esc(pathStr)}</code>${verStr}</div>`;
+                return `<div id="${prefix}-exe-status" class="ai-path-status-badge valid" data-exe-valid="true"><i class="fa-solid fa-circle-check" aria-hidden="true"></i><span>Found: <code>${esc(pathStr)}</code>${verStr}</span></div>`;
             }
             const errMsg = st.error || (customVal ? `Executable not found: ${customVal}` : `${meta.label} executable not found on this host.`);
-            return `<div id="${prefix}-exe-status" class="ai-path-status-badge invalid" data-exe-valid="false">${esc(errMsg)}</div>`;
+            return `<div id="${prefix}-exe-status" class="ai-path-status-badge invalid" data-exe-valid="false"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>${esc(errMsg)}</span></div>`;
         }
 
         function renderOAuthSection(meta) {
@@ -264,20 +316,21 @@
             const hasSavedEmail = Boolean(acct.email);
             const canSignin = acct.interactive_signin_supported !== false;
             const badgeClass = connected && !expired ? 'signed-in' : 'not-signed-in';
-            let badgeText = 'Account Not Connected';
+            const badgeIcon = connected && !expired ? 'fa-circle-check' : 'fa-circle-exclamation';
+            let badgeText = 'Not Connected';
             if (connected && !expired) {
-                badgeText = `Account Connected: ${esc(acct.email || 'ChatGPT Account')}`;
+                badgeText = `Connected as ${esc(acct.email || 'ChatGPT Account')}`;
             } else if (expired && canRefresh) {
-                badgeText = `Session Expired (${esc(acct.email || 'ChatGPT Account')}) — reconnect or test to refresh`;
+                badgeText = `Session expired (${esc(acct.email || 'ChatGPT Account')}) — reconnect or test to refresh`;
             } else if (expired || hasSavedEmail) {
-                badgeText = `Session Expired (${esc(acct.email || 'ChatGPT Account')}) — click Reconnect Account to sign in again`;
+                badgeText = `Session expired (${esc(acct.email || 'ChatGPT Account')}) — sign in again`;
             }
 
             const unavailable = (serverState && serverState.account_unavailable) || [];
             const unavailHtml = unavailable.length
-                ? `<div class="ai-account-unavailable" id="${prefix}-account-unavailable">
-                    <div class="ai-account-unavailable-head">Other consumer OAuth logins are not directly supported:</div>
-                    <ul>
+                ? `<details class="ai-disclosure" id="${prefix}-account-unavailable">
+                    <summary><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Why aren't Claude, Qwen, MiniMax, or Grok listed here?</summary>
+                    <ul class="ai-disclosure-list">
                         ${unavailable.map((item) => `
                             <li>
                                 <strong>${esc(item.label)}:</strong> ${esc(item.reason)}
@@ -285,7 +338,7 @@
                             </li>
                         `).join('')}
                     </ul>
-                </div>`
+                </details>`
                 : '';
 
             return `
@@ -293,21 +346,147 @@
                     <label>Account Authentication</label>
                     <div class="ai-sso-card">
                         <div class="ai-sso-status">
-                            <span id="${prefix}-oauth-badge" class="ai-sso-badge ${badgeClass}" data-connected="${connected ? 'true' : 'false'}">${badgeText}</span>
+                            <span id="${prefix}-oauth-badge" class="ai-sso-badge ${badgeClass}" data-connected="${connected ? 'true' : 'false'}">
+                                <i class="fa-solid ${badgeIcon}" aria-hidden="true"></i> ${badgeText}
+                            </span>
                             ${!canSignin && acct.interactive_signin_reason ? `<div class="ai-capability-note">${esc(acct.interactive_signin_reason)}</div>` : ''}
                         </div>
                         <div class="ai-sso-actions">
-                            <button type="button" id="${prefix}-btn-oauth-connect" class="btn-primary" ${!canSignin ? 'disabled title="' + esc(acct.interactive_signin_reason || 'Unavailable') + '"' : ''}>
+                            <button type="button" id="${prefix}-btn-oauth-connect" class="ai-btn ai-btn-primary" ${(!canSignin || busyAction === 'oauth') ? 'disabled' : ''} ${!canSignin ? 'title="' + esc(acct.interactive_signin_reason || 'Unavailable') + '"' : ''}>
+                                <i class="fa-solid ${busyAction === 'oauth' ? 'fa-spinner fa-spin' : 'fa-arrow-up-right-from-square'}" aria-hidden="true"></i>
                                 ${(connected || hasSavedEmail) ? 'Reconnect Account' : 'Connect Account'}
                             </button>
-                            <button type="button" id="${prefix}-btn-oauth-disconnect" class="btn-secondary" ${!(connected || hasSavedEmail) ? 'disabled' : ''}>
-                                Disconnect Account
+                            <button type="button" id="${prefix}-btn-oauth-disconnect" class="ai-btn ai-btn-ghost" ${!(connected || hasSavedEmail) || busyAction === 'oauth' ? 'disabled' : ''}>
+                                Disconnect
                             </button>
                         </div>
                     </div>
                     ${unavailHtml}
                 </div>
             `;
+        }
+
+        function renderDiscoveredModelsHtml(modelsList, currentModel) {
+            if (!modelsList.length) return '';
+            const q = modelFilterQuery.trim().toLowerCase();
+            const filtered = q ? modelsList.filter((m) => m.toLowerCase().includes(q)) : modelsList;
+            const searchHtml = modelsList.length > 6
+                ? `<div class="ai-discovered-search">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input type="text" id="${prefix}-discovered-filter" class="ai-mono-input" value="${esc(modelFilterQuery)}" placeholder="Filter ${modelsList.length} discovered models…" autocomplete="off">
+                   </div>`
+                : '';
+            return `
+                <div class="ai-discovered-wrap" id="${prefix}-discovered-wrap">
+                    ${searchHtml}
+                    <select id="${prefix}-discovered-select" class="ai-select ai-mono-input ai-discovered-select" aria-label="Discovered models">
+                        <option value="">Select from ${filtered.length}${q ? ` of ${modelsList.length}` : ''} discovered model(s)…</option>
+                        ${filtered.map((m) => `<option value="${esc(m)}" ${m === currentModel ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+                    </select>
+                </div>
+            `;
+        }
+
+        function renderClearKeyControls(savedCfg) {
+            if (!savedCfg.api_key_set) return '';
+            if (confirmingClearKey) {
+                return `
+                    <div class="ai-confirm-inline" id="${prefix}-clear-key-confirm">
+                        <button type="button" id="${prefix}-btn-clear-key-confirm" class="ai-btn ai-btn-danger" ${busyAction === 'clear_key' ? 'disabled' : ''}>
+                            <i class="fa-solid ${busyAction === 'clear_key' ? 'fa-spinner fa-spin' : 'fa-trash-can'}" aria-hidden="true"></i> Confirm Clear
+                        </button>
+                        <button type="button" id="${prefix}-btn-clear-key-cancel" class="ai-btn ai-btn-ghost" ${busyAction === 'clear_key' ? 'disabled' : ''}>Cancel</button>
+                    </div>
+                `;
+            }
+            return `<button type="button" id="${prefix}-btn-clear-key" class="ai-btn ai-btn-ghost ai-clear-key-btn" title="Remove stored encrypted API key for this provider">Clear Key</button>`;
+        }
+
+        function updateDynamicStates() {
+            if (!container || !serverState) return;
+            const meta = getProviderMeta(selectedProvider);
+            if (!meta) return;
+            const savedCfg = getSavedConfig(meta.id);
+            const draft = getProviderDraft(meta.id);
+            const cap = meta.capability || { supported: true, reason: '' };
+            const isRestricted = cap.supported === false;
+            const modified = isCurrentProviderModified();
+
+            // 1. Update footer status strip
+            const statusSlot = container.querySelector(`#${prefix}-footer-status`);
+            if (statusSlot) {
+                const activeServerPid = serverState.provider || '';
+                const isActive = activeServerPid === meta.id && savedCfg.saved;
+                const profileChip = isActive
+                    ? '<span class="ai-state-chip active"><i class="fa-solid fa-bolt" aria-hidden="true"></i> Active Profile</span>'
+                    : (savedCfg.saved
+                        ? '<span class="ai-state-chip neutral">Saved Profile</span>'
+                        : '<span class="ai-state-chip neutral">New Profile</span>');
+                statusSlot.innerHTML = `${profileChip}${renderVerificationChip(savedCfg.verification, savedCfg, modified)}`;
+            }
+
+            // 2. Update Discover Models button gating
+            const discBtn = container.querySelector(`#${prefix}-btn-discover-models`);
+            if (discBtn) {
+                const gate = canDiscoverModels(meta, draft, savedCfg);
+                const isDiscovering = busyAction === 'discover';
+                discBtn.disabled = isDiscovering || !gate.ok;
+                discBtn.title = gate.ok ? 'Fetch available models from this provider' : gate.reason;
+                discBtn.innerHTML = isDiscovering
+                    ? '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Discovering…'
+                    : '<i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Discover Models';
+            }
+
+            // 3. Update Save / Test / Discard buttons
+            const saveBtn = container.querySelector(`#${prefix}-btn-save`);
+            if (saveBtn) {
+                const isSaving = busyAction === 'save';
+                saveBtn.disabled = Boolean(busyAction) || (!useMantisAi && isRestricted);
+                saveBtn.classList.toggle('is-dirty', modified && !isSaving);
+                saveBtn.innerHTML = isSaving
+                    ? '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Saving…'
+                    : (modified ? '<i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Save Changes' : '<i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Save Settings');
+            }
+            const testBtn = container.querySelector(`#${prefix}-btn-test`);
+            if (testBtn) {
+                const isTesting = busyAction === 'test';
+                testBtn.disabled = Boolean(busyAction) || (!useMantisAi && isRestricted);
+                testBtn.innerHTML = isTesting
+                    ? '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Testing…'
+                    : '<i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i> Test Connection';
+            }
+            const discardBtn = container.querySelector(`#${prefix}-btn-discard`);
+            if (discardBtn) {
+                discardBtn.style.display = modified ? 'inline-flex' : 'none';
+                discardBtn.disabled = Boolean(busyAction);
+            }
+
+            // 4. Update Advanced summary preview
+            const advSummaryMeta = container.querySelector(`#${prefix}-adv-meta`);
+            if (advSummaryMeta) {
+                const t = Number(draft.timeout_seconds) || 30;
+                const m = Number(draft.max_output_tokens) || 2200;
+                advSummaryMeta.textContent = `Timeout ${t}s · Max ${m.toLocaleString()} tokens`;
+            }
+        }
+
+        function refreshClearKeySlot() {
+            if (!container) return;
+            const slot = container.querySelector(`#${prefix}-clear-key-slot`);
+            if (!slot) return;
+            const savedCfg = getSavedConfig(selectedProvider);
+            slot.innerHTML = renderClearKeyControls(savedCfg);
+            bindClearKeyEvents();
+        }
+
+        function refreshDiscoveredModelsSlot() {
+            if (!container) return;
+            const slot = container.querySelector(`#${prefix}-discovered-slot`);
+            if (!slot) return;
+            const modelsList = discoveredModels[selectedProvider] || [];
+            const draft = getProviderDraft(selectedProvider);
+            slot.innerHTML = renderDiscoveredModelsHtml(modelsList, draft.model);
+            bindDiscoveredModelEvents();
         }
 
         function render() {
@@ -325,12 +504,14 @@
             const deployment = serverState.deployment || {};
             const isDesktopWorkstation = !deployment.is_server_mode && (deployment.platform === 'windows' || deployment.platform === 'macos');
             const modelsList = discoveredModels[meta.id] || [];
-            const feedback = lastActionFeedback[meta.id] || null;
+            const feedback = lastActionFeedback[useMantisAi ? '__inherited__' : meta.id] || null;
             const activeServerPid = serverState.provider || '';
-            const isActiveSavedProvider = activeServerPid === meta.id && savedCfg.saved;
+            const modified = isCurrentProviderModified();
+            const discGate = canDiscoverModels(meta, draft, savedCfg);
+            const hasConnectionSection = Boolean(meta.requires_endpoint || meta.accepts_api_key || meta.requires_executable || meta.requires_oauth);
 
             const inheritToggleHtml = showInheritToggle
-                ? `<div class="bl-inherit-row" style="margin-bottom:14px">
+                ? `<div class="bl-inherit-row">
                     <label class="bl-toggle">
                         <input type="checkbox" id="${prefix}-use-mantis-ai" ${useMantisAi ? 'checked' : ''}>
                         <span class="bl-switch" aria-hidden="true"><i></i></span>
@@ -344,119 +525,162 @@
 
             const independentHtml = `
                 <div class="ai-config-sections" id="${prefix}-independent-panel" ${useMantisAi ? 'style="display:none"' : ''}>
-                    <div class="ai-field">
-                        <label>Provider Category</label>
-                        <div class="ai-category-pills" role="tablist">
-                            ${categories.map((cat) => `
-                                <button type="button" class="ai-category-pill ${cat.id === activeCategory ? 'active' : ''}" data-category="${esc(cat.id)}" role="tab" aria-selected="${cat.id === activeCategory ? 'true' : 'false'}">
-                                    ${esc(cat.label)}
-                                </button>
-                            `).join('')}
+                    <!-- 1. Provider Configuration -->
+                    <div class="ai-section-block">
+                        <div class="ai-section-heading">
+                            <span class="ai-section-title">Provider</span>
+                            <span class="ai-section-desc">Choose an inference category and provider profile.</span>
                         </div>
-                    </div>
 
-                    <div class="ai-field-group">
+                        <div class="ai-category-pills" role="tablist" aria-label="Provider Category">
+                            ${categories.map((cat) => {
+                                const icon = CATEGORY_ICONS[cat.id] || 'fa-microchip';
+                                return `
+                                    <button type="button" class="ai-category-pill ${cat.id === activeCategory ? 'active' : ''}" data-category="${esc(cat.id)}" role="tab" aria-selected="${cat.id === activeCategory ? 'true' : 'false'}">
+                                        <i class="fa-solid ${icon}" aria-hidden="true"></i>
+                                        <span>${esc(cat.label)}</span>
+                                    </button>
+                                `;
+                            }).join('')}
+                        </div>
+
                         <div class="ai-field">
                             <label for="${prefix}-provider">AI Provider</label>
-                            <select id="${prefix}-provider">
+                            <select id="${prefix}-provider" class="ai-select">
                                 ${providersInCat.map((p) => {
                                     const pSaved = getSavedConfig(p.id);
-                                    const tag = p.id === activeServerPid && pSaved.saved ? ' (Active)' : (pSaved.saved ? ' (Saved)' : '');
+                                    const tag = p.id === activeServerPid && pSaved.saved ? ' · Active' : (pSaved.saved ? ' · Saved' : '');
                                     return `<option value="${esc(p.id)}" ${p.id === meta.id ? 'selected' : ''}>${esc(p.label)}${tag}</option>`;
                                 }).join('')}
                             </select>
                         </div>
 
+                        ${isRestricted ? `<div class="ai-capability-banner"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i><span>${esc(cap.reason || 'This provider is restricted in the current deployment mode.')}</span></div>` : ''}
+                    </div>
+
+                    <!-- 2. Connection Configuration -->
+                    ${hasConnectionSection ? `
+                        <div class="ai-section-block">
+                            <div class="ai-section-heading">
+                                <span class="ai-section-title">Connection</span>
+                                <span class="ai-section-desc">Configure endpoint, credentials, or local runtime before selecting a model.</span>
+                            </div>
+
+                            ${meta.requires_endpoint ? `
+                                <div class="ai-field" id="${prefix}-endpoint-row">
+                                    <div class="ai-label-row">
+                                        <label for="${prefix}-endpoint">Endpoint URL</label>
+                                        ${meta.default_endpoint ? `<button type="button" id="${prefix}-btn-default-endpoint" class="ai-inline-action-btn"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Use Official Default</button>` : ''}
+                                    </div>
+                                    <input id="${prefix}-endpoint" class="ai-input ai-mono-input" type="text" value="${esc(draft.endpoint)}" placeholder="${esc(meta.default_endpoint || 'https://api.example.com/v1/chat/completions')}" autocomplete="off">
+                                </div>
+                            ` : ''}
+
+                            ${meta.accepts_api_key ? `
+                                <div class="ai-field" id="${prefix}-key-row">
+                                    <div class="ai-label-row">
+                                        <label for="${prefix}-key">
+                                            API Key ${meta.api_key_required ? '' : '<span class="ai-optional-tag">(Optional)</span>'}
+                                        </label>
+                                        ${savedCfg.api_key_set ? '<span class="ai-inline-meta"><i class="fa-solid fa-lock" aria-hidden="true"></i> Encrypted on server</span>' : ''}
+                                    </div>
+                                    <div class="api-input-wrapper">
+                                        <div class="ai-input-with-icon">
+                                            <input id="${prefix}-key" class="ai-input ai-mono-input" type="${keyRevealed ? 'text' : 'password'}" value="${esc(draft.api_key)}" placeholder="${savedCfg.api_key_set ? 'Encrypted key stored server-side' : (meta.api_key_required ? 'Enter provider API key (encrypted server-side)' : 'Optional bearer token for authenticated proxy')}" autocomplete="new-password" data-mantis-ai-key="true">
+                                            <button type="button" id="${prefix}-btn-toggle-key" class="ai-eye-btn" title="${keyRevealed ? 'Hide API key' : 'Show API key'}" aria-label="Toggle API key visibility" aria-pressed="${keyRevealed ? 'true' : 'false'}">
+                                                <i class="fa-solid ${keyRevealed ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i>
+                                            </button>
+                                        </div>
+                                        <span id="${prefix}-clear-key-slot">${renderClearKeyControls(savedCfg)}</span>
+                                    </div>
+                                </div>
+                            ` : ''}
+
+                            ${meta.requires_executable ? `
+                                <div class="ai-field" id="${prefix}-cli-row">
+                                    <div class="ai-label-row">
+                                        <label for="${prefix}-exe-path">CLI Executable Path</label>
+                                        <button type="button" id="${prefix}-btn-detect-exe" class="ai-inline-action-btn"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Auto-Detect</button>
+                                    </div>
+                                    <div class="ai-path-wrapper">
+                                        <input id="${prefix}-exe-path" class="ai-input ai-mono-input" type="text" value="${esc(draft.executable_path)}" placeholder="${esc(meta.detected_executable_path || 'Leave blank to use detected executable on PATH')}" autocomplete="off">
+                                        ${isDesktopWorkstation ? `<button type="button" id="${prefix}-btn-browse-exe" class="ai-btn ai-btn-ghost ai-path-btn"><i class="fa-solid fa-folder-open" aria-hidden="true"></i> Browse…</button>` : ''}
+                                    </div>
+                                    ${renderExecutableStatus(meta, draft)}
+                                </div>
+                            ` : ''}
+
+                            ${meta.requires_oauth ? renderOAuthSection(meta) : ''}
+                        </div>
+                    ` : ''}
+
+                    <!-- 3. Model Configuration -->
+                    <div class="ai-section-block">
+                        <div class="ai-section-heading">
+                            <span class="ai-section-title">Model</span>
+                            <span class="ai-section-desc">Enter an exact model ID or discover available models from the configured connection.</span>
+                        </div>
+
                         <div class="ai-field">
-                            <label for="${prefix}-model">
-                                Model Identifier
-                                ${meta.supports_model_discovery ? `<button type="button" id="${prefix}-btn-discover-models" class="ai-inline-link-btn">Discover Models</button>` : ''}
-                            </label>
+                            <div class="ai-label-row">
+                                <label for="${prefix}-model">Model Identifier</label>
+                                ${meta.supports_model_discovery ? `<button type="button" id="${prefix}-btn-discover-models" class="ai-inline-action-btn" ${!discGate.ok ? 'disabled' : ''} title="${esc(discGate.ok ? 'Fetch available models from this provider' : discGate.reason)}"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Discover Models</button>` : ''}
+                            </div>
                             <div class="ai-model-wrapper">
-                                <input id="${prefix}-model" class="ai-mono-input" type="text" value="${esc(draft.model)}" placeholder="${meta.supports_model_discovery ? 'Enter model ID manually or click Discover Models' : 'Enter model ID manually (or leave blank for default)'}" autocomplete="off">
-                                ${modelsList.length ? `
-                                    <select id="${prefix}-discovered-select" class="ai-discovered-select" aria-label="Discovered models">
-                                        <option value="">Select from ${modelsList.length} discovered model(s)…</option>
-                                        ${modelsList.map((m) => `<option value="${esc(m)}" ${m === draft.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}
-                                    </select>
-                                ` : ''}
+                                <input id="${prefix}-model" class="ai-input ai-mono-input" type="text" value="${esc(draft.model)}" placeholder="${meta.supports_model_discovery ? 'Enter model ID or click Discover Models' : 'Enter model ID (or leave blank for provider default)'}" autocomplete="off">
+                                <div id="${prefix}-discovered-slot">${renderDiscoveredModelsHtml(modelsList, draft.model)}</div>
                                 ${meta.models_url ? `
                                     <div class="ai-model-list-hint">
-                                        Official models catalogue: <a href="${esc(meta.models_url)}" target="_blank" rel="noopener noreferrer">${esc(shortUrlHost(meta.models_url))}</a>
+                                        Official models catalogue: <a href="${esc(meta.models_url)}" target="_blank" rel="noopener noreferrer">${esc(shortUrlHost(meta.models_url))} <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
                                     </div>
-                                ` : `<div class="ai-model-list-hint">Enter the exact model ID exposed by your custom endpoint.</div>`}
+                                ` : `<div class="ai-model-list-hint">Enter the exact model ID exposed by your endpoint.</div>`}
                             </div>
                         </div>
                     </div>
 
-                    ${isRestricted ? `<div class="ai-capability-banner">${esc(cap.reason || 'This provider is restricted in the current deployment mode.')}</div>` : ''}
-
-                    ${meta.requires_endpoint ? `
-                        <div class="ai-field" id="${prefix}-endpoint-row">
-                            <label for="${prefix}-endpoint">
-                                Endpoint URL
-                                ${meta.default_endpoint ? `<button type="button" id="${prefix}-btn-default-endpoint" class="ai-inline-link-btn">Use Official Default</button>` : ''}
-                            </label>
-                            <input id="${prefix}-endpoint" class="ai-mono-input" type="text" value="${esc(draft.endpoint)}" placeholder="${esc(meta.default_endpoint || 'https://api.example.com/v1/chat/completions')}" autocomplete="off">
-                        </div>
-                    ` : ''}
-
-                    ${meta.accepts_api_key ? `
-                        <div class="ai-field" id="${prefix}-key-row">
-                            <label for="${prefix}-key">
-                                API Key ${meta.api_key_required ? '' : '<span class="ai-optional-tag">(Optional)</span>'}
-                            </label>
-                            <div class="api-input-wrapper">
-                                <input id="${prefix}-key" class="ai-mono-input" type="password" value="${esc(draft.api_key)}" placeholder="${savedCfg.api_key_set ? 'Encrypted key stored server-side' : (meta.api_key_required ? 'Enter provider API key (encrypted server-side)' : 'Optional bearer key for authenticated proxy')}" autocomplete="new-password" data-mantis-ai-key="true">
-                                <button type="button" id="${prefix}-btn-toggle-key" class="btn-toggle-key-mask" title="Show/Hide key" aria-label="Toggle API key visibility">👁</button>
-                                ${savedCfg.api_key_set ? `<button type="button" id="${prefix}-btn-clear-key" class="btn-secondary ai-clear-key-btn">Clear Key</button>` : ''}
-                            </div>
-                        </div>
-                    ` : ''}
-
-                    ${meta.requires_executable ? `
-                        <div class="ai-field" id="${prefix}-cli-row">
-                            <label for="${prefix}-exe-path">
-                                CLI Executable Path
-                                <button type="button" id="${prefix}-btn-detect-exe" class="ai-inline-link-btn">Auto-Detect</button>
-                            </label>
-                            <div class="ai-path-wrapper">
-                                <input id="${prefix}-exe-path" class="ai-mono-input" type="text" value="${esc(draft.executable_path)}" placeholder="${esc(meta.detected_executable_path || 'Leave blank to use detected executable on PATH')}" autocomplete="off">
-                                ${isDesktopWorkstation ? `<button type="button" id="${prefix}-btn-browse-exe" class="btn-secondary ai-path-btn">Browse…</button>` : ''}
-                            </div>
-                            ${renderExecutableStatus(meta, draft)}
-                        </div>
-                    ` : ''}
-
-                    ${meta.requires_oauth ? renderOAuthSection(meta) : ''}
-
+                    <!-- 4. Advanced Parameters (Collapsible) -->
                     ${showAdvancedLimits ? `
-                        <div class="ai-field-group ai-field-group-narrow">
-                            <div class="ai-field">
-                                <label for="${prefix}-timeout">Timeout (seconds)</label>
-                                <input id="${prefix}-timeout" type="number" min="5" max="300" value="${esc(draft.timeout_seconds)}">
+                        <details class="ai-advanced-details" id="${prefix}-advanced-details" ${advancedOpen ? 'open' : ''}>
+                            <summary>
+                                <span class="ai-adv-title"><i class="fa-solid fa-sliders" aria-hidden="true"></i> Advanced Parameters</span>
+                                <span class="ai-adv-meta" id="${prefix}-adv-meta">Timeout ${Number(draft.timeout_seconds) || 30}s · Max ${(Number(draft.max_output_tokens) || 2200).toLocaleString()} tokens</span>
+                            </summary>
+                            <div class="ai-field-group ai-field-group-narrow ai-adv-body">
+                                <div class="ai-field">
+                                    <label for="${prefix}-timeout">Request Timeout (seconds)</label>
+                                    <input id="${prefix}-timeout" class="ai-input ai-mono-input" type="number" min="5" max="300" value="${esc(draft.timeout_seconds)}">
+                                </div>
+                                <div class="ai-field">
+                                    <label for="${prefix}-max-tokens">Max Output Tokens</label>
+                                    <input id="${prefix}-max-tokens" class="ai-input ai-mono-input" type="number" min="128" max="32768" value="${esc(draft.max_output_tokens)}">
+                                </div>
                             </div>
-                            <div class="ai-field">
-                                <label for="${prefix}-max-tokens">Max Output Tokens</label>
-                                <input id="${prefix}-max-tokens" type="number" min="128" max="32768" value="${esc(draft.max_output_tokens)}">
-                            </div>
-                        </div>
+                        </details>
                     ` : ''}
-
-                    <div class="ai-status-strip">
-                        ${isActiveSavedProvider ? '<span class="ai-state-chip active">Active Profile</span>' : (savedCfg.saved ? '<span class="ai-state-chip neutral">Saved (Inactive)</span>' : '<span class="ai-state-chip neutral">Unsaved</span>')}
-                        ${renderVerificationBadge(savedCfg.verification, savedCfg)}
-                    </div>
                 </div>
             `;
 
+            const feedbackIcon = feedback
+                ? (feedback.kind === 'success' ? 'fa-circle-check' : (feedback.kind === 'error' ? 'fa-circle-xmark' : 'fa-spinner fa-spin'))
+                : '';
+
             const actionsHtml = `
-                <div class="ai-settings-actions" style="margin-top:14px">
-                    ${showSaveButton ? `<button type="button" id="${prefix}-btn-save" class="btn-primary" ${(!useMantisAi && isRestricted) ? 'disabled' : ''}>Save Settings</button>` : ''}
-                    <button type="button" id="${prefix}-btn-test" class="btn-secondary" ${(!useMantisAi && isRestricted) ? 'disabled' : ''}>Test Connection</button>
+                <div class="ai-actions-footer">
+                    <div class="ai-footer-status" id="${prefix}-footer-status"></div>
+                    <div class="ai-settings-actions">
+                        <button type="button" id="${prefix}-btn-discard" class="ai-btn ai-btn-ghost" style="display:${modified ? 'inline-flex' : 'none'}">
+                            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Discard Changes
+                        </button>
+                        <button type="button" id="${prefix}-btn-test" class="ai-btn ai-btn-secondary" ${(!useMantisAi && isRestricted) ? 'disabled' : ''}>
+                            <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i> Test Connection
+                        </button>
+                        ${showSaveButton ? `<button type="button" id="${prefix}-btn-save" class="ai-btn ai-btn-primary ${modified ? 'is-dirty' : ''}" ${(!useMantisAi && isRestricted) ? 'disabled' : ''}>
+                            <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> ${modified ? 'Save Changes' : 'Save Settings'}
+                        </button>` : ''}
+                    </div>
                 </div>
-                <div id="${prefix}-action-status" class="ai-status-container ${feedback ? esc(feedback.kind) : ''}" style="${feedback ? '' : 'display:none'}">
-                    ${feedback ? esc(feedback.message) : ''}
+                <div id="${prefix}-action-status" class="ai-status-container ${feedback ? esc(feedback.kind) : ''}" role="status" aria-live="polite" style="${feedback ? '' : 'display:none'}">
+                    ${feedback ? `<i class="fa-solid ${feedbackIcon}" aria-hidden="true"></i><span>${esc(feedback.message)}</span>` : ''}
                 </div>
             `;
 
@@ -466,6 +690,7 @@
                 ${independentHtml}
                 ${actionsHtml}
             `;
+            updateDynamicStates();
             bindEvents(meta);
         }
 
@@ -475,9 +700,21 @@
             if (!container) return;
             const box = container.querySelector(`#${prefix}-action-status`);
             if (!box) return;
+            const icon = kind === 'success' ? 'fa-circle-check' : (kind === 'error' ? 'fa-circle-xmark' : 'fa-spinner fa-spin');
             box.className = `ai-status-container ${kind}`;
-            box.style.display = 'block';
-            box.textContent = message;
+            box.style.display = 'flex';
+            box.innerHTML = `<i class="fa-solid ${icon}" aria-hidden="true"></i><span>${esc(message)}</span>`;
+        }
+
+        function clearFeedback() {
+            const pid = useMantisAi ? '__inherited__' : selectedProvider;
+            delete lastActionFeedback[pid];
+            if (!container) return;
+            const box = container.querySelector(`#${prefix}-action-status`);
+            if (box) {
+                box.style.display = 'none';
+                box.innerHTML = '';
+            }
         }
 
         function buildCurrentPayload() {
@@ -512,6 +749,20 @@
                 }
             }
             return payload;
+        }
+
+        function validateAdvancedBounds(payload) {
+            if (!showAdvancedLimits || payload.use_mantis_ai) return true;
+            const t = Number(payload.timeout_seconds);
+            const m = Number(payload.max_output_tokens);
+            if (t < 5 || t > 300 || m < 128 || m > 32768) {
+                advancedOpen = true;
+                const adv = container && container.querySelector(`#${prefix}-advanced-details`);
+                if (adv) adv.open = true;
+                setFeedback('error', 'Advanced parameters out of range: timeout must be 5–300s and max output tokens 128–32768.');
+                return false;
+            }
+            return true;
         }
 
         async function runExeValidation(pid, customPath) {
@@ -552,7 +803,11 @@
         }
 
         async function handleSave() {
+            if (busyAction) return;
             const payload = buildCurrentPayload();
+            if (!validateAdvancedBounds(payload)) return;
+            busyAction = 'save';
+            updateDynamicStates();
             setFeedback('testing', 'Saving settings…');
             try {
                 let updated;
@@ -566,17 +821,25 @@
                     });
                 }
                 dirty = false;
+                confirmingClearKey = false;
                 delete drafts[selectedProvider];
+                busyAction = null;
                 syncFromServer(updated, { forceReset: false });
                 setFeedback('success', 'Settings saved.');
                 if (typeof options.onChange === 'function') options.onChange(updated);
             } catch (err) {
+                busyAction = null;
+                updateDynamicStates();
                 setFeedback('error', err.message || 'Failed to save settings.');
             }
         }
 
         async function handleTest() {
+            if (busyAction) return;
             const payload = buildCurrentPayload();
+            if (!validateAdvancedBounds(payload)) return;
+            busyAction = 'test';
+            updateDynamicStates();
             setFeedback('testing', 'Running live inference probe…');
             try {
                 const res = await apiJson(endpoints.test, {
@@ -585,16 +848,17 @@
                     body: JSON.stringify(payload),
                 });
                 const ms = res.latency_ms ? ` in ${res.latency_ms}ms` : '';
-                // Refresh verification metadata from backend WITHOUT overwriting unsaved form drafts!
                 if (res.saved_verification_updated) {
                     try {
                         const fresh = await apiJson(endpoints.settings);
                         const wasDirty = dirty;
                         dirty = true;
-                        syncFromServer(fresh, { forceReset: false });
+                        syncFromServer(fresh, { forceReset: false, skipRender: true });
                         dirty = wasDirty;
                     } catch { /* ignore refresh error */ }
                 }
+                busyAction = null;
+                updateDynamicStates();
                 setFeedback('success', `Connection verified (${res.provider_label || res.provider} · ${res.model}${ms}). Settings were not modified.`);
                 if (typeof options.onTestComplete === 'function') options.onTestComplete(res);
             } catch (err) {
@@ -604,21 +868,21 @@
                         const fresh = await apiJson(endpoints.settings);
                         const wasDirty = dirty;
                         dirty = true;
-                        syncFromServer(fresh, { forceReset: false });
+                        syncFromServer(fresh, { forceReset: false, skipRender: true });
                         dirty = wasDirty;
                     } catch { /* ignore refresh error */ }
                 }
+                busyAction = null;
+                updateDynamicStates();
                 setFeedback('error', `Connection test failed: ${err.message}`);
             }
         }
 
         async function handleDiscoverModels() {
+            if (busyAction) return;
             const payload = buildCurrentPayload();
-            const btn = container && container.querySelector(`#${prefix}-btn-discover-models`);
-            if (btn) {
-                btn.disabled = true;
-                btn.textContent = 'Discovering…';
-            }
+            busyAction = 'discover';
+            updateDynamicStates();
             setFeedback('testing', 'Discovering models from provider…');
             try {
                 const res = await apiJson(endpoints.discover, {
@@ -628,7 +892,10 @@
                 });
                 const list = Array.isArray(res.models) ? res.models : [];
                 discoveredModels[selectedProvider] = list;
-                render();
+                modelFilterQuery = '';
+                busyAction = null;
+                refreshDiscoveredModelsSlot();
+                updateDynamicStates();
                 setFeedback('success', list.length
                     ? `Discovered ${list.length} model(s). Select one or enter a model ID manually.`
                     : 'Provider returned an empty model list. Enter a model ID manually.');
@@ -639,22 +906,21 @@
                         const fresh = await apiJson(endpoints.settings);
                         const wasDirty = dirty;
                         dirty = true;
-                        syncFromServer(fresh, { forceReset: false });
+                        syncFromServer(fresh, { forceReset: false, skipRender: true });
                         dirty = wasDirty;
                     } catch { /* ignore refresh error */ }
                 }
+                busyAction = null;
+                updateDynamicStates();
                 setFeedback('error', `Model discovery failed: ${err.message}`);
-            } finally {
-                const b = container && container.querySelector(`#${prefix}-btn-discover-models`);
-                if (b) {
-                    b.disabled = false;
-                    b.textContent = 'Discover Models';
-                }
             }
         }
 
-        async function handleClearKey() {
+        async function handleClearKeyConfirmed() {
+            if (busyAction) return;
             const pid = selectedProvider;
+            busyAction = 'clear_key';
+            refreshClearKeySlot();
             setFeedback('testing', 'Clearing stored API key…');
             try {
                 const updated = await apiJson(endpoints.clearKey, {
@@ -662,21 +928,37 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ provider: pid, profile }),
                 });
+                confirmingClearKey = false;
+                keyRevealed = false;
                 delete drafts[pid];
+                busyAction = null;
                 syncFromServer(updated, { forceReset: false });
                 setFeedback('success', 'Stored API key cleared for this provider.');
                 if (typeof options.onChange === 'function') options.onChange(updated);
             } catch (err) {
+                busyAction = null;
+                confirmingClearKey = false;
+                refreshClearKeySlot();
                 setFeedback('error', `Failed to clear key: ${err.message}`);
             }
         }
 
-        async function handleOAuthConnect() {
-            const btn = container && container.querySelector(`#${prefix}-btn-oauth-connect`);
-            if (btn) {
-                btn.disabled = true;
-                btn.textContent = 'Waiting for browser sign-in…';
+        function handleDiscard() {
+            if (busyAction) return;
+            confirmingClearKey = false;
+            delete drafts[selectedProvider];
+            dirty = false;
+            if (showInheritToggle && serverState && typeof serverState.use_mantis_ai === 'boolean') {
+                useMantisAi = Boolean(serverState.use_mantis_ai);
             }
+            clearFeedback();
+            render();
+        }
+
+        async function handleOAuthConnect() {
+            if (busyAction) return;
+            busyAction = 'oauth';
+            render();
             setFeedback('testing', 'Complete ChatGPT sign-in in the browser window. Saved provider settings will not be modified.');
             try {
                 const res = await apiJson(endpoints.oauthConnect, {
@@ -687,19 +969,24 @@
                 const fresh = await apiJson(endpoints.settings);
                 const wasDirty = dirty;
                 dirty = true;
-                syncFromServer(fresh, { forceReset: false });
+                syncFromServer(fresh, { forceReset: false, skipRender: true });
                 dirty = wasDirty;
+                busyAction = null;
+                render();
                 const email = (res.data && res.data.email) || '';
                 setFeedback('success', `Account connected${email ? ` (${email})` : ''}. Click Save Settings to activate this provider.`);
                 if (typeof options.onChange === 'function') options.onChange(fresh);
             } catch (err) {
-                setFeedback('error', `Account sign-in failed: ${err.message}`);
-            } finally {
+                busyAction = null;
                 render();
+                setFeedback('error', `Account sign-in failed: ${err.message}`);
             }
         }
 
         async function handleOAuthDisconnect() {
+            if (busyAction) return;
+            busyAction = 'oauth';
+            render();
             setFeedback('testing', 'Disconnecting account and revoking local tokens…');
             try {
                 await apiJson(endpoints.oauthDisconnect, {
@@ -710,12 +997,69 @@
                 const fresh = await apiJson(endpoints.settings);
                 const wasDirty = dirty;
                 dirty = true;
-                syncFromServer(fresh, { forceReset: false });
+                syncFromServer(fresh, { forceReset: false, skipRender: true });
                 dirty = wasDirty;
+                busyAction = null;
+                render();
                 setFeedback('success', 'Account disconnected.');
                 if (typeof options.onChange === 'function') options.onChange(fresh);
             } catch (err) {
+                busyAction = null;
+                render();
                 setFeedback('error', `Failed to disconnect account: ${err.message}`);
+            }
+        }
+
+        function bindClearKeyEvents() {
+            if (!container) return;
+            const clearKeyBtn = container.querySelector(`#${prefix}-btn-clear-key`);
+            if (clearKeyBtn) {
+                clearKeyBtn.addEventListener('click', () => {
+                    confirmingClearKey = true;
+                    refreshClearKeySlot();
+                });
+            }
+            const confirmBtn = container.querySelector(`#${prefix}-btn-clear-key-confirm`);
+            if (confirmBtn) {
+                confirmBtn.addEventListener('click', handleClearKeyConfirmed);
+            }
+            const cancelBtn = container.querySelector(`#${prefix}-btn-clear-key-cancel`);
+            if (cancelBtn) {
+                cancelBtn.addEventListener('click', () => {
+                    confirmingClearKey = false;
+                    refreshClearKeySlot();
+                });
+            }
+        }
+
+        function bindDiscoveredModelEvents() {
+            if (!container) return;
+            const filterEl = container.querySelector(`#${prefix}-discovered-filter`);
+            if (filterEl) {
+                filterEl.addEventListener('input', () => {
+                    modelFilterQuery = filterEl.value || '';
+                    const sel = container.querySelector(`#${prefix}-discovered-select`);
+                    if (sel) {
+                        const modelsList = discoveredModels[selectedProvider] || [];
+                        const q = modelFilterQuery.trim().toLowerCase();
+                        const filtered = q ? modelsList.filter((m) => m.toLowerCase().includes(q)) : modelsList;
+                        const currentModel = getProviderDraft(selectedProvider).model;
+                        sel.innerHTML = `<option value="">Select from ${filtered.length}${q ? ` of ${modelsList.length}` : ''} discovered model(s)…</option>` +
+                            filtered.map((m) => `<option value="${esc(m)}" ${m === currentModel ? 'selected' : ''}>${esc(m)}</option>`).join('');
+                    }
+                });
+            }
+            const discoveredSel = container.querySelector(`#${prefix}-discovered-select`);
+            if (discoveredSel) {
+                discoveredSel.addEventListener('change', () => {
+                    if (!discoveredSel.value) return;
+                    const d = getProviderDraft(selectedProvider);
+                    d.model = discoveredSel.value;
+                    dirty = true;
+                    const modelEl = container.querySelector(`#${prefix}-model`);
+                    if (modelEl) modelEl.value = discoveredSel.value;
+                    updateDynamicStates();
+                });
             }
         }
 
@@ -738,6 +1082,9 @@
                     const cat = btn.getAttribute('data-category');
                     if (!cat || cat === activeCategory) return;
                     activeCategory = cat;
+                    confirmingClearKey = false;
+                    keyRevealed = false;
+                    modelFilterQuery = '';
                     const inCat = getProviders().filter((p) => p.category === cat);
                     const activeSaved = serverState && serverState.provider;
                     const preferred = inCat.find((p) => p.id === activeSaved)
@@ -753,6 +1100,9 @@
                 provSelect.addEventListener('change', () => {
                     captureCurrentDomIntoDraft();
                     selectedProvider = provSelect.value;
+                    confirmingClearKey = false;
+                    keyRevealed = false;
+                    modelFilterQuery = '';
                     render();
                 });
             }
@@ -765,6 +1115,7 @@
                     d[field] = el.value;
                     if (isKey) d.api_key_dirty = true;
                     dirty = true;
+                    updateDynamicStates();
                 });
             };
             trackField(`#${prefix}-endpoint`, 'endpoint', false);
@@ -773,29 +1124,28 @@
             trackField(`#${prefix}-timeout`, 'timeout_seconds', false);
             trackField(`#${prefix}-max-tokens`, 'max_output_tokens', false);
 
+            const advDetails = container.querySelector(`#${prefix}-advanced-details`);
+            if (advDetails) {
+                advDetails.addEventListener('toggle', () => {
+                    advancedOpen = Boolean(advDetails.open);
+                });
+            }
+
             const exeInput = container.querySelector(`#${prefix}-exe-path`);
             if (exeInput) {
                 exeInput.addEventListener('input', () => {
                     const d = getProviderDraft(selectedProvider);
                     d.executable_path = exeInput.value;
                     dirty = true;
+                    updateDynamicStates();
                     clearTimeout(exeProbeTimer);
                     const pidNow = selectedProvider;
                     exeProbeTimer = setTimeout(() => runExeValidation(pidNow, exeInput.value.trim()), 350);
                 });
             }
 
-            const discoveredSel = container.querySelector(`#${prefix}-discovered-select`);
-            if (discoveredSel) {
-                discoveredSel.addEventListener('change', () => {
-                    if (!discoveredSel.value) return;
-                    const d = getProviderDraft(selectedProvider);
-                    d.model = discoveredSel.value;
-                    dirty = true;
-                    const modelEl = container.querySelector(`#${prefix}-model`);
-                    if (modelEl) modelEl.value = discoveredSel.value;
-                });
-            }
+            bindDiscoveredModelEvents();
+            bindClearKeyEvents();
 
             const defEpBtn = container.querySelector(`#${prefix}-btn-default-endpoint`);
             if (defEpBtn && meta.default_endpoint) {
@@ -804,7 +1154,11 @@
                     d.endpoint = meta.default_endpoint;
                     dirty = true;
                     const epEl = container.querySelector(`#${prefix}-endpoint`);
-                    if (epEl) epEl.value = meta.default_endpoint;
+                    if (epEl) {
+                        epEl.value = meta.default_endpoint;
+                        epEl.focus();
+                    }
+                    updateDynamicStates();
                 });
             }
 
@@ -813,13 +1167,13 @@
                 toggleKeyBtn.addEventListener('click', () => {
                     const keyEl = container.querySelector(`#${prefix}-key`);
                     if (!keyEl) return;
-                    keyEl.type = keyEl.type === 'password' ? 'text' : 'password';
+                    keyRevealed = !keyRevealed;
+                    keyEl.type = keyRevealed ? 'text' : 'password';
+                    toggleKeyBtn.setAttribute('aria-pressed', keyRevealed ? 'true' : 'false');
+                    toggleKeyBtn.title = keyRevealed ? 'Hide API key' : 'Show API key';
+                    const icon = toggleKeyBtn.querySelector('i');
+                    if (icon) icon.className = `fa-solid ${keyRevealed ? 'fa-eye-slash' : 'fa-eye'}`;
                 });
-            }
-
-            const clearKeyBtn = container.querySelector(`#${prefix}-btn-clear-key`);
-            if (clearKeyBtn) {
-                clearKeyBtn.addEventListener('click', handleClearKey);
             }
 
             const discoverBtn = container.querySelector(`#${prefix}-btn-discover-models`);
@@ -839,6 +1193,7 @@
                         dirty = true;
                         const el = container.querySelector(`#${prefix}-exe-path`);
                         if (el) el.value = m.detected_executable_path;
+                        updateDynamicStates();
                     }
                 });
             }
@@ -854,6 +1209,7 @@
                             dirty = true;
                             const el = container.querySelector(`#${prefix}-exe-path`);
                             if (el) el.value = res.path;
+                            updateDynamicStates();
                             runExeValidation(selectedProvider, res.path);
                         }
                     } catch (err) {
@@ -867,6 +1223,9 @@
 
             const disconnectBtn = container.querySelector(`#${prefix}-btn-oauth-disconnect`);
             if (disconnectBtn) disconnectBtn.addEventListener('click', handleOAuthDisconnect);
+
+            const discardBtn = container.querySelector(`#${prefix}-btn-discard`);
+            if (discardBtn) discardBtn.addEventListener('click', handleDiscard);
 
             const saveBtn = container.querySelector(`#${prefix}-btn-save`);
             if (saveBtn) saveBtn.addEventListener('click', handleSave);
@@ -889,10 +1248,11 @@
                 return buildCurrentPayload();
             },
             isDirty() {
-                return dirty;
+                return isCurrentProviderModified();
             },
             save: handleSave,
             test: handleTest,
+            discard: handleDiscard,
             getSelectedProvider() {
                 return selectedProvider;
             },
