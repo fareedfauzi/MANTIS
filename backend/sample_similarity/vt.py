@@ -38,19 +38,47 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def resolve_key(explicit: Optional[str] = None) -> str:
-    """Same key lookup order as IOC Search (env vars)."""
+def _shared_vt_allowed() -> bool:
+    import deployment_config
+    if not deployment_config.is_server_mode():
+        return True
+    return os.environ.get("MANTIS_VT_SHARED_KEY", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def key_scope_tag(key: str) -> str:
+    """Stable non-reversible scope tag isolating VT cache entries per API key."""
+    import hashlib
+    clean = (key or "").strip()
+    if not clean:
+        return "none"
+    return hashlib.sha256(clean.encode("utf-8")).hexdigest()[:16]
+
+
+def resolve_key(explicit: Optional[str] = None, user_id: Optional[str] = None) -> str:
+    """Resolve VirusTotal key respecting Team Server per-user vault and MANTIS_VT_SHARED_KEY."""
     if explicit and explicit.strip():
         return explicit.strip()
-    for name in _KEY_ENVS:
-        val = os.environ.get(name, "").strip()
-        if val:
-            return val
+    if user_id:
+        try:
+            import auth_service
+            saved = auth_service.get_all_user_api_keys(user_id, mask=False) or {}
+            for kname in ("vt", "virustotal", "vt_key"):
+                entry = saved.get(kname)
+                val = entry.get("value") if isinstance(entry, dict) else entry
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        except Exception:
+            pass
+    if _shared_vt_allowed():
+        for name in _KEY_ENVS:
+            val = os.environ.get(name, "").strip()
+            if val:
+                return val
     return ""
 
 
-def key_configured() -> bool:
-    return bool(resolve_key())
+def key_configured(user_id: Optional[str] = None) -> bool:
+    return bool(resolve_key(user_id=user_id))
 
 
 def _throttle() -> None:
@@ -123,8 +151,18 @@ def _comments_page(sha256: str, key: str, cursor: str) -> dict:
         return {"error": str(exc)}
 
 
-def get_snapshot(conn, sha256: str) -> Optional[dict]:
-    row = conn.execute("SELECT fetched_at, payload FROM vt_snapshots WHERE sha256=?", (sha256,)).fetchone()
+def _ensure_scope_col(conn) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(vt_snapshots)").fetchall()}
+    if "key_scope" not in cols:
+        conn.execute("ALTER TABLE vt_snapshots ADD COLUMN key_scope TEXT NOT NULL DEFAULT ''")
+
+
+def get_snapshot(conn, sha256: str, key_scope: str = "") -> Optional[dict]:
+    _ensure_scope_col(conn)
+    row = conn.execute(
+        "SELECT fetched_at, payload, key_scope FROM vt_snapshots WHERE sha256=? AND key_scope=?",
+        (sha256, key_scope),
+    ).fetchone()
     if not row:
         return None
     snap = json.loads(row["payload"])
@@ -142,23 +180,25 @@ def is_fresh(snap: Optional[dict]) -> bool:
     return age < CACHE_TTL
 
 
-def save_snapshot(conn, snap: dict) -> None:
+def save_snapshot(conn, snap: dict, key_scope: str = "") -> None:
+    _ensure_scope_col(conn)
     payload = json.dumps({k: v for k, v in snap.items() if k != "fetched_at"}, separators=(",", ":"))
     conn.execute(
-        "INSERT INTO vt_snapshots(sha256, fetched_at, status, payload) VALUES (?,?,?,?) "
-        "ON CONFLICT(sha256) DO UPDATE SET fetched_at=excluded.fetched_at, status=excluded.status, payload=excluded.payload",
-        (snap["sha256"], snap["fetched_at"], snap["status"], payload),
+        "INSERT INTO vt_snapshots(sha256, fetched_at, status, payload, key_scope) VALUES (?,?,?,?,?) "
+        "ON CONFLICT(sha256) DO UPDATE SET fetched_at=excluded.fetched_at, status=excluded.status, payload=excluded.payload, key_scope=excluded.key_scope",
+        (snap["sha256"], snap["fetched_at"], snap["status"], payload, key_scope),
     )
 
 
 def lookup(conn, sha256: str, key: str, refresh: bool = False) -> dict:
-    """Cached lookup: reuse a fresh snapshot, otherwise fetch and store one."""
-    cached = get_snapshot(conn, sha256)
+    """Cached lookup scoped by API key hash: reuse a fresh snapshot, otherwise fetch and store one."""
+    scope = key_scope_tag(key)
+    cached = get_snapshot(conn, sha256, key_scope=scope)
     if not refresh and is_fresh(cached):
         cached["cached"] = True
         return cached
     snap = fetch(sha256, key)
-    save_snapshot(conn, snap)
+    save_snapshot(conn, snap, key_scope=scope)
     snap["cached"] = False
     return snap
 

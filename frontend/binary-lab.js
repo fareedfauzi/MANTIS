@@ -70,6 +70,22 @@
 
         <label class="bl-toggle${disabled ? ' disabled' : ''}"><input id="${id}" type="checkbox" ${checked(value)} ${disabled ? 'disabled' : ''}><span class="bl-switch" aria-hidden="true"><i></i></span><span class="bl-toggle-copy"><strong>${esc(label)}</strong>${hint ? `<small>${esc(hint)}</small>` : ''}</span></label>`;
 
+    const ACTIVE = ['queued', 'running', 'cancelling'];
+    const isActive = job => ACTIVE.includes(job?.status);
+    /** The server checks this again. */
+    const canDelete = () => { const user = window.MantisAuth?.getUser?.(); return !user || window.MantisAuth.isAdmin(); };
+    /** Loaded functions and logs belong to one sample of one job. */
+    const slot = (jobId, index = state.activeSampleIndex || 0) => `${jobId}:${index}`;
+    const ofSample = (reports, sample, job) => {
+        const samples = job.samples || [];
+        const index = samples.indexOf(sample);
+        return reports.filter(report => report.sample_index === index
+            ? report.sample_sha256 === sample.sha256
+            : report.sample_index == null && samples.length === 1);
+    };
+    /** Chooses the sample that a tab shows. */
+    const samplePicker = job => (job.samples || []).length < 2 ? '' : `<label class="bl-field bl-sample-picker"><span>Sample</span><select id="bl-sample-picker">${job.samples.map((x, i) => `<option value="${i}" ${i === (state.activeSampleIndex || 0) ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>`;
+
     const sandboxKey = (source) => (localStorage.getItem(`ioc_${source}_key`) || '').trim();
 
 
@@ -84,23 +100,26 @@
 
             <div class="bl-shell">
 
-                <header class="bl-hero">
+                <header class="page-header">
+                    <div class="page-header-main">
+                        <div class="page-header-title-row">
+                            <span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="binary-lab" aria-hidden="true">memory</span>
+                            <h1 class="page-header-title">Malware Analysis</h1>
+                        </div>
+                        <p class="page-header-description">Analyze a binary and produce an evidence-backed malware analysis report.</p>
+                    </div>
+                    <div class="page-header-actions"></div>
 
-                    <div class="bl-hero-main"><span class="bl-hero-icon"><i class="fa-solid fa-microchip"></i></span><div><span class="bl-kicker">BINARY ANALYSIS ENGINE</span><h1>AI Binary Analysis Lab</h1>
-
-                    <p>Reverse engineer native and managed binaries into reviewable IDBs, source workspaces, and investigation reports.</p></div></div>
-
-                    <div class="bl-status" id="bl-engine-status"></div>
-
+                    <div class="bl-status" id="bl-engine-status"></div></div>
                 </header>
 
                 <nav class="bl-tabs">
 
-                    <button data-bl-view="new"><i class="fa-solid fa-plus"></i> New Analysis</button>
+                    <button data-bl-view="new"><span class="material-symbols-outlined" aria-hidden="true">add</span> New Analysis</button>
 
-                    <button data-bl-view="jobs"><i class="fa-solid fa-list-check"></i> Jobs <span id="bl-job-count"></span></button>
+                    <button data-bl-view="jobs"><span class="material-symbols-outlined" aria-hidden="true">checklist</span> Jobs <span id="bl-job-count"></span></button>
 
-                    <button data-bl-view="settings"><i class="fa-solid fa-sliders"></i> Engine Settings</button>
+                    <button data-bl-view="settings"><span class="material-symbols-outlined" aria-hidden="true">tune</span> Engine Settings</button>
 
                 </nav>
 
@@ -150,7 +169,7 @@
 
                 <button type="button" class="bl-diag-engine ${state.status.ida_available ? 'engine-ready' : 'engine-cfg'}" data-bl-status-settings title="IDA Pro Headless Decompiler">
 
-                    <i class="fa-solid fa-cube"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">deployed_code</span>
 
                     <span>IDA Pro ${state.status.ida_available ? 'Ready' : 'Configure'}</span>
 
@@ -158,7 +177,7 @@
 
                 <button type="button" class="bl-diag-engine ${state.status.ghidra_available ? 'engine-ready' : 'engine-cfg'}" data-bl-status-settings title="Ghidra Headless Decompiler">
 
-                    <i class="fa-solid fa-dragon"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">shield</span>
 
                     <span>Ghidra ${state.status.ghidra_available ? 'Ready' : 'Configure'}</span>
 
@@ -166,13 +185,13 @@
 
                 <span class="bl-diag-meta" title="Active Backend">
 
-                    <i class="fa-solid fa-bolt"></i> Disasm: <strong>${esc(disasm.toUpperCase())}</strong>
+                    <span class="material-symbols-outlined" aria-hidden="true">bolt</span> Disasm: <strong>${esc(disasm.toUpperCase())}</strong>
 
                 </span>
 
                 <span class="bl-diag-meta" title="Supported Architectures">
 
-                    <i class="fa-solid fa-microchip"></i> Native + .NET
+                    <span class="material-symbols-outlined" aria-hidden="true">memory</span> Native + .NET
 
                 </span>
 
@@ -210,7 +229,7 @@
 
             ${toggle(`${prefix}-autonomous`, 'In-database investigation', s.autonomous_investigation, 'Agent-guided IDA investigation')}
 
-            ${toggle(`${prefix}-attribution`, 'Threat attribution lookup', s.threat_attribution_lookup, 'Automated CTI lookup for hash, IOCs, registry, and threat actor attribution')}
+            ${toggle(`${prefix}-attribution`, 'Threat attribution lookup (external OSINT)', s.threat_attribution_lookup, 'Queries local CTI/MISP/YARA plus live external OSINT (ORKL, Abuse.ch, SANS, RIPE). Outbound hashes/IOCs leave this host.')}
 
             ${toggle(`${prefix}-recursive`, 'Recursive discovery', s.recursive, 'Scan supported files below directories')}
 
@@ -218,7 +237,7 @@
 
         </div>
         <div id="${prefix}-api-workspace-warn" class="bl-api-workspace-warning">
-            <i class="fa-solid fa-triangle-exclamation"></i>
+            <span class="material-symbols-outlined" aria-hidden="true">warning</span>
             <div>
                 <strong>Workspace Analysis with API Provider:</strong> You have selected an API provider. API models analyze aggregated decompilation catalogs and code context up to token limits, but <em>cannot</em> autonomously roam local directories or execute terminal commands like a CLI agent (e.g. Antigravity CLI or Claude Code). For full interactive agentic file inspection, select a CLI provider or run your CLI agent directly inside the generated <code>AI Workspace/</code> directory.
             </div>
@@ -271,7 +290,7 @@
 
             use_rename_cache: !!document.getElementById(`${prefix}-cache`)?.checked,
 
-            dotnet_mode: document.getElementById(`${prefix}-dotnet`)?.value || document.getElementById('bl-run-dotnet')?.value || 'decompile',
+            dotnet_mode: document.getElementById(`${prefix}-dotnet`)?.value || document.getElementById('bl-run-dotnet')?.value || state.settings.dotnet_mode || 'decompile',
 
             ...(state.aiControllers[prefix] ? state.aiControllers[prefix].getPayload() : { use_mantis_ai: Boolean(state.settings.use_mantis_ai) }),
 
@@ -286,13 +305,13 @@
         const cardHead = isRun ? `
             <div class="bl-card-head">
                 <div class="bl-card-title">
-                    <span class="bl-step">04</span>
+                    <span class="bl-step">05</span>
                     <div>
-                        <h2>AI Provider &amp; Intelligence</h2>
-                        <p>Inherit the MANTIS AI profile or configure an independent Binary Lab provider for this run.</p>
+                        <h2>AI Provider Override</h2>
+                        <p>Uses MANTIS AI Settings by default. Expand only to override for this run.</p>
                     </div>
                 </div>
-                <i class="fa-solid fa-wand-magic-sparkles"></i>
+                <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
             </div>
         ` : `
             <div class="bl-card-head">
@@ -300,7 +319,7 @@
                     <h2>AI Provider &amp; Intelligence</h2>
                     <p>Inherit MANTIS AI settings or manage an independent encrypted Binary Lab provider profile.</p>
                 </div>
-                <i class="fa-solid fa-wand-magic-sparkles"></i>
+                <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
             </div>
         `;
 
@@ -319,7 +338,7 @@
         const triageAvailable = !!sandboxKey('triage');
         const vtAvailable = !!sandboxKey('vt');
         const tipAvailable = !!sandboxKey('tip');
-        const missingKey = 'Add an API key under Settings → API Keys.';
+        const missingKey = source => window.MantisApiKeysUI.keyState(source, { browserOnly: true }).text;
         const idaOk = !!state.status.ida_available;
         const ghidraOk = !!state.status.ghidra_available;
         let activeDisasm = state.settings.disassembler || 'ida';
@@ -342,23 +361,23 @@
         const idaCardHtml = `
             <div class="bl-disasm-card ${idaActive ? 'active' : ''} ${idaOk ? '' : 'disabled'}" data-disasm="ida" role="button" tabindex="${idaOk ? '0' : '-1'}" title="${idaOk ? 'Select IDA Pro as disassembler' : 'IDA Pro is not configured in Settings'}">
                 <div class="bl-disasm-radio">
-                    <i class="fa-solid fa-${idaActive ? 'circle-dot' : 'circle'}"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">${idaActive ? 'radio_button_checked' : 'fiber_manual_record'}</span>
                 </div>
                 <div class="bl-disasm-icon bl-disasm-icon-ida">
-                    <i class="fa-solid fa-cube"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">deployed_code</span>
                 </div>
                 <div class="bl-disasm-info">
                     <div class="bl-disasm-title-row">
                         <strong>IDA Pro (Headless)</strong>
                         <span class="bl-status-pill ${idaOk ? 'ready' : 'warn'}">
-                            <i class="fa-solid fa-${idaOk ? 'circle-check' : 'circle-exclamation'}"></i> ${idaOk ? 'Ready' : 'Not configured'}
+                            <span class="material-symbols-outlined" aria-hidden="true">${idaOk ? 'check_circle' : 'error'}</span> ${idaOk ? 'Ready' : 'Not configured'}
                         </span>
                     </div>
                     <p class="bl-disasm-desc">Hex-Rays decompilation, in-database LLM function/variable renaming, and interactive multi-turn agent investigation.</p>
                     <div class="bl-disasm-features">
-                        <span><i class="fa-solid fa-check"></i> In-Database Renaming</span>
-                        <span><i class="fa-solid fa-check"></i> Variable Recovery</span>
-                        <span><i class="fa-solid fa-check"></i> Live Agent Turns</span>
+                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> In-Database Renaming</span>
+                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> Variable Recovery</span>
+                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> Live Agent Turns</span>
                     </div>
                 </div>
             </div>
@@ -367,23 +386,23 @@
         const ghidraCardHtml = `
             <div class="bl-disasm-card ${ghidraActive ? 'active' : ''} ${ghidraOk ? '' : 'disabled'}" data-disasm="ghidra" role="button" tabindex="${ghidraOk ? '0' : '-1'}" title="${ghidraOk ? 'Select Ghidra as disassembler' : 'Ghidra is not configured in Settings'}">
                 <div class="bl-disasm-radio">
-                    <i class="fa-solid fa-${ghidraActive ? 'circle-dot' : 'circle'}"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">${ghidraActive ? 'radio_button_checked' : 'fiber_manual_record'}</span>
                 </div>
                 <div class="bl-disasm-icon bl-disasm-icon-ghidra">
-                    <i class="fa-solid fa-dragon"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">shield</span>
                 </div>
                 <div class="bl-disasm-info">
                     <div class="bl-disasm-title-row">
                         <strong>Ghidra (Headless)</strong>
                         <span class="bl-status-pill ${ghidraOk ? 'ready' : 'warn'}">
-                            <i class="fa-solid fa-${ghidraOk ? 'circle-check' : 'circle-exclamation'}"></i> ${ghidraOk ? 'Ready' : 'Not configured'}
+                            <span class="material-symbols-outlined" aria-hidden="true">${ghidraOk ? 'check_circle' : 'error'}</span> ${ghidraOk ? 'Ready' : 'Not configured'}
                         </span>
                     </div>
                     <p class="bl-disasm-desc">Automated headless analysis, DecompInterface C decompilation, and native Ghidra Project export (.gpr/.rep).</p>
                     <div class="bl-disasm-features">
-                        <span><i class="fa-solid fa-check"></i> Headless Auto-Analysis</span>
-                        <span><i class="fa-solid fa-check"></i> C Source Decompile</span>
-                        <span><i class="fa-solid fa-check"></i> Ghidra Project (.gpr)</span>
+                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> Headless Auto-Analysis</span>
+                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> C Source Decompile</span>
+                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> Ghidra Project (.gpr)</span>
                     </div>
                 </div>
             </div>
@@ -393,17 +412,19 @@
 
             <section class="bl-card bl-card-wide">
 
-                <div class="bl-card-head"><div class="bl-card-title"><span class="bl-step">01</span><div><h2>Choose input</h2><p>Upload samples or point MANTIS at a host-accessible path.</p></div></div><i class="fa-solid fa-file-shield"></i></div>
+                <div class="bl-card-head"><div class="bl-card-title"><span class="bl-step">01</span><div><h2>Choose input</h2><p>Upload samples or point MANTIS at a host-accessible path.</p></div></div><span class="material-symbols-outlined" aria-hidden="true">verified_user</span></div>
 
                 <div class="bl-source-grid">
 
-                    <label class="bl-drop" id="bl-drop-zone"><input id="bl-files" type="file" multiple><span class="bl-source-icon"><i class="fa-solid fa-cloud-arrow-up"></i></span><strong>Drop binaries here</strong><span>PE, ELF, Mach-O, IDB/I64, Ghidra GZF/GPR, or managed .NET</span><span class="bl-file-action">Browse files</span><small id="bl-file-summary">No files selected</small></label>
+                    <label class="bl-drop" id="bl-drop-zone"><input id="bl-files" type="file" multiple><span class="bl-source-icon"><span class="material-symbols-outlined" aria-hidden="true">cloud_upload</span></span><strong>Drop binaries here</strong><span>PE, ELF, Mach-O, IDB/I64, Ghidra GZF/GPR, or managed .NET</span><span class="bl-file-action">Browse files</span><small id="bl-file-summary">No files selected</small></label>
+
+                    <label class="bl-field bl-archive-password"><span>ZIP password (optional)</span><input id="bl-archive-password" type="text" autocomplete="off" spellcheck="false" placeholder="infected and other common passwords are tried"></label>
 
                     <div class="bl-path">
 
                         <div class="bl-path-header">
 
-                            <span class="bl-source-icon"><i class="fa-solid fa-folder-tree"></i></span>
+                            <span class="bl-source-icon"><span class="material-symbols-outlined" aria-hidden="true">rule_folder</span></span>
 
                             <div class="bl-path-copy">
 
@@ -423,7 +444,7 @@
 
                                 <input id="bl-path" placeholder="C:\\Samples or /opt/samples">
 
-                                <button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-path" title="Browse for directory"><i class="fa-solid fa-folder-open"></i> Browse</button>
+                                <button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-path" title="Browse for directory"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Browse</button>
 
                             </div>
 
@@ -437,7 +458,7 @@
 
             <section class="bl-card bl-card-wide">
 
-                <div class="bl-card-head"><div class="bl-card-title"><span class="bl-step">02</span><div><h2>Disassembler Backend</h2><p>Select the reverse engineering engine to disassemble and decompile native binaries.</p></div></div><i class="fa-solid fa-microchip"></i></div>
+                <div class="bl-card-head"><div class="bl-card-title"><span class="bl-step">02</span><div><h2>Disassembler Backend</h2><p>Select the reverse engineering engine to disassemble and decompile native binaries.</p></div></div><span class="material-symbols-outlined" aria-hidden="true">memory</span></div>
 
                 <input type="hidden" id="bl-run-disassembler" value="${activeDisasm}">
 
@@ -446,32 +467,47 @@
                     ${ghidraCardHtml}
                 </div>
 
-                ${!disasmReady ? '<div class="bl-field-warn-text" style="margin-top: 12px;"><i class="fa-solid fa-triangle-exclamation"></i> Neither IDA Pro nor Ghidra is configured in Settings. Please configure an engine in Settings to proceed.</div>' : ''}
+                ${!disasmReady ? '<div class="bl-field-warn-text" style="margin-top: 10px;"><span class="material-symbols-outlined" aria-hidden="true">info</span> Neither IDA Pro nor Ghidra is configured — native PE/ELF/Mach-O disassembly requires configuring an engine in Settings. Managed <strong>.NET assemblies</strong> remain supported via the built-in .NET pipeline.</div>' : ''}
 
             </section>
 
             <section class="bl-card bl-card-wide">
 
-                <div class="bl-card-head"><div class="bl-card-title"><span class="bl-step">03</span><div><h2>Configure pipeline</h2><p>Select enrichment, decompilation, and intelligence analysis stages.</p></div></div><i class="fa-solid fa-diagram-project"></i></div>
+                <div class="bl-card-head"><div class="bl-card-title"><span class="bl-step">03</span><div><h2>Analysis Configuration</h2><p>Standardized workflow: disassemble/decompile, export workspace, and generate an evidence-backed malware analysis report.</p></div></div><span class="material-symbols-outlined" aria-hidden="true">schema</span></div>
 
-                ${optionGrid()}
-
-            </section>
-
-            <section class="bl-card bl-card-wide">
-                <div class="bl-card-head"><div class="bl-card-title"><span class="bl-step">04</span><div><h2>Sandbox Intelligence</h2><p>Optional external analysis for an evidence-led combined report.</p></div></div></div>
-                <div class="bl-form-grid">
-                    ${toggle('bl-sandbox-triage', 'Submit to Triage', false, triageAvailable ? 'Uploads each sample to the Triage public cloud using your configured API key.' : missingKey, !triageAvailable)}
-                    ${toggle('bl-sandbox-vt', 'VirusTotal', false, vtAvailable ? 'Check existing results or explicitly submit the sample.' : missingKey, !vtAvailable)}
-                    ${toggle('bl-sandbox-ktip', 'Kaspersky Sandbox', false, tipAvailable ? 'Upload the sample to Kaspersky for sandbox execution.' : missingKey, !tipAvailable)}
-                    ${toggle('bl-similarity-ktip', 'Kaspersky Similarity', false, tipAvailable ? 'Upload the sample to Kaspersky to find related files.' : missingKey, !tipAvailable)}
+                <div class="bl-config-summary">
+                    <span class="bl-cfg-pill"><span class="material-symbols-outlined" aria-hidden="true">check_circle</span> Local disassembly &amp; workspace</span>
+                    <span class="bl-cfg-pill"><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> AI: ${state.settings.use_mantis_ai !== false ? 'MANTIS AI Settings' : esc(state.settings.provider || 'Custom')}</span>
+                    <span class="bl-cfg-pill"><span class="material-symbols-outlined" aria-hidden="true">lock</span> External sandboxes: Opt-in only</span>
                 </div>
-                <label class="bl-field" style="margin-top:12px"><span>VirusTotal mode</span><select id="bl-sandbox-vt-mode" disabled><option value="lookup">Check existing report by SHA-256</option><option value="submit">Submit sample for analysis</option></select></label>
-                <p class="bl-field-warn-text bl-sandbox-notice">External services receive the sample or its hash. Standard VirusTotal submissions are shared with its community. Confirm the environment and permissions for client samples before enabling.</p>
-            </section>
-            ${renderAiProviderSection('bl-run')}
 
-            <section class="bl-card bl-card-wide bl-actions"><div class="bl-ready"><span class="bl-ready-dot ${disasmReady ? '' : 'bl-ready-warn'}"></span><div><strong>${disasmReady ? 'Ready to analyze' : 'Disassembler not configured'}</strong><span id="bl-start-note">${disasmReady ? 'Choose an upload or local path to create a persistent analysis job.' : 'Please configure IDA Pro (idat.exe) or Ghidra in Settings to enable disassembly.'}</span></div></div><button id="bl-start" class="btn-primary bl-start" ${disasmReady ? '' : 'disabled'}><i class="fa-solid fa-play"></i> Start Analysis</button></section>
+                <details class="bl-disclosure">
+                    <summary><span class="material-symbols-outlined" aria-hidden="true">tune</span> Advanced Pipeline Options <small>(engine-specific renaming, attribution OSINT, recursive scan)</small></summary>
+                    <div class="bl-disclosure-body">${optionGrid()}</div>
+                </details>
+
+                <details class="bl-disclosure">
+                    <summary><span class="material-symbols-outlined" aria-hidden="true">science</span> External Intelligence &amp; Sandboxes <small>(opt-in · hash lookup or sample upload)</small></summary>
+                    <div class="bl-disclosure-body">
+                        <div class="bl-form-grid">
+                            ${toggle('bl-sandbox-triage', 'Submit to Triage (Sample upload)', false, triageAvailable ? 'Uploads each sample to the Triage public cloud using your configured API key.' : missingKey('triage'), !triageAvailable)}
+                            ${toggle('bl-sandbox-vt', 'VirusTotal (Hash lookup or upload)', false, vtAvailable ? 'Default: SHA-256 hash-only lookup. File upload is explicitly opt-in below.' : missingKey('vt'), !vtAvailable)}
+                            ${toggle('bl-sandbox-ktip', 'Kaspersky Sandbox (Sample upload · AI-withheld)', false, tipAvailable ? 'Uploads sample to Kaspersky Sandbox. Output is excluded from AI reports.' : missingKey('tip'), !tipAvailable)}
+                            ${toggle('bl-similarity-ktip', 'Kaspersky Similarity (Sample upload · AI-withheld)', false, tipAvailable ? 'Uploads sample to Kaspersky Similarity. Output is excluded from AI reports.' : missingKey('tip'), !tipAvailable)}
+                        </div>
+                        <label class="bl-field" style="margin-top:10px"><span>VirusTotal mode</span><select id="bl-sandbox-vt-mode" disabled><option value="lookup">Hash-only lookup (SHA-256 — sample does not leave host)</option><option value="submit">Upload sample file for analysis (shared with VT community)</option></select></label>
+                        <p class="bl-field-warn-text bl-sandbox-notice">Data boundary: local disassembly stays on this host. Enabling Triage, Kaspersky, or VirusTotal Submit uploads the sample file externally. Confirm authorization before enabling.</p>
+                    </div>
+                </details>
+
+                <details class="bl-disclosure">
+                    <summary><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> AI Provider Override <small>(default: inherits MANTIS AI Settings)</small></summary>
+                    <div class="bl-disclosure-body">${renderAiProviderSection('bl-run')}</div>
+                </details>
+
+            </section>
+
+            <section class="bl-card bl-card-wide bl-actions"><div class="bl-ready"><span class="bl-ready-dot"></span><div><strong>${disasmReady ? 'Ready to analyze' : 'Ready for .NET analysis'}</strong><span id="bl-start-note">${disasmReady ? 'Choose a binary upload or local path to start a persistent analysis job.' : 'Managed .NET assemblies can run now. Configure IDA Pro or Ghidra in Settings for native binaries.'}</span></div></div><button id="bl-start" class="btn-primary bl-start"><span class="material-symbols-outlined" aria-hidden="true">play_arrow</span> Start Analysis</button></section>
 
         </div>`;
 
@@ -481,7 +517,7 @@
 
     function statusClass(status) {
 
-        return ['complete', 'success'].includes(status) ? 'ok' : ['failed', 'error'].includes(status) ? 'bad' : ['cancelled', 'cancelling', 'interrupted'].includes(status) ? 'warn' : 'run';
+        return ['complete', 'success'].includes(status) ? 'ok' : status === 'skipped' ? 'warn' : ['failed', 'error'].includes(status) ? 'bad' : ['cancelled', 'cancelling', 'interrupted'].includes(status) ? 'warn' : 'run';
 
     }
 
@@ -529,37 +565,37 @@
 
         const map = {
 
-            init: { label: 'Initializing Engine', icon: 'fa-gears', color: '#60a5fa', desc: 'Preparing runtime environment' },
+            init: { label: 'Initializing Engine', icon: 'settings', color: '#60a5fa', desc: 'Preparing runtime environment' },
 
-            disasm: { label: 'Disassembling & Decompiling', icon: 'fa-microchip', color: '#38bdf8', desc: 'Running headless IDA Pro / Ghidra analysis' },
+            disasm: { label: 'Disassembling & Decompiling', icon: 'memory', color: '#38bdf8', desc: 'Running headless IDA Pro / Ghidra analysis' },
 
-            dotnet: { label: 'Decompiling .NET Assemblies', icon: 'fa-cube', color: '#818cf8', desc: 'Running ILSpy export & CIL decompilation' },
+            dotnet: { label: 'Decompiling .NET Assemblies', icon: 'deployed_code', color: '#818cf8', desc: 'Running ILSpy export & CIL decompilation' },
 
-            workspace: { label: 'Exporting AI Workspace', icon: 'fa-box-archive', color: '#fbbf24', desc: 'Building context catalogs, source trees & AGENTS.md' },
+            workspace: { label: 'Exporting AI Workspace', icon: 'archive', color: '#fbbf24', desc: 'Building context catalogs, source trees & AGENTS.md' },
 
-            renaming: { label: 'AI Semantic Renaming', icon: 'fa-wand-magic-sparkles', color: '#a78bfa', desc: 'LLM recovery of sub_* and local variable names' },
+            renaming: { label: 'AI Semantic Renaming', icon: 'auto_awesome', color: '#a78bfa', desc: 'LLM recovery of sub_* and local variable names' },
 
-            investigation: { label: 'Autonomous In-Database AI Investigation', icon: 'fa-robot', color: '#f59e0b', desc: 'Multi-turn agent navigating IDA disassembly' },
+            investigation: { label: 'Autonomous In-Database AI Investigation', icon: 'smart_toy', color: '#f59e0b', desc: 'Multi-turn agent navigating IDA disassembly' },
 
-            attribution: { label: 'Threat Attribution OSINT', icon: 'fa-shield-halved', color: '#ec4899', desc: 'Querying threat framework and IOC intelligence' },
+            attribution: { label: 'Threat Attribution OSINT', icon: 'security', color: '#ec4899', desc: 'Querying threat framework and IOC intelligence' },
 
-            reports: { label: 'Compiling Reports & Deliverables', icon: 'fa-file-shield', color: '#34d399', desc: 'Building publication-grade HTML & PDF reports' },
+            reports: { label: 'Compiling Reports & Deliverables', icon: 'verified_user', color: '#34d399', desc: 'Building publication-grade HTML & PDF reports' },
 
-            complete: { label: 'Analysis Complete', icon: 'fa-circle-check', color: '#4ade80', desc: 'All analysis stages finished successfully' },
+            complete: { label: 'Analysis Complete', icon: 'check_circle', color: '#4ade80', desc: 'All analysis stages finished successfully' },
 
-            failed: { label: 'Analysis Failed', icon: 'fa-circle-xmark', color: '#f87171', desc: 'Pipeline encountered an error' },
+            failed: { label: 'Analysis Failed', icon: 'cancel', color: '#f87171', desc: 'Pipeline encountered an error' },
 
-            cancelled: { label: 'Cancelled', icon: 'fa-ban', color: '#94a3b8', desc: 'Job execution stopped by user' },
+            cancelled: { label: 'Cancelled', icon: 'block', color: '#94a3b8', desc: 'Job execution stopped by user' },
 
-            interrupted: { label: 'Interrupted', icon: 'fa-triangle-exclamation', color: '#fb923c', desc: 'Job was interrupted; resume is available' },
+            interrupted: { label: 'Interrupted', icon: 'warning', color: '#fb923c', desc: 'Job was interrupted; resume is available' },
 
-            running: { label: 'Running Pipeline', icon: 'fa-circle-notch mantis-spin', color: '#fbbf24', desc: 'Executing analysis pipeline' },
+            running: { label: 'Running Pipeline', icon: 'progress_activity', color: '#fbbf24', desc: 'Executing analysis pipeline' },
 
-            queued: { label: 'Queued', icon: 'fa-clock', color: '#94a3b8', desc: 'Waiting in engine queue' }
+            queued: { label: 'Queued', icon: 'schedule', color: '#94a3b8', desc: 'Waiting in engine queue' }
 
         };
 
-        return map[norm] || map[String(stage || '').toLowerCase()] || { label: stage || 'Running', icon: 'fa-play', color: '#fbbf24', desc: stage || 'Processing' };
+        return map[norm] || map[String(stage || '').toLowerCase()] || { label: stage || 'Running', icon: 'play_arrow', color: '#fbbf24', desc: stage || 'Processing' };
 
     }
 
@@ -605,11 +641,11 @@
 
             return `<div class="bl-step-item ${cls}">
 
-                <span class="bl-step-num">${isDone ? '<i class="fa-solid fa-check"></i>' : (i + 1)}</span>
+                <span class="bl-step-num">${isDone ? '<span class="material-symbols-outlined" aria-hidden="true">check</span>' : (i + 1)}</span>
 
                 <span>${st.label}</span>
 
-                ${i < stages.length - 1 ? '<i class="fa-solid fa-chevron-right bl-step-arrow"></i>' : ''}
+                ${i < stages.length - 1 ? '<span class="material-symbols-outlined bl-step-arrow" aria-hidden="true">chevron_right</span>' : ''}
 
             </div>`;
 
@@ -625,17 +661,17 @@
 
         const pills = [];
 
-        pills.push(`<span class="bl-stage-pill ${statusClass(job.status)}"><i class="fa-solid ${sm.icon}"></i> ${esc(sm.label)}</span>`);
+        pills.push(`<span class="bl-stage-pill ${statusClass(job.status)}"><span class="material-symbols-outlined${sm.icon === 'progress_activity' ? ' ms-spin' : ''}" aria-hidden="true">${sm.icon}</span> ${esc(sm.label)}</span>`);
 
         if (job.has_html_report) {
 
-            pills.push('<span class="bl-pill-report"><i class="fa-solid fa-file-code"></i> HTML</span>');
+            pills.push('<span class="bl-pill-report"><span class="material-symbols-outlined" aria-hidden="true">code</span> HTML</span>');
 
         }
 
         if (job.has_attribution_report) {
 
-            pills.push('<span class="bl-pill-attr"><i class="fa-solid fa-shield-halved"></i> Attrib</span>');
+            pills.push('<span class="bl-pill-attr"><span class="material-symbols-outlined" aria-hidden="true">security</span> Attrib</span>');
 
         }
 
@@ -669,11 +705,11 @@
 
         const emptyListHtml = `
             <div class="bl-jobs-empty-list">
-                <div class="bl-empty-list-icon"><i class="fa-solid fa-clock-rotate-left"></i></div>
+                <div class="bl-empty-list-icon"><span class="material-symbols-outlined" aria-hidden="true">history</span></div>
                 <div class="bl-empty-list-title">No Analysis Jobs in Queue</div>
                 <div class="bl-empty-list-desc">Run persistent reverse engineering jobs on PE, ELF, DLL, or .NET binaries.</div>
                 <button type="button" class="btn-primary bl-empty-start-btn" data-bl-switch="new">
-                    <i class="fa-solid fa-plus"></i> Submit First Binary
+                    <span class="material-symbols-outlined" aria-hidden="true">add</span> Submit First Binary
                 </button>
             </div>
         `;
@@ -681,7 +717,7 @@
         const zeroStateDetailHtml = `
             <div class="bl-zero-state">
                 <div class="bl-zero-header">
-                    <div class="bl-zero-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+                    <div class="bl-zero-icon"><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span></div>
                     <div class="bl-zero-title-wrap">
                         <h2>AI-Augmented Binary Reverse Engineering</h2>
                         <p>MANTIS integrates headless binary disassemblers with LLM intelligence to de-obfuscate unknown binaries, recover meaningful function symbols, and generate automated CTI investigation briefs.</p>
@@ -690,45 +726,45 @@
 
                 <div class="bl-zero-pillars">
                     <div class="bl-pillar-card">
-                        <div class="bl-pillar-icon"><i class="fa-solid fa-code"></i></div>
+                        <div class="bl-pillar-icon"><span class="material-symbols-outlined" aria-hidden="true">code</span></div>
                         <h3>Headless Decompilation</h3>
                         <p>Automated static analysis using <strong>IDA Pro</strong> (Hex-Rays) or <strong>Ghidra</strong> (DecompInterface) to produce high-level C pseudocode.</p>
                         <ul class="bl-pillar-list">
-                            <li><i class="fa-solid fa-check"></i> Hex-Rays / Ghidra C decompilation</li>
-                            <li><i class="fa-solid fa-check"></i> .NET ILSpy C# reconstruction</li>
-                            <li><i class="fa-solid fa-check"></i> Exportable IDB / Ghidra project (.gpr)</li>
+                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Hex-Rays / Ghidra C decompilation</li>
+                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> .NET ILSpy C# reconstruction</li>
+                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Exportable IDB / Ghidra project (.gpr)</li>
                         </ul>
                     </div>
 
                     <div class="bl-pillar-card">
-                        <div class="bl-pillar-icon"><i class="fa-solid fa-brain"></i></div>
+                        <div class="bl-pillar-icon"><span class="material-symbols-outlined" aria-hidden="true">psychology</span></div>
                         <h3>Semantic De-Obfuscation</h3>
                         <p>Leverages LLMs to infer the semantic role of cryptic subroutines and local stack variables.</p>
                         <ul class="bl-pillar-list">
-                            <li><i class="fa-solid fa-check"></i> In-Database symbol renaming</li>
-                            <li><i class="fa-solid fa-check"></i> Meaningful variable recovery</li>
-                            <li><i class="fa-solid fa-check"></i> Cross-sample naming consensus</li>
+                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> In-Database symbol renaming</li>
+                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Meaningful variable recovery</li>
+                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Cross-sample naming consensus</li>
                         </ul>
                     </div>
 
                     <div class="bl-pillar-card">
-                        <div class="bl-pillar-icon"><i class="fa-solid fa-shield-virus"></i></div>
+                        <div class="bl-pillar-icon"><span class="material-symbols-outlined" aria-hidden="true">security</span></div>
                         <h3>Autonomous CTI Briefs</h3>
                         <p>Generates self-contained <code>AI Workspace/</code> folders with structured catalogs and full attribution intelligence.</p>
                         <ul class="bl-pillar-list">
-                            <li><i class="fa-solid fa-check"></i> Malware family &amp; actor attribution</li>
-                            <li><i class="fa-solid fa-check"></i> Interactive HTML &amp; Markdown reports</li>
-                            <li><i class="fa-solid fa-check"></i> AGENTS.md for autonomous agents</li>
+                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Malware family &amp; actor attribution</li>
+                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Interactive HTML &amp; Markdown reports</li>
+                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> AGENTS.md for autonomous agents</li>
                         </ul>
                     </div>
                 </div>
 
                 <div class="bl-zero-actions">
                     <button type="button" class="btn-primary bl-cta-btn" data-bl-switch="new">
-                        <i class="fa-solid fa-plus"></i> Submit Binary for Analysis
+                        <span class="material-symbols-outlined" aria-hidden="true">add</span> Submit Binary for Analysis
                     </button>
                     <button type="button" class="btn-secondary bl-settings-btn" data-bl-switch="settings">
-                        <i class="fa-solid fa-sliders"></i> Engine &amp; Disassembler Settings
+                        <span class="material-symbols-outlined" aria-hidden="true">tune</span> Engine &amp; Disassembler Settings
                     </button>
                 </div>
             </div>
@@ -751,7 +787,7 @@
                             <p>Persistent queue &amp; run history (${state.jobs.length})</p>
                         </div>
                         <button id="bl-refresh" class="btn-secondary" title="Refresh jobs">
-                            <i class="fa-solid fa-rotate"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
                         </button>
                     </div>
                     <div class="bl-job-cards-container">${jobCardsHtml}</div>
@@ -774,7 +810,12 @@
 
         const progress = job.progress || null;
 
-        const counts = job.counts || {};
+        const selectedSample = (job.samples || [])[state.activeSampleIndex || 0];
+        const catalog = state.catalogs[slot(job.job_id)];
+        const counts = {
+            ...selectedSample?.counts,
+            ...(catalog && { functions: catalog.functions?.length, function_variables: catalog.variables?.length }),
+        };
 
 
 
@@ -784,45 +825,13 @@
 
         if (progress && progress.total) {
 
-            const pct = Math.min(100, Math.max(0, Number(progress.percent || Math.round(100 * (progress.current || 0) / progress.total))));
-
-            progressHtml = `<div class="bl-progress-wrap">
-
-                <div class="bl-progress-head">
-
-                    <span>${esc(progress.message || job.stage_message || sm.desc)}</span>
-
-                    <strong>${pct}% (${progress.current} / ${progress.total})</strong>
-
-                </div>
-
-                <div class="bl-progress-bar">
-
-                    <div class="bl-progress-fill" style="width: ${pct}%"></div>
-
-                </div>
-
-            </div>`;
-
+            progressHtml = `<div class="bl-progress-wrap">${MantisUtils.progressHtml({
+                percent: Number(progress.percent) || 100 * (progress.current || 0) / progress.total,
+                state: ({ complete: 'completed', completed: 'completed', failed: 'failed', cancelled: 'cancelled' })[job.status],
+                label: progress.message || job.stage_message || sm.desc, detail: `${progress.current || 0} of ${progress.total}`,
+            })}</div>`;
         } else if (['running', 'queued'].includes(job.status)) {
-
-            progressHtml = `<div class="bl-progress-wrap">
-
-                <div class="bl-progress-head">
-
-                    <span><i class="fa-solid fa-circle-notch mantis-spin"></i> Processing pipeline...</span>
-
-                    <strong>${esc(job.stage_message || sm.desc)}</strong>
-
-                </div>
-
-                <div class="bl-progress-bar">
-
-                    <div class="bl-progress-fill" style="width: 60%; animation: pulse 1.5s infinite;"></div>
-
-                </div>
-
-            </div>`;
+            progressHtml = `<div class="bl-progress-wrap">${MantisUtils.progressHtml({ label: job.stage_message || sm.desc })}</div>`;
 
         }
 
@@ -882,13 +891,13 @@
 
                         <div class="bl-job-eyebrow">
 
-                            <span class="bl-job-badge-tag"><i class="fa-solid fa-flask"></i> ANALYSIS JOB</span>
+                            <span class="bl-job-badge-tag"><span class="material-symbols-outlined" aria-hidden="true">science</span> ANALYSIS JOB</span>
 
                             <span class="bl-job-id-mono">${esc(job.job_id)}</span>
 
                             <button type="button" class="bl-btn-icon-copy" title="Copy Job ID" onclick="navigator.clipboard.writeText('${esc(job.job_id)}'); showNotification('Copied Job ID');">
 
-                                <i class="fa-regular fa-copy"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
 
                             </button>
 
@@ -898,17 +907,17 @@
 
                         <div class="bl-job-meta-row">
 
-                            ${createdDate ? `<span><i class="fa-regular fa-clock"></i> ${esc(createdDate)}</span><span class="bl-dot-sep">·</span>` : ''}
+                            ${createdDate ? `<span><span class="material-symbols-outlined" aria-hidden="true">schedule</span> ${esc(createdDate)}</span><span class="bl-dot-sep">·</span>` : ''}
 
-                            <span><i class="fa-solid fa-microchip"></i> ${esc((job.settings?.disassembler || 'IDA').toUpperCase())} Decompiler</span>
-
-                            <span class="bl-dot-sep">·</span>
-
-                            <span><i class="fa-solid fa-layer-group"></i> ${job.samples?.length || 1} Target Sample${(job.samples?.length || 1) > 1 ? 's' : ''}</span>
+                            <span><span class="material-symbols-outlined" aria-hidden="true">memory</span> ${esc((job.settings?.disassembler || 'IDA').toUpperCase())} Decompiler</span>
 
                             <span class="bl-dot-sep">·</span>
 
-                            <span title="${esc(job.output_root)}"><i class="fa-regular fa-folder"></i> <code>output/${esc(job.job_id)}</code></span>
+                            <span><span class="material-symbols-outlined" aria-hidden="true">layers</span> ${job.samples?.length || 1} Target Sample${(job.samples?.length || 1) > 1 ? 's' : ''}</span>
+
+                            <span class="bl-dot-sep">·</span>
+
+                            <span title="${esc(job.output_root)}"><span class="material-symbols-outlined" aria-hidden="true">folder</span> <code>output/${esc(job.job_id)}</code></span>
 
                         </div>
 
@@ -936,7 +945,7 @@
 
                         <span class="bl-stage-icon" style="background: ${sm.color}22; color: ${sm.color}; border: 1px solid ${sm.color}55;">
 
-                            <i class="fa-solid ${sm.icon}"></i>
+                            <span class="material-symbols-outlined${sm.icon === 'progress_activity' ? ' ms-spin' : ''}" aria-hidden="true">${sm.icon}</span>
 
                         </span>
 
@@ -972,15 +981,15 @@
 
             <div class="bl-toolbar">
 
-                ${['queued', 'running', 'cancelling'].includes(job.status) ? '<button id="bl-cancel" class="btn-secondary"><i class="fa-solid fa-stop"></i> Stop</button>' : ''}
+                ${isActive(job) ? `<button id="bl-cancel" class="btn-secondary" ${job.status === 'cancelling' ? 'disabled' : ''}><span class="material-symbols-outlined" aria-hidden="true">stop</span> ${job.status === 'cancelling' ? 'Stopping' : 'Stop'}</button>` : ''}
 
-                ${['failed', 'cancelled', 'interrupted'].includes(job.status) ? '<button id="bl-resume" class="btn-secondary"><i class="fa-solid fa-forward"></i> Resume</button>' : ''}
+                ${['failed', 'cancelled', 'interrupted'].includes(job.status) ? '<button id="bl-resume" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">fast_forward</span> Resume</button>' : ''}
 
-                <button id="bl-artifacts" class="btn-secondary ${state.showArtifacts ? 'active' : ''}"><i class="fa-solid fa-${state.showArtifacts ? 'folder-minus' : 'folder-open'}"></i> ${state.showArtifacts ? 'Hide Files' : 'All Files'}</button>
+                <button id="bl-artifacts" class="btn-secondary ${state.showArtifacts ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">${state.showArtifacts ? 'folder_off' : 'folder_open'}</span> ${state.showArtifacts ? 'Hide Files' : 'All Files'}</button>
 
-                ${!['queued', 'running', 'cancelling'].includes(job.status) ? `<a class="btn-secondary" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/download" target="_blank" rel="noopener"><i class="fa-solid fa-file-zipper"></i> Download ZIP</a>` : ''}
+                ${!['queued', 'running', 'cancelling'].includes(job.status) ? `<a class="btn-secondary" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/download" target="_blank" rel="noopener"><span class="material-symbols-outlined" aria-hidden="true">folder_zip</span> Download ZIP</a>` : ''}
 
-                ${!['queued', 'running', 'cancelling'].includes(job.status) ? '<button id="bl-delete" class="btn-secondary"><i class="fa-solid fa-trash"></i> Delete</button>' : ''}
+                ${!isActive(job) && canDelete() ? '<button id="bl-delete" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete</button>' : ''}
 
             </div>
 
@@ -992,45 +1001,39 @@
 
                 <button type="button" class="bl-job-tab-btn ${state.jobTab === 'queue' ? 'active' : ''}" data-bl-job-tab="queue">
 
-                    <i class="fa-solid fa-layer-group"></i> Sample Queue <span class="bl-tab-pill">${job.samples?.length || 0}</span>
+                    <span class="material-symbols-outlined" aria-hidden="true">layers</span> Overview <span class="bl-tab-pill">${job.samples?.length || 0}</span>
 
                 </button>
 
                 <button type="button" class="bl-job-tab-btn ${state.jobTab === 'analysis' ? 'active' : ''}" data-bl-job-tab="analysis">
 
-                    <i class="fa-solid fa-brain"></i> AI Analysis ${reports.some(r => r.is_html) ? '<span class="bl-tab-pill bl-tab-pill-ok">Report Ready</span>' : (['running', 'queued'].includes(job.status) && ['investigation', 'workspace'].includes(normalizeStageId(job.current_stage)) ? '<span class="bl-tab-pill bl-tab-pill-run"><i class="fa-solid fa-circle-notch mantis-spin"></i> Active</span>' : '')}
+                    <span class="material-symbols-outlined" aria-hidden="true">psychology</span> Analysis Report ${reports.some(r => r.is_html) ? '<span class="bl-tab-pill bl-tab-pill-ok">Ready</span>' : (['running', 'queued'].includes(job.status) && ['investigation', 'workspace'].includes(normalizeStageId(job.current_stage)) ? '<span class="bl-tab-pill bl-tab-pill-run"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Active</span>' : '')}
 
                 </button>
-
-                <button type="button" class="bl-job-tab-btn ${state.jobTab === 'sandbox' ? 'active' : ''}" data-bl-job-tab="sandbox"><i class="fa-solid fa-flask"></i> Sandbox & Combined Report</button>
 
                 <button type="button" class="bl-job-tab-btn ${state.jobTab === 'functions' ? 'active' : ''}" data-bl-job-tab="functions">
 
-                    <i class="fa-solid fa-code"></i> Functions <span class="bl-tab-pill" id="bl-tab-fn-pill">${counts.functions || ''}</span>
+                    <span class="material-symbols-outlined" aria-hidden="true">code</span> Technical Details <span class="bl-tab-pill" id="bl-tab-fn-pill">${counts.functions || ''}</span>
 
                 </button>
 
-                <button type="button" class="bl-job-tab-btn ${state.jobTab === 'variables' ? 'active' : ''}" data-bl-job-tab="variables">
+                ${counts.function_variables ? `<button type="button" class="bl-job-tab-btn ${state.jobTab === 'variables' ? 'active' : ''}" data-bl-job-tab="variables">
 
-                    <i class="fa-solid fa-cube"></i> Variables <span class="bl-tab-pill" id="bl-tab-var-pill">${counts.function_variables || ''}</span>
+                    <span class="material-symbols-outlined" aria-hidden="true">deployed_code</span> Variables <span class="bl-tab-pill" id="bl-tab-var-pill">${counts.function_variables}</span>
 
-                </button>
+                </button>` : ''}
+
+                <button type="button" class="bl-job-tab-btn ${state.jobTab === 'sandbox' ? 'active' : ''}" data-bl-job-tab="sandbox"><span class="material-symbols-outlined" aria-hidden="true">science</span> External Intel</button>
 
                 <button type="button" class="bl-job-tab-btn ${state.jobTab === 'reports' ? 'active' : ''}" data-bl-job-tab="reports">
 
-                    <i class="fa-solid fa-file-shield"></i> Deliverables <span class="bl-tab-pill">${reports.length}</span>
+                    <span class="material-symbols-outlined" aria-hidden="true">verified_user</span> Deliverables <span class="bl-tab-pill">${reports.length}</span>
 
                 </button>
 
-                <button type="button" class="bl-job-tab-btn ${state.jobTab === 'ida-log' ? 'active' : ''}" data-bl-job-tab="ida-log">
+                <button type="button" class="bl-job-tab-btn ${['ida-log', 'events'].includes(state.jobTab) ? 'active' : ''}" data-bl-job-tab="ida-log">
 
-                    <i class="fa-solid fa-terminal"></i> IDA Log Viewer
-
-                </button>
-
-                <button type="button" class="bl-job-tab-btn ${state.jobTab === 'events' ? 'active' : ''}" data-bl-job-tab="events">
-
-                    <i class="fa-solid fa-stream"></i> Event Stream <span class="bl-tab-pill">${events.length}</span>
+                    <span class="material-symbols-outlined" aria-hidden="true">terminal</span> Execution Logs <span class="bl-tab-pill">${events.length}</span>
 
                 </button>
 
@@ -1038,7 +1041,11 @@
 
 
 
+            ${renderRejected(job)}
+
             <div class="bl-tab-content">
+
+                ${['analysis', 'functions', 'variables', 'ida-log'].includes(state.jobTab) ? samplePicker(job) : ''}
 
                 ${tabContent}
 
@@ -1051,6 +1058,14 @@
     }
 
 
+
+    /** Files of the upload that are not part of the analysis, with the reason. */
+    function renderRejected(job) {
+        const rows = job.rejected || [];
+        if (!rows.length) return '';
+        const nameOf = path => String(path || '').split(/[\\/]/).pop();
+        return `<details class="bl-rejected"><summary>${rows.length} ${rows.length === 1 ? 'file was' : 'files were'} not analyzed</summary><ul>${rows.slice(0, 100).map(row => `<li><strong>${esc(nameOf(row.path))}</strong> ${esc(row.reason)}</li>`).join('')}</ul>${rows.length > 100 ? `<p>The first 100 are listed.</p>` : ''}</details>`;
+    }
 
     function renderSandbox(job) {
         const rows = (job.samples || []).map(sample => {
@@ -1069,7 +1084,7 @@
                         <label class="bl-field"><span>Sample MD5 from report</span><input name="md5" required pattern="[A-Fa-f0-9]{32}" maxlength="32"></label>
                         <button class="btn-secondary" type="submit">Download password-protected ZIP</button>
                     </form>` : '';
-                return `<div class="bl-card" style="margin:10px 0"><strong>${title}</strong> <span class="bl-status-pill ${statusClass(item.status)}">${esc(item.status)}</span><p>${esc(item.message || '')}</p>${link}${related}${archiveForm}</div>`;
+                return `<div class="bl-card"${name.startsWith('ktip_') ? ' data-ai-withheld' : ''} style="margin:10px 0"><strong>${title}</strong> <span class="bl-status-pill ${statusClass(item.status)}">${esc(item.status)}</span><p>${esc(item.message || '')}</p>${link}${related}${archiveForm}</div>`;
             }).join('');
             return `<section class="bl-card" style="margin-bottom:12px"><h3>${esc(sample.name)}</h3><small>${esc(sample.sha256)}</small>${items || '<p>No external sandbox selected for this job.</p>'}</section>`;
         }).join('');
@@ -1090,13 +1105,10 @@
 
         // Find primary report for active sample (or first HTML report in job)
 
-        let sRep = reports.find(r => r.is_html && (r.path.includes(sampleName) || (sampleHash && r.path.includes(sampleHash))));
+        const own = ofSample(reports, sample, job);
+        let sRep = own.find(r => r.is_html);
 
-        if (!sRep && reports.length) {
-
-            sRep = reports.find(r => r.is_html) || reports[0];
-
-        }
+        if (!sRep) sRep = own[0];
 
 
 
@@ -1114,7 +1126,7 @@
 
                 <div class="bl-analysis-running">
 
-                    <div class="bl-analysis-spinner"><i class="fa-solid fa-robot mantis-spin"></i></div>
+                    <div class="bl-analysis-spinner"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">smart_toy</span></div>
 
                     <div class="bl-analysis-running-copy">
 
@@ -1124,13 +1136,13 @@
 
                         <div class="bl-analysis-steps">
 
-                            <div class="bl-step-point active"><i class="fa-solid fa-check"></i> Binary Disassembly & Context Catalogs Extracted</div>
+                            <div class="bl-step-point active"><span class="material-symbols-outlined" aria-hidden="true">check</span> Binary Disassembly & Context Catalogs Extracted</div>
 
-                            <div class="bl-step-point active"><i class="fa-solid fa-check"></i> Semantic Function & Variable Recovery Completed</div>
+                            <div class="bl-step-point active"><span class="material-symbols-outlined" aria-hidden="true">check</span> Semantic Function & Variable Recovery Completed</div>
 
-                            <div class="bl-step-point active"><i class="fa-solid fa-circle-notch mantis-spin"></i> Autonomous In-Database Deep Reverse Engineering & Threat Attribution</div>
+                            <div class="bl-step-point active"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Autonomous In-Database Deep Reverse Engineering & Threat Attribution</div>
 
-                            <div class="bl-step-point"><i class="fa-regular fa-circle"></i> Compiling Publication-Grade Technical Research Report</div>
+                            <div class="bl-step-point"><span class="material-symbols-outlined" aria-hidden="true">fiber_manual_record</span> Compiling Publication-Grade Technical Research Report</div>
 
                         </div>
 
@@ -1148,11 +1160,12 @@
 
             return `<div class="bl-empty" style="padding: 40px 20px;">
 
-                <i class="fa-solid fa-brain" style="font-size: 2.5rem; margin-bottom: 12px; color: var(--accent); opacity: 0.8;"></i>
+                <span class="material-symbols-outlined" style="font-size: 2.5rem; margin-bottom: 12px; color: var(--accent); opacity: 0.8;" aria-hidden="true">psychology</span>
 
                 <h3>No AI Analysis Report Available Yet</h3>
 
-                <p>Run analysis with <strong>Analyze AI Workspace</strong> or <strong>Autonomous AI Investigation</strong> enabled to generate deep technical research reports.</p>
+                <p>${esc(sample.result?.workspace_analysis?.message || 'Generate a report from the existing workspace using the configured AI provider.')}</p>
+                ${!isRunning && sample.result?.workspace_path ? '<button type="button" class="btn-primary" id="bl-retry-report">Generate report from workspace</button>' : ''}
 
             </div>`;
 
@@ -1176,7 +1189,7 @@
 
                 <div class="bl-analysis-header-info">
 
-                    <h3><i class="fa-solid fa-brain" style="color: var(--accent);"></i> AI Malware Analysis & Technical Report</h3>
+                    <h3><span class="material-symbols-outlined" style="color: var(--accent);" aria-hidden="true">psychology</span> AI Malware Analysis & Technical Report</h3>
 
                     <div class="bl-analysis-pills">
 
@@ -1184,7 +1197,7 @@
 
                         ${sample.file_type ? `<span>${esc(sample.file_type)}</span>` : ''}
 
-                        ${sRep.has_attribution && sRep.attribution_hypothesis ? `<span class="bl-badge bl-badge-attr" title="Structured Threat Attribution Verified"><i class="fa-solid fa-shield-halved"></i> Threat Attribution: <strong>${esc(sRep.attribution_hypothesis)}</strong> (${esc(sRep.attribution_confidence || 'Moderate')})</span>` : ''}
+                        ${sRep.has_attribution && sRep.attribution_hypothesis ? `<span class="bl-badge bl-badge-attr" title="Structured Threat Attribution Verified"><span class="material-symbols-outlined" aria-hidden="true">security</span> Threat Attribution: <strong>${esc(sRep.attribution_hypothesis)}</strong> (${esc(sRep.attribution_confidence || 'Moderate')})</span>` : ''}
 
                     </div>
 
@@ -1194,19 +1207,19 @@
 
                     <div class="bl-view-switch">
 
-                        <button type="button" class="bl-switch-btn ${mode === 'html' ? 'active' : ''}" id="bl-switch-html" title="View formatted interactive HTML report"><i class="fa-solid fa-globe"></i> Interactive Report</button>
+                        <button type="button" class="bl-switch-btn ${mode === 'html' ? 'active' : ''}" id="bl-switch-html" title="View formatted interactive HTML report"><span class="material-symbols-outlined" aria-hidden="true">language</span> Interactive Report</button>
 
-                        <button type="button" class="bl-switch-btn ${mode === 'md' ? 'active' : ''}" id="bl-switch-md" title="View Markdown technical text"><i class="fa-solid fa-file-lines"></i> Technical Notes (MD)</button>
+                        <button type="button" class="bl-switch-btn ${mode === 'md' ? 'active' : ''}" id="bl-switch-md" title="View Markdown technical text"><span class="material-symbols-outlined" aria-hidden="true">article</span> Technical Notes (MD)</button>
 
                     </div>
 
-                    <a class="btn-primary bl-sm-btn" href="${htmlUrl}" target="_blank" title="Open report directly in a new browser tab without downloading"><i class="fa-solid fa-arrow-up-right-from-square"></i> View in Tab</a>
+                    <a class="btn-primary bl-sm-btn" href="${htmlUrl}" target="_blank" title="Open report directly in a new browser tab without downloading"><span class="material-symbols-outlined" aria-hidden="true">open_in_new</span> View in Tab</a>
 
-                    <a class="btn-secondary bl-sm-btn" href="${htmlUrl}?download=1" download title="Download HTML report file"><i class="fa-solid fa-download"></i> Download HTML</a>
+                    <a class="btn-secondary bl-sm-btn" href="${htmlUrl}?download=1" download title="Download HTML report file"><span class="material-symbols-outlined" aria-hidden="true">download</span> Download HTML</a>
 
-                    ${pdfUrl ? `<a class="btn-secondary bl-sm-btn" href="${pdfUrl}" target="_blank" title="View PDF directly in browser"><i class="fa-solid fa-file-pdf"></i> View PDF</a>` : ''}
+                    ${pdfUrl ? `<a class="btn-secondary bl-sm-btn" href="${pdfUrl}" target="_blank" title="View PDF directly in browser"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span> View PDF</a>` : ''}
 
-                    ${pdfUrl ? `<a class="btn-secondary bl-sm-btn" href="${pdfUrl}?download=1" download title="Download PDF file"><i class="fa-solid fa-download"></i> Download PDF</a>` : ''}
+                    ${pdfUrl ? `<a class="btn-secondary bl-sm-btn" href="${pdfUrl}?download=1" download title="Download PDF file"><span class="material-symbols-outlined" aria-hidden="true">download</span> Download PDF</a>` : ''}
 
                 </div>
 
@@ -1224,7 +1237,7 @@
 
             <div class="bl-analysis-md-container" id="bl-analysis-md-view">
 
-                <div class="bl-empty"><i class="fa-solid fa-circle-notch mantis-spin"></i> Loading technical markdown...</div>
+                <div class="bl-empty"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading technical markdown...</div>
 
             </div>`}
 
@@ -1238,7 +1251,7 @@
 
         if (!job.samples?.length) {
 
-            return '<div class="bl-empty"><i class="fa-solid fa-layer-group"></i> No samples in this job queue.</div>';
+            return '<div class="bl-empty"><span class="material-symbols-outlined" aria-hidden="true">layers</span> No samples in this job queue.</div>';
 
         }
 
@@ -1252,23 +1265,24 @@
 
             const isSingleSample = (job.samples || []).length === 1;
 
-            const sHtmlRep = reports.find(r => r.is_html && (r.path.includes(sampleName) || (sampleHash && r.path.includes(sampleHash)) || isSingleSample));
+            const own = ofSample(reports, sample, job);
+            const sHtmlRep = own.find(r => r.is_html);
 
-            const sAttrRep = reports.find(r => r.is_attribution && (r.path.includes(sampleName) || (sampleHash && r.path.includes(sampleHash)) || isSingleSample));
+            const sAttrRep = own.find(r => r.attribution_report_path);
 
             const sampleStage = (sample.status === 'running' && job.current_stage) ? job.current_stage : (sample.stage || sample.status);
 
             const sampleSm = stageMeta(sampleStage);
 
-            const cnt = sample.counts || job.counts || {};
+            const cnt = sample.counts || (isSingleSample ? job.counts : null) || {};
 
-            const isMalicious = (cnt.triage_flagged || 0) > 0 || (sample.suspicious || false);
+            const hasTriageFlags = (cnt.triage_flagged || 0) > 0 || Boolean(sample.suspicious);
 
 
 
-            const attrHyp = sample.attribution_hypothesis || sAttrRep?.attribution_hypothesis || (reports.find(r => r.attribution_hypothesis)?.attribution_hypothesis);
+            const attrHyp = sample.attribution_hypothesis || own.find(r => r.attribution_hypothesis)?.attribution_hypothesis;
 
-            const attrConf = sample.attribution_confidence || sAttrRep?.attribution_confidence || (reports.find(r => r.attribution_confidence)?.attribution_confidence) || 'High';
+            const attrConf = sample.attribution_confidence || own.find(r => r.attribution_confidence)?.attribution_confidence || 'Not stated';
 
 
 
@@ -1282,9 +1296,9 @@
 
                     <div class="bl-qc-identity">
 
-                        <div class="bl-qc-icon-wrap ${isMalicious ? 'bl-qc-icon-mal' : ''}">
+                        <div class="bl-qc-icon-wrap ${hasTriageFlags ? 'bl-qc-icon-mal' : ''}">
 
-                            <i class="fa-solid ${isMalicious ? 'fa-shield-virus' : 'fa-file-shield'}"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">${hasTriageFlags ? 'warning' : 'description'}</span>
 
                         </div>
 
@@ -1310,7 +1324,7 @@
 
                                     <code>${esc(sample.sha256.substring(0, 20))}...${esc(sample.sha256.substring(sample.sha256.length - 8))}</code>
 
-                                    <i class="fa-regular fa-copy"></i>
+                                    <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
 
                                 </span>` : ''}
 
@@ -1322,7 +1336,7 @@
 
                                     <code>${esc(sample.md5)}</code>
 
-                                    <i class="fa-regular fa-copy"></i>
+                                    <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
 
                                 </span>` : ''}
 
@@ -1340,7 +1354,7 @@
 
                         <span class="bl-stage-pill ${statusClass(sample.status)}">
 
-                            <i class="fa-solid ${sampleSm.icon}"></i> ${esc(sampleSm.label)}
+                            <span class="material-symbols-outlined" aria-hidden="true">${sampleSm.icon}</span> ${esc(sampleSm.label)}
 
                         </span>
 
@@ -1354,9 +1368,9 @@
 
                 <div class="bl-qc-metrics-grid">
 
-                    <div class="bl-qc-metric-tile bl-qc-quick-tab" data-tab="functions" style="cursor: pointer;" title="Click to inspect functions catalog">
+                    <div class="bl-qc-metric-tile bl-qc-quick-tab" data-tab="functions" data-sample-idx="${index}" role="button" tabindex="0" style="cursor: pointer;" title="Click to inspect functions catalog">
 
-                        <div class="bl-qc-metric-icon"><i class="fa-solid fa-code"></i></div>
+                        <div class="bl-qc-metric-icon"><span class="material-symbols-outlined" aria-hidden="true">code</span></div>
 
                         <div class="bl-qc-metric-data">
 
@@ -1368,9 +1382,9 @@
 
                     </div>
 
-                    <div class="bl-qc-metric-tile bl-qc-quick-tab" data-tab="variables" style="cursor: pointer;" title="Click to inspect variables catalog">
+                    <div class="bl-qc-metric-tile bl-qc-quick-tab" data-tab="variables" data-sample-idx="${index}" role="button" tabindex="0" style="cursor: pointer;" title="Click to inspect variables catalog">
 
-                        <div class="bl-qc-metric-icon"><i class="fa-solid fa-cube"></i></div>
+                        <div class="bl-qc-metric-icon"><span class="material-symbols-outlined" aria-hidden="true">deployed_code</span></div>
 
                         <div class="bl-qc-metric-data">
 
@@ -1384,7 +1398,7 @@
 
                     <div class="bl-qc-metric-tile">
 
-                        <div class="bl-qc-metric-icon"><i class="fa-solid fa-quote-left"></i></div>
+                        <div class="bl-qc-metric-icon"><span class="material-symbols-outlined" aria-hidden="true">format_quote</span></div>
 
                         <div class="bl-qc-metric-data">
 
@@ -1398,7 +1412,7 @@
 
                     <div class="bl-qc-metric-tile">
 
-                        <div class="bl-qc-metric-icon"><i class="fa-solid fa-arrow-right-to-bracket"></i></div>
+                        <div class="bl-qc-metric-icon"><span class="material-symbols-outlined" aria-hidden="true">login</span></div>
 
                         <div class="bl-qc-metric-data">
 
@@ -1412,7 +1426,7 @@
 
                     <div class="bl-qc-metric-tile ${(cnt.triage_flagged || 0) > 0 ? 'bl-qc-metric-alert' : ''}">
 
-                        <div class="bl-qc-metric-icon"><i class="fa-solid fa-triangle-exclamation"></i></div>
+                        <div class="bl-qc-metric-icon"><span class="material-symbols-outlined" aria-hidden="true">warning</span></div>
 
                         <div class="bl-qc-metric-data">
 
@@ -1436,7 +1450,7 @@
 
                     <div class="bl-qc-attrib-badge">
 
-                        <i class="fa-solid fa-shield-halved"></i> Threat Attribution Assessment
+                        <span class="material-symbols-outlined" aria-hidden="true">security</span> Threat Attribution Assessment
 
                     </div>
 
@@ -1446,7 +1460,7 @@
 
                             <span class="bl-qc-attrib-label">Attributed Actor / Malware Cluster</span>
 
-                            <strong class="bl-qc-attrib-hyp">${esc(attrHyp || 'Candidate Malware Family')}</strong>
+                            <strong class="bl-qc-attrib-hyp">${esc(attrHyp || 'No hypothesis stated')}</strong>
 
                         </div>
 
@@ -1454,7 +1468,7 @@
 
                             <span class="bl-qc-attrib-label">Confidence</span>
 
-                            <span class="bl-conf-pill ${((attrConf || 'high').toLowerCase())}">${esc(attrConf)}</span>
+                            <span class="bl-conf-pill ${esc(attrConf.toLowerCase())}">${esc(attrConf)}</span>
 
                         </div>
 
@@ -1470,15 +1484,19 @@
 
                     <div class="bl-qc-actions-left">
 
-                        <button type="button" class="btn-secondary bl-sm-btn bl-qc-quick-tab" data-tab="functions">
+                        <button type="button" class="btn-secondary bl-sm-btn" data-triage-index="${index}" title="Sections, imports, addresses and other facts. Needs no disassembler and no AI.">
+                            <span class="material-symbols-outlined" aria-hidden="true">troubleshoot</span> Static Triage
+                        </button>
 
-                            <i class="fa-solid fa-code"></i> Inspect Functions (${cnt.functions || 0})
+                        <button type="button" class="btn-secondary bl-sm-btn bl-qc-quick-tab" data-tab="functions" data-sample-idx="${index}">
+
+                            <span class="material-symbols-outlined" aria-hidden="true">code</span> Inspect Functions (${cnt.functions || 0})
 
                         </button>
 
-                        <button type="button" class="btn-secondary bl-sm-btn bl-qc-quick-tab" data-tab="variables">
+                        <button type="button" class="btn-secondary bl-sm-btn bl-qc-quick-tab" data-tab="variables" data-sample-idx="${index}">
 
-                            <i class="fa-solid fa-cube"></i> Variables (${cnt.function_variables || 0})
+                            <span class="material-symbols-outlined" aria-hidden="true">deployed_code</span> Variables (${cnt.function_variables || 0})
 
                         </button>
 
@@ -1490,27 +1508,30 @@
 
                         <button type="button" class="btn-primary bl-sm-btn bl-view-analysis-btn" data-sample-idx="${index}">
 
-                            <i class="fa-solid fa-brain"></i> AI Analysis
+                            <span class="material-symbols-outlined" aria-hidden="true">psychology</span> AI Analysis
 
                         </button>
 
                         <a class="btn-secondary bl-sm-btn" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${sHtmlRep.path.split('/').map(encodeURIComponent).join('/')}" target="_blank">
 
-                            <i class="fa-solid fa-file-code"></i> HTML Report
+                            <span class="material-symbols-outlined" aria-hidden="true">code</span> HTML Report
 
                         </a>` : ''}
 
                         ${sAttrRep ? `
 
-                        <a class="btn-secondary bl-sm-btn bl-btn-attr" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${sAttrRep.path.split('/').map(encodeURIComponent).join('/')}" target="_blank">
+                        <a class="btn-secondary bl-sm-btn bl-btn-attr" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${sAttrRep.attribution_report_path.split('/').map(encodeURIComponent).join('/')}" target="_blank">
 
-                            <i class="fa-solid fa-shield-halved"></i> Attribution
+                            <span class="material-symbols-outlined" aria-hidden="true">security</span> Attribution
 
                         </a>` : ''}
 
                         ${sample.status === 'complete' ? `
-                        <button type="button" class="btn-secondary bl-sm-btn" data-case-index="${index}">
-                            <i class="fa-solid fa-briefcase"></i> Create Case
+                        <button type="button" class="btn-secondary bl-sm-btn" data-case-index="${index}" title="Select and promote sample evidence to Case Manager.">
+                            <span class="material-symbols-outlined" aria-hidden="true">add_circle</span> Promote Evidence
+                        </button>
+                        <button type="button" class="btn-secondary bl-sm-btn" data-investigation-index="${index}" title="Link this analysis to a case in Case Manager">
+                            <span class="material-symbols-outlined" aria-hidden="true">add</span> Add to Case
                         </button>` : ''}
 
                     </div>
@@ -1527,13 +1548,13 @@
 
         function renderTabFunctions(job) {
 
-        const cat = state.catalogs[job.job_id];
+        const cat = state.catalogs[slot(job.job_id)];
 
         if (!cat) {
 
             loadCatalogs(job.job_id);
 
-            return '<div class="bl-empty"><i class="fa-solid fa-circle-notch mantis-spin"></i> Loading function catalog...</div>';
+            return '<div class="bl-empty"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading function catalog...</div>';
 
         }
 
@@ -1575,7 +1596,7 @@
 
                 <div class="bl-search-input-wrap">
 
-                    <i class="fa-solid fa-magnifying-glass"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">search</span>
 
                     <input type="text" id="bl-fn-search" value="${esc(state.fnFilter)}" placeholder="Filter functions by name, address, capability, or imports...">
 
@@ -1637,7 +1658,7 @@
 
                                     <strong>${esc(f.name)}</strong>
 
-                                    ${f.original_name ? '<span class="bl-renamed-tag"><i class="fa-solid fa-wand-magic-sparkles"></i> Renamed</span>' : ''}
+                                    ${f.original_name ? '<span class="bl-renamed-tag"><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> Renamed</span>' : ''}
 
                                 </td>
 
@@ -1675,13 +1696,13 @@
 
     function renderTabVariables(job) {
 
-        const cat = state.catalogs[job.job_id];
+        const cat = state.catalogs[slot(job.job_id)];
 
         if (!cat) {
 
             loadCatalogs(job.job_id);
 
-            return '<div class="bl-empty"><i class="fa-solid fa-circle-notch mantis-spin"></i> Loading variables catalog...</div>';
+            return '<div class="bl-empty"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading variables catalog...</div>';
 
         }
 
@@ -1725,7 +1746,7 @@
 
                 <div class="bl-search-input-wrap">
 
-                    <i class="fa-solid fa-magnifying-glass"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">search</span>
 
                     <input type="text" id="bl-var-search" value="${esc(state.varFilter)}" placeholder="Filter variables by name, function, type, or stack offset...">
 
@@ -1793,7 +1814,7 @@
 
                                 <td><span class="bl-badge" style="background: rgba(255,255,255,.07);">${v.argument ? 'Argument' : 'Local'}</span></td>
 
-                                <td>${v.user_name ? '<span class="bl-renamed-tag"><i class="fa-solid fa-wand-magic-sparkles"></i> Yes</span>' : '<span style="color: var(--text-muted);">Default</span>'}</td>
+                                <td>${v.user_name ? '<span class="bl-renamed-tag"><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> Yes</span>' : '<span style="color: var(--text-muted);">Default</span>'}</td>
 
                             </tr>`;
 
@@ -1813,13 +1834,13 @@
 
     function renderTabIdaLog(job) {
 
-        const logData = state.idaLogs[job.job_id];
+        const logData = state.idaLogs[slot(job.job_id)];
 
         if (!logData) {
 
             loadIdaLog(job.job_id);
 
-            return '<div class="bl-empty"><i class="fa-solid fa-circle-notch mantis-spin"></i> Loading IDA / Engine log...</div>';
+            return '<div class="bl-empty"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading IDA / Engine log...</div>';
 
         }
 
@@ -1905,7 +1926,7 @@
 
             <div class="bl-ida-banner">
 
-                <i class="fa-solid fa-circle-info"></i>
+                <span class="material-symbols-outlined" aria-hidden="true">info</span>
 
                 <span><strong>Headless Mode Execution:</strong> IDA Pro runs batch analysis via <code>idat.exe</code> (console mode). Interactive GUI plugins requiring a desktop Qt window (PySide6 / PyQt5) are skipped by IDA and do not affect analysis or Hex-Rays decompilation.</span>
 
@@ -1915,7 +1936,7 @@
 
                 <div class="bl-search-input-wrap">
 
-                    <i class="fa-solid fa-magnifying-glass"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">search</span>
 
                     <input type="text" id="bl-ida-filter" value="${esc(state.idaLogFilter)}" placeholder="Filter IDA / engine log lines...">
 
@@ -1935,9 +1956,9 @@
 
                     </label>
 
-                    <button type="button" class="btn-secondary bl-sm-btn" id="bl-ida-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+                    <button type="button" class="btn-secondary bl-sm-btn" id="bl-ida-refresh"><span class="material-symbols-outlined" aria-hidden="true">refresh</span> Refresh</button>
 
-                    <button type="button" class="btn-secondary bl-sm-btn" id="bl-ida-copy"><i class="fa-regular fa-copy"></i> Copy Log</button>
+                    <button type="button" class="btn-secondary bl-sm-btn" id="bl-ida-copy"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Copy Log</button>
 
                 </div>
 
@@ -1957,7 +1978,7 @@
 
             return `<div class="bl-empty" style="padding: 40px 20px;">
 
-                <i class="fa-solid fa-box-open" style="font-size: 2.5rem; margin-bottom: 12px; color: var(--accent); opacity: 0.8;"></i>
+                <span class="material-symbols-outlined" style="font-size: 2.5rem; margin-bottom: 12px; color: var(--accent); opacity: 0.8;" aria-hidden="true">inventory_2</span>
 
                 <h3>No Deliverables Available Yet</h3>
 
@@ -2003,7 +2024,7 @@
 
                     <div class="bl-deliv-icon-badge">
 
-                        <i class="fa-solid fa-box-archive"></i>
+                        <span class="material-symbols-outlined" aria-hidden="true">archive</span>
 
                     </div>
 
@@ -2037,7 +2058,7 @@
 
                     <div class="bl-deliv-stat-chip bl-stat-accent">
 
-                        <span class="bl-deliv-stat-val"><i class="fa-solid fa-shield-halved"></i></span>
+                        <span class="bl-deliv-stat-val"><span class="material-symbols-outlined" aria-hidden="true">security</span></span>
 
                         <span class="bl-deliv-stat-lbl">${hasAnyAttr ? 'Attributed' : 'Verified'}</span>
 
@@ -2055,7 +2076,7 @@
 
                 const sampleName = rep.sample_name || rep.name || '';
 
-                const sample = (job.samples || []).find(s => s.name === sampleName || (s.name && rep.path.includes(s.name))) || (job.samples || [])[repIdx] || {};
+                const sample = (job.samples || [])[rep.sample_index] || {};
 
                 const htmlUrl = `${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${rep.path.split('/').map(encodeURIComponent).join('/')}`;
 
@@ -2065,7 +2086,7 @@
 
                 const attrUrl = rep.attribution_report_path ? `${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${rep.attribution_report_path.split('/').map(encodeURIComponent).join('/')}` : null;
 
-                const confLower = (rep.attribution_confidence || 'moderate').toLowerCase();
+                const confLower = (rep.attribution_confidence || '').toLowerCase();
 
 
 
@@ -2079,7 +2100,7 @@
 
                             <div class="bl-deliv-tag-row">
 
-                                <span class="bl-badge-deliv-target"><i class="fa-solid fa-crosshairs"></i> Target Binary</span>
+                                <span class="bl-badge-deliv-target"><span class="material-symbols-outlined" aria-hidden="true">track_changes</span> Target Binary</span>
 
                                 <span class="bl-badge-deliv-fmt">${esc(sample.file_type || sample.kind || 'PE Executable')}</span>
 
@@ -2091,9 +2112,9 @@
 
                             <div class="bl-deliv-hashes">
 
-                                ${sample.sha256 ? `<span class="bl-hash-tag" title="Click to copy SHA-256" onclick="navigator.clipboard.writeText('${esc(sample.sha256)}'); showNotification('Copied SHA256');"><i class="fa-regular fa-copy"></i> SHA256: <code>${esc(sample.sha256.substring(0, 24))}...</code></span>` : ''}
+                                ${sample.sha256 ? `<span class="bl-hash-tag" title="Click to copy SHA-256" onclick="navigator.clipboard.writeText('${esc(sample.sha256)}'); showNotification('Copied SHA256');"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> SHA256: <code>${esc(sample.sha256.substring(0, 24))}...</code></span>` : ''}
 
-                                ${sample.md5 ? `<span class="bl-hash-tag" title="Click to copy MD5" onclick="navigator.clipboard.writeText('${esc(sample.md5)}'); showNotification('Copied MD5');"><i class="fa-regular fa-copy"></i> MD5: <code>${esc(sample.md5)}</code></span>` : ''}
+                                ${sample.md5 ? `<span class="bl-hash-tag" title="Click to copy MD5" onclick="navigator.clipboard.writeText('${esc(sample.md5)}'); showNotification('Copied MD5');"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> MD5: <code>${esc(sample.md5)}</code></span>` : ''}
 
                             </div>
 
@@ -2103,19 +2124,19 @@
 
                             <a class="btn-primary bl-deliv-main-btn" href="${htmlUrl}" target="_blank" title="Open report directly in a new browser tab without downloading">
 
-                                <i class="fa-solid fa-arrow-up-right-from-square"></i> Open in Browser
+                                <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span> Open in Browser
 
                             </a>
 
                             <a class="btn-secondary bl-deliv-dl-btn" href="${htmlUrl}?download=1" download title="Download HTML report to disk">
 
-                                <i class="fa-solid fa-download"></i> Download
+                                <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
 
                             </a>
 
                             <button type="button" class="btn-secondary bl-deliv-preview-btn" data-preview-idx="${repIdx}" data-preview-url="${htmlUrl}" title="Toggle interactive preview right below">
 
-                                <i class="fa-solid fa-eye"></i> Quick Preview
+                                <span class="material-symbols-outlined" aria-hidden="true">visibility</span> Quick Preview
 
                             </button>
 
@@ -2133,9 +2154,9 @@
 
                         <div class="bl-deliv-attrib-badge">
 
-                            <i class="fa-solid fa-shield-halved"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">security</span>
 
-                            <span>FAREED FAUZI 6-CATEGORY ATTRIBUTION ASSESSMENT</span>
+                            <span>6-Category Threat Attribution Assessment</span>
 
                         </div>
 
@@ -2145,7 +2166,7 @@
 
                                 <label>Attributed Threat Actor / Tooling Hypothesis</label>
 
-                                <strong>${esc(rep.attribution_hypothesis || 'Unknown Threat Actor / Commodity Tooling')}</strong>
+                                <strong>${esc(rep.attribution_hypothesis || 'No hypothesis stated')}</strong>
 
                             </div>
 
@@ -2155,9 +2176,9 @@
 
                                 <span class="bl-conf-pill ${esc(confLower)}">
 
-                                    <i class="fa-solid ${confLower === 'high' ? 'fa-circle-check' : (confLower === 'moderate' ? 'fa-circle-exclamation' : 'fa-circle-question')}"></i>
+                                    <span class="material-symbols-outlined" aria-hidden="true">${confLower === 'high' ? 'check_circle' : (confLower === 'moderate' ? 'error' : 'help')}</span>
 
-                                    ${esc(rep.attribution_confidence || 'MODERATE')}
+                                    ${esc(rep.attribution_confidence || 'NOT STATED')}
 
                                 </span>
 
@@ -2173,13 +2194,13 @@
 
                     <div class="bl-deliv-formats-grid">
 
-                        <!-- Format 1: Interactive HTML -->
+                        ${rep.has_report !== false ? `<!-- Format 1: Interactive HTML -->
 
                         <div class="bl-deliv-format-card">
 
                             <div class="bl-dfc-head">
 
-                                <div class="bl-format-icon html"><i class="fa-solid fa-file-code"></i></div>
+                                <div class="bl-format-icon html"><span class="material-symbols-outlined" aria-hidden="true">code</span></div>
 
                                 <span class="bl-dfc-badge-pill html">Interactive HTML</span>
 
@@ -2195,7 +2216,7 @@
 
                             <div class="bl-dfc-meta">
 
-                                <span><i class="fa-regular fa-file"></i> <code>report.html</code></span>
+                                <span><span class="material-symbols-outlined" aria-hidden="true">draft</span> <code>report.html</code></span>
 
                                 <span>·</span>
 
@@ -2207,19 +2228,28 @@
 
                                 <a class="btn-primary bl-sm-btn" href="${htmlUrl}" target="_blank" title="View interactive report in browser">
 
-                                    <i class="fa-solid fa-arrow-up-right-from-square"></i> Open in Browser
+                                    <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span> Open in Browser
 
                                 </a>
 
                                 <a class="btn-secondary bl-sm-btn" href="${htmlUrl}?download=1" download title="Download HTML file">
 
-                                    <i class="fa-solid fa-download"></i> Download
+                                    <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
 
                                 </a>
 
                             </div>
 
-                        </div>
+                        </div>` : `<div class="bl-deliv-format-card">
+                            <div class="bl-dfc-head">
+                                <div class="bl-format-icon html"><span class="material-symbols-outlined" aria-hidden="true">deployed_code</span></div>
+                                <span class="bl-dfc-badge-pill html">Database &amp; Workspace</span>
+                            </div>
+                            <div class="bl-dfc-body">
+                                <h4 class="bl-dfc-title">Non-Report Deliverables</h4>
+                                <p class="bl-dfc-desc">No HTML/Markdown report was generated for this run. Download preserved databases (${esc((rep.companion_files || []).map(f => f.name).join(', ') || 'none')}) or browse the exported workspace below.</p>
+                            </div>
+                        </div>`}
 
 
 
@@ -2231,7 +2261,7 @@
 
                             <div class="bl-dfc-head">
 
-                                <div class="bl-format-icon pdf"><i class="fa-solid fa-file-pdf"></i></div>
+                                <div class="bl-format-icon pdf"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span></div>
 
                                 <span class="bl-dfc-badge-pill pdf">Vector PDF</span>
 
@@ -2247,7 +2277,7 @@
 
                             <div class="bl-dfc-meta">
 
-                                <span><i class="fa-regular fa-file-pdf"></i> <code>report.pdf</code></span>
+                                <span><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span> <code>report.pdf</code></span>
 
                                 <span>·</span>
 
@@ -2259,13 +2289,13 @@
 
                                 <a class="btn-primary bl-sm-btn" href="${pdfUrl}" target="_blank" title="View PDF directly in browser">
 
-                                    <i class="fa-solid fa-file-pdf"></i> Open in Browser
+                                    <span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span> Open in Browser
 
                                 </a>
 
                                 <a class="btn-secondary bl-sm-btn" href="${pdfUrl}?download=1" download title="Download PDF file">
 
-                                    <i class="fa-solid fa-download"></i> Download
+                                    <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
 
                                 </a>
 
@@ -2283,7 +2313,7 @@
 
                             <div class="bl-dfc-head">
 
-                                <div class="bl-format-icon md"><i class="fa-solid fa-file-lines"></i></div>
+                                <div class="bl-format-icon md"><span class="material-symbols-outlined" aria-hidden="true">article</span></div>
 
                                 <span class="bl-dfc-badge-pill md">Markdown</span>
 
@@ -2299,7 +2329,7 @@
 
                             <div class="bl-dfc-meta">
 
-                                <span><i class="fa-regular fa-file-lines"></i> <code>report.md</code></span>
+                                <span><span class="material-symbols-outlined" aria-hidden="true">article</span> <code>report.md</code></span>
 
                                 <span>·</span>
 
@@ -2311,13 +2341,13 @@
 
                                 <a class="btn-primary bl-sm-btn" href="${mdUrl}" target="_blank" title="View markdown in new browser tab">
 
-                                    <i class="fa-solid fa-arrow-up-right-from-square"></i> Open in Browser
+                                    <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span> Open in Browser
 
                                 </a>
 
                                 <a class="btn-secondary bl-sm-btn" href="${mdUrl}?download=1" download title="Download markdown file">
 
-                                    <i class="fa-solid fa-download"></i> Download
+                                    <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
 
                                 </a>
 
@@ -2335,7 +2365,7 @@
 
                             <div class="bl-dfc-head">
 
-                                <div class="bl-format-icon attr"><i class="fa-solid fa-shield-halved"></i></div>
+                                <div class="bl-format-icon attr"><span class="material-symbols-outlined" aria-hidden="true">security</span></div>
 
                                 <span class="bl-dfc-badge-pill attr">Attribution</span>
 
@@ -2351,7 +2381,7 @@
 
                             <div class="bl-dfc-meta">
 
-                                <span><i class="fa-solid fa-shield-halved"></i> <code>threat_attribution_result.md</code></span>
+                                <span><span class="material-symbols-outlined" aria-hidden="true">security</span> <code>threat_attribution_result.md</code></span>
 
                                 <span>·</span>
 
@@ -2363,13 +2393,13 @@
 
                                 <a class="btn-primary bl-sm-btn" href="${attrUrl}" target="_blank" title="View attribution dossier in new browser tab">
 
-                                    <i class="fa-solid fa-arrow-up-right-from-square"></i> Open in Browser
+                                    <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span> Open in Browser
 
                                 </a>
 
                                 <a class="btn-secondary bl-sm-btn" href="${attrUrl}?download=1" download title="Download dossier file">
 
-                                    <i class="fa-solid fa-download"></i> Download
+                                    <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
 
                                 </a>
 
@@ -2387,9 +2417,9 @@
 
                         <div class="bl-preview-bar">
 
-                            <span><i class="fa-solid fa-eye"></i> Inline Interactive Preview: ${esc(rep.title || rep.name)}</span>
+                            <span><span class="material-symbols-outlined" aria-hidden="true">visibility</span> Inline Interactive Preview: ${esc(rep.title || rep.name)}</span>
 
-                            <button type="button" class="bl-preview-close-btn" data-close-preview="${repIdx}"><i class="fa-solid fa-xmark"></i> Close Preview</button>
+                            <button type="button" class="bl-preview-close-btn" data-close-preview="${repIdx}"><span class="material-symbols-outlined" aria-hidden="true">close</span> Close Preview</button>
 
                         </div>
 
@@ -2409,7 +2439,7 @@
 
                 <div class="bl-section-heading">
 
-                    <div class="bl-heading-icon"><i class="fa-solid fa-database"></i></div>
+                    <div class="bl-heading-icon"><span class="material-symbols-outlined" aria-hidden="true">database</span></div>
 
                     <div>
 
@@ -2453,13 +2483,13 @@
                             ? `${fmtBytes(comp.size)} · Detection Engineering Signature`
                             : `${fmtBytes(comp.size)} · ${isAnalyzed ? 'IDA Pro Enriched Database' : (isOriginal ? 'Baseline Disassembly Database' : 'Database Archive')}`;
 
-                        const iconClass = isYara ? 'fa-file-shield' : (isZip ? 'fa-file-zipper' : 'fa-database');
+                        const iconClass = isYara ? 'verified_user' : (isZip ? 'folder_zip' : 'database');
 
                         return `<div class="bl-companion-card ${isZip ? 'is-zip' : (isYara ? 'is-yara' : '')}">
 
                             <div class="bl-comp-icon">
 
-                                <i class="fa-solid ${iconClass}"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">${iconClass}</span>
 
                             </div>
 
@@ -2475,7 +2505,7 @@
 
                             <a class="btn-secondary bl-sm-btn" href="${compUrl}" download>
 
-                                <i class="fa-solid fa-download"></i> Download
+                                <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
 
                             </a>
 
@@ -2489,7 +2519,7 @@
 
                     <div class="bl-companion-card is-zip">
 
-                        <div class="bl-comp-icon"><i class="fa-solid fa-file-zipper"></i></div>
+                        <div class="bl-comp-icon"><span class="material-symbols-outlined" aria-hidden="true">folder_zip</span></div>
 
                         <div class="bl-comp-info">
 
@@ -2503,7 +2533,7 @@
 
                         <a class="btn-secondary bl-sm-btn" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/download" target="_blank">
 
-                            <i class="fa-solid fa-download"></i> Download ZIP
+                            <span class="material-symbols-outlined" aria-hidden="true">download</span> Download ZIP
 
                         </a>
 
@@ -2575,9 +2605,10 @@
 
 
 
-        let sRep = reports.find(r => r.is_html && (r.path.includes(sampleName) || (sampleHash && r.path.includes(sampleHash))));
+        const own = ofSample(reports, sample, job);
+        let sRep = own.find(r => r.is_html);
 
-        if (!sRep && reports.length) sRep = reports.find(r => r.is_html) || reports[0];
+        if (!sRep) sRep = own[0];
 
         if (!sRep) return;
 
@@ -2588,12 +2619,42 @@
         const container = document.getElementById('bl-analysis-md-view');
 
         if (!container) return;
+        const cacheKey = JSON.stringify([job.job_id, sampleIdx, sample.sha256, mdRel]);
+        const stillSelected = () => state.selectedJob === job.job_id
+            && state.activeSampleIndex === sampleIdx
+            && container.isConnected
+            && state.jobTab === 'analysis' && state.analysisMode === 'md';
+        const show = async text => {
+            const pre = document.createElement('pre');
+            pre.style.whiteSpace = 'pre-wrap';
+            pre.textContent = text;
+            container.replaceChildren(pre);
+            const matches = [...new Set(text.match(/\b0x[0-9a-f]+\b/gi) || [])].slice(0, 50);
+            if (!matches.length) return;
+            const data = await request(`/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/catalogs?sample_index=${sampleIdx}`);
+            if (!stillSelected()) return;
+            const cited = new Set(matches.map(address => address.toLowerCase()));
+            const navigation = document.createElement('div');
+            for (const fn of (data.functions || [])) {
+                const address = String(fn.address || '');
+                if (!cited.delete(address.toLowerCase())) continue;
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'btn-secondary bl-sm-btn';
+                button.textContent = `Open ${fn.name || 'function'} at ${address}`;
+                button.addEventListener('click', () => {
+                    window.openBinaryReversingEvidence({ jobId: job.job_id, sampleIndex: sampleIdx, address });
+                });
+                navigation.append(button);
+            }
+            if (navigation.childNodes.length) container.prepend(navigation);
+        };
 
 
 
-        if (state.analysisMarkdownCache[mdRel]) {
+        if (state.analysisMarkdownCache[cacheKey]) {
 
-            container.innerHTML = `<pre style="white-space: pre-wrap; font-family: inherit; margin: 0;">${esc(state.analysisMarkdownCache[mdRel])}</pre>`;
+            show(state.analysisMarkdownCache[cacheKey]).catch(() => {});
 
             return;
 
@@ -2609,17 +2670,17 @@
 
             const text = await res.text();
 
-            state.analysisMarkdownCache[mdRel] = text;
+            state.analysisMarkdownCache[cacheKey] = text;
 
-            if (state.jobTab === 'analysis' && state.analysisMode === 'md') {
+            if (stillSelected()) {
 
-                container.innerHTML = `<pre style="white-space: pre-wrap; font-family: inherit; margin: 0;">${esc(text)}</pre>`;
+                show(text).catch(() => {});
 
             }
 
         } catch (err) {
 
-            if (container) container.innerHTML = `<div class="bl-empty" style="color: #f87171;">Failed to load markdown: ${esc(err.message)}</div>`;
+            if (stillSelected()) container.innerHTML = `<div class="bl-empty" style="color: #f87171;">Failed to load markdown: ${esc(err.message)}</div>`;
 
         }
 
@@ -2633,7 +2694,8 @@
 
             const data = await request(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}/catalogs?sample_index=${encodeURIComponent(sampleIndex)}`);
 
-            state.catalogs[jobId] = data;
+            state.catalogs[slot(jobId, sampleIndex)] = data;
+            if (jobId !== state.selectedJob || sampleIndex !== (state.activeSampleIndex || 0)) return;
 
             const fnPill = document.getElementById('bl-tab-fn-pill');
 
@@ -2645,7 +2707,12 @@
 
             if (['functions', 'variables'].includes(state.jobTab)) render();
 
-        } catch (_) {}
+        } catch (error) {
+            if (state.catalogs[slot(jobId, sampleIndex)]) return;
+            state.catalogs[slot(jobId, sampleIndex)] = { functions: [], variables: [] };
+            showNotification(`The function catalog could not be loaded: ${error.message}`);
+            render();
+        }
 
     }
 
@@ -2657,7 +2724,8 @@
 
             const data = await request(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}/ida-log?sample_index=${encodeURIComponent(sampleIndex)}`);
 
-            state.idaLogs[jobId] = data;
+            state.idaLogs[slot(jobId, sampleIndex)] = data;
+            if (jobId !== state.selectedJob || sampleIndex !== (state.activeSampleIndex || 0)) return;
 
             if (state.jobTab === 'ida-log') {
 
@@ -2673,7 +2741,11 @@
 
             }
 
-        } catch (_) {}
+        } catch (error) {
+            if (state.idaLogs[slot(jobId, sampleIndex)]) return;
+            state.idaLogs[slot(jobId, sampleIndex)] = { content: `The log could not be loaded: ${error.message}` };
+            render();
+        }
 
     }
 
@@ -2722,9 +2794,9 @@
         const ilspyInstall = 'dotnet tool install --global ilspycmd --version ' + s.ilspycmd_version;
 
         return `<form id="bl-settings" class="bl-grid">
-            <section class="bl-card bl-card-wide"><div class="bl-card-head"><div><h2>Analysis Tools</h2><p>Ghidra, GoReSym, ILSpyCmd, IDA Pro and their runtimes are installed in Settings &rarr; Analysis Tools (admin only).</p></div><i class="fa-solid fa-download"></i></div><button type="button" class="btn-secondary" id="bl-open-tools"><i class="fa-solid fa-gear"></i> Open Analysis Tools</button></section>
+            <section class="bl-card bl-card-wide"><div class="bl-card-head"><div><h2>Analysis Tools</h2><p>Ghidra, GoReSym, ILSpyCmd, IDA Pro and their runtimes are installed in Analysis Tools settings (admin only).</p></div><span class="material-symbols-outlined" aria-hidden="true">download</span></div><button type="button" class="btn-secondary" id="bl-open-tools"><span class="material-symbols-outlined" aria-hidden="true">settings</span> Open Analysis Tools</button></section>
 
-            <section class="bl-card bl-card-wide"><div class="bl-card-head"><div><h2>Engine and Disassemblers</h2><p>Runtime paths and execution controls for IDA Pro and Ghidra.</p></div><i class="fa-solid fa-microchip"></i></div>
+            <section class="bl-card bl-card-wide"><div class="bl-card-head"><div><h2>Engine and Disassemblers</h2><p>Runtime paths and execution controls for IDA Pro and Ghidra.</p></div><span class="material-symbols-outlined" aria-hidden="true">memory</span></div>
 
                 <div class="bl-form-grid">
 
@@ -2746,7 +2818,7 @@
 
                             <input id="bl-set-ida" type="text" value="${esc(s.ida_path)}" placeholder="${esc(examples.ida)}">
 
-                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ida" title="Browse for IDA Pro executable"><i class="fa-solid fa-folder-open"></i> Browse</button>` : ''}
+                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ida" title="Browse for IDA Pro executable"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Browse</button>` : ''}
 
                         </div>
 
@@ -2760,8 +2832,8 @@
 
                             <input id="bl-set-ghidra" type="text" value="${esc(s.ghidra_path)}" placeholder="${esc(examples.ghidra)}">
 
-                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ghidra-folder" title="Browse for Ghidra installation root folder"><i class="fa-solid fa-folder"></i> Folder</button>
-                            <button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ghidra" title="Browse for the Ghidra headless launcher"><i class="fa-solid fa-file"></i> File</button>` : ''}
+                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ghidra-folder" title="Browse for Ghidra installation root folder"><span class="material-symbols-outlined" aria-hidden="true">folder</span> Folder</button>
+                            <button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ghidra" title="Browse for the Ghidra headless launcher"><span class="material-symbols-outlined" aria-hidden="true">draft</span> File</button>` : ''}
 
                         </div>
 
@@ -2775,7 +2847,7 @@
 
                             <input id="bl-set-goresym" type="text" value="${esc(s.goresym_path)}" placeholder="${esc(examples.goresym)}">
 
-                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-goresym" title="Browse for GoReSym executable"><i class="fa-solid fa-folder-open"></i> Browse</button>` : ''}
+                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-goresym" title="Browse for GoReSym executable"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Browse</button>` : ''}
 
                         </div>
 
@@ -2789,7 +2861,7 @@
 
                             <input id="bl-set-ilspycmd" type="text" value="${esc(s.ilspycmd_path)}" placeholder="${esc(examples.ilspy)}">
 
-                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ilspycmd" title="Browse for ILSpyCmd binary"><i class="fa-solid fa-folder-open"></i> Browse</button>` : ''}
+                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ilspycmd" title="Browse for ILSpyCmd binary"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Browse</button>` : ''}
 
                         </div>
 
@@ -2834,7 +2906,7 @@
 
             <section class="bl-card bl-card-wide"><div class="bl-card-head"><div><h2>Default Pipeline</h2><p>Applied to each new job and still adjustable before launch.</p></div></div>${optionGrid('bl-set')}<div class="bl-inline-fields"><label class="bl-field"><span>.NET assemblies</span><select id="bl-set-dotnet"><option value="decompile" ${s.dotnet_mode === 'decompile' ? 'selected' : ''}>Decompile and export</option><option value="skip" ${s.dotnet_mode === 'skip' ? 'selected' : ''}>Skip</option></select></label></div></section>
 
-            <section class="bl-card bl-card-wide bl-actions"><span id="bl-settings-note"></span><button class="btn-primary" type="submit"><i class="fa-solid fa-floppy-disk"></i> Save Settings</button></section>
+            <section class="bl-card bl-card-wide bl-actions"><span id="bl-settings-note"></span><button class="btn-primary" type="submit"><span class="material-symbols-outlined" aria-hidden="true">save</span> Save Settings</button></section>
 
         </form>`;
 
@@ -2859,6 +2931,7 @@
         content.innerHTML = state.view === 'jobs' ? renderJobs() : state.view === 'settings' ? renderSettings() : renderNew();
 
         bind();
+        window.MantisAIGate?.apply();
 
     }
 
@@ -2872,15 +2945,19 @@
 
         const localPath = document.getElementById('bl-path')?.value.trim();
 
-        if (!state.status.ida_available && !state.status.ghidra_available) {
-            return showNotification('Neither IDA Pro nor Ghidra is configured. Please configure an engine under Settings.');
+        if (!state.status.ida_available && !state.status.ghidra_available && !state.status.dotnet_available) {
+            return showNotification('No analysis engine is configured. Please configure an engine under Settings.');
         }
 
         if ((!files || !files.length) && !localPath) return showNotification('Select files or enter a local path.');
 
+        const run = runOverrides();
+        const wantsAI = run.use_mantis_ai && (run.rename_functions || run.rename_variables || run.analyze_workspace || run.autonomous_investigation);
+        if (wantsAI && window.MantisAIGate && !window.MantisAIGate.require(button, 'the selected AI analysis options', 'To continue without AI, turn off the renaming, workspace analysis, and investigation options.')) return;
+
         button.disabled = true;
 
-        button.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Starting';
+        button.innerHTML = '<span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Starting';
 
         try {
 
@@ -2894,7 +2971,7 @@
 
                 [...files].forEach(file => form.append('files', file));
 
-                form.append('config', JSON.stringify(settings));
+                form.append('config', JSON.stringify({ ...settings, archive_password: document.getElementById('bl-archive-password')?.value || '' }));
 
                 job = await request('/api/binary-lab/jobs/upload', { method: 'POST', body: form });
 
@@ -2905,6 +2982,7 @@
             }
 
             state.selectedJob = job.job_id;
+            state.activeSampleIndex = 0;
 
             state.showArtifacts = false;
 
@@ -2912,15 +2990,15 @@
 
             await refreshJobs();
 
-            showNotification('Binary analysis job started.');
+            showNotification('Binary analysis job started.', 'success');
 
         } catch (error) {
 
-            showNotification(error.message);
+            showNotification(error.message, 'error');
 
             button.disabled = false;
 
-            button.innerHTML = '<i class="fa-solid fa-play"></i> Start Analysis';
+            button.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">play_arrow</span> Start Analysis';
 
         }
 
@@ -2968,9 +3046,9 @@
 
             render();
 
-            showNotification('Binary Lab settings saved.');
+            showNotification('Binary Lab settings saved.', 'success');
 
-        } catch (error) { showNotification(error.message); }
+        } catch (error) { showNotification(error.message, 'error'); }
 
     }
 
@@ -2996,7 +3074,9 @@
 
             state._explicitEmptyConfirmed = false;
 
-            state.jobs = newJobs;
+            // The history has no events or reports. Keep the loaded ones until the job is read again.
+            const open = state.jobs.find(job => job.job_id === state.selectedJob);
+            state.jobs = newJobs.map(job => job.job_id === open?.job_id ? { ...open, ...job } : job);
 
             if (state.selectedJob && !state.jobs.some(job => job.job_id === state.selectedJob)) {
 
@@ -3036,6 +3116,9 @@
 
                 }
 
+                if (state.jobTab === 'ida-log') loadIdaLog(state.selectedJob);
+                else if (['functions', 'variables'].includes(state.jobTab)) loadCatalogs(state.selectedJob);
+
             } else {
 
                 renderStatus();
@@ -3070,25 +3153,25 @@
 
                 const lower = (p || '').toLowerCase();
 
-                if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'fa-solid fa-file-code bl-icon-html';
+                if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'code';
 
-                if (lower.endsWith('.pdf')) return 'fa-solid fa-file-pdf bl-icon-pdf';
+                if (lower.endsWith('.pdf')) return 'picture_as_pdf';
 
-                if (lower.includes('threat_attribution')) return 'fa-solid fa-shield-halved bl-icon-attr';
+                if (lower.includes('threat_attribution')) return 'security';
 
-                if (lower.endsWith('.md')) return 'fa-solid fa-file-lines bl-icon-md';
+                if (lower.endsWith('.md')) return 'article';
 
-                if (lower.endsWith('.i64') || lower.endsWith('.idb')) return 'fa-solid fa-database';
+                if (lower.endsWith('.i64') || lower.endsWith('.idb')) return 'database';
 
-                return 'fa-regular fa-file';
+                return 'draft';
 
             };
 
-            target.innerHTML = `<h3 class="bl-subhead">All Job Files (${fileList.length})</h3><div class="bl-artifacts">${fileList.map(file => `<a target="_blank" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}/artifacts/${(file.path || '').split('/').map(encodeURIComponent).join('/')}"><i class="${fileIcon(file.path || '')}"></i><span>${esc(file.path || file.name || '')}</span><small>${fmtBytes(file.size || 0)}</small></a>`).join('') || '<span>No artifacts available yet.</span>'}</div>`;
+            target.innerHTML = `<h3 class="bl-subhead">All Job Files (${fileList.length})</h3><div class="bl-artifacts">${fileList.map(file => `<a target="_blank" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}/artifacts/${(file.path || '').split('/').map(encodeURIComponent).join('/')}"><span class="material-symbols-outlined" aria-hidden="true">${fileIcon(file.path || '')}</span><span>${esc(file.path || file.name || '')}</span><small>${fmtBytes(file.size || 0)}</small></a>`).join('') || '<span>No artifacts available yet.</span>'}</div>`;
 
         } catch (error) { 
 
-            showNotification(error.message); 
+            showNotification(error.message, 'error'); 
 
         }
 
@@ -3097,13 +3180,34 @@
 
 
     function bind() {
+        document.getElementById('bl-retry-report')?.addEventListener('click', async event => {
+            const button = event.currentTarget;
+            const jobId = state.selectedJob;
+            const index = state.activeSampleIndex || 0;
+            button.disabled = true;
+            try {
+                const confirmed = await window.mantisConfirm({
+                    title: 'Generate an AI report',
+                    message: 'Send bounded static analysis evidence to the configured AI provider. This reuses the existing workspace.',
+                    confirmText: 'Generate report',
+                });
+                if (!confirmed) return;
+                const job = await request(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}/samples/${index}/report`, { method: 'POST' });
+                state.jobs = state.jobs.map(item => item.job_id === jobId ? job : item);
+                if (state.selectedJob === jobId) render();
+            } catch (error) {
+                showNotification(error.message, 'error');
+            } finally {
+                button.disabled = false;
+            }
+        });
 
         document.getElementById('bl-start')?.addEventListener('click', startAnalysis);
 
         document.querySelectorAll('[data-bl-ktip-archive]').forEach(form => form.addEventListener('submit', async event => {
             event.preventDefault();
             const key = sandboxKey('tip');
-            if (!key) return showNotification('Configure a Kaspersky TIP API token in Settings → API Keys.');
+            if (!key) return showNotification(window.MantisApiKeysUI.keyState('tip', { browserOnly: true }).text);
             const fields = new FormData(form);
             const md5 = String(fields.get('md5')).trim();
             const kind = fields.get('kind');
@@ -3123,7 +3227,7 @@
                 setTimeout(() => URL.revokeObjectURL(url), 1000);
                 showNotification('Kaspersky sample archive password: infected');
             } catch (error) {
-                showNotification(error.message);
+                showNotification(error.message, 'error');
             } finally {
                 button.disabled = false;
             }
@@ -3151,8 +3255,8 @@
             preview.style.display = opening ? 'block' : 'none';
             frame.src = opening ? (button.dataset.previewUrl || 'about:blank') : 'about:blank';
             button.innerHTML = opening
-                ? '<i class="fa-solid fa-eye-slash"></i> Hide Preview'
-                : '<i class="fa-solid fa-eye"></i> Quick Preview';
+                ? '<span class="material-symbols-outlined" aria-hidden="true">visibility_off</span> Hide Preview'
+                : '<span class="material-symbols-outlined" aria-hidden="true">visibility</span> Quick Preview';
         }));
 
         document.querySelectorAll('.bl-preview-close-btn').forEach(button => button.addEventListener('click', () => {
@@ -3163,7 +3267,7 @@
             if (frame) frame.src = 'about:blank';
             const toggleBtn = document.querySelector(`.bl-deliv-preview-btn[data-preview-idx="${index}"]`);
             if (toggleBtn) {
-                toggleBtn.innerHTML = '<i class="fa-solid fa-eye"></i> Quick Preview';
+                toggleBtn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">visibility</span> Quick Preview';
             }
         }));
 
@@ -3340,9 +3444,9 @@
                 document.querySelectorAll('.bl-disasm-card').forEach(c => {
                     const isActive = (c.dataset.disasm === disasm);
                     c.classList.toggle('active', isActive);
-                    const radioIcon = c.querySelector('.bl-disasm-radio i');
+                    const radioIcon = c.querySelector('.bl-disasm-radio .material-symbols-outlined');
                     if (radioIcon) {
-                        radioIcon.className = `fa-solid fa-${isActive ? 'circle-dot' : 'circle'}`;
+                        radioIcon.textContent = isActive ? 'radio_button_checked' : 'fiber_manual_record';
                     }
                 });
 
@@ -3556,6 +3660,7 @@
                 },
             });
             state.aiControllers[prefix] = ctrl;
+            document.getElementById(`${prefix}-ai-provider`)?.addEventListener('change', () => window.MantisAIGate?.apply());
             ctrl.mount(mountEl, state.settings);
         };
 
@@ -3582,7 +3687,7 @@
 
             if (state.selectedJob) {
 
-                if (['functions', 'variables'].includes(state.jobTab) && !state.catalogs[state.selectedJob]) {
+                if (['functions', 'variables'].includes(state.jobTab) && !state.catalogs[slot(state.selectedJob)]) {
 
                     loadCatalogs(state.selectedJob);
 
@@ -3626,9 +3731,14 @@
 
         // "View AI Analysis" buttons from Sample Queue
 
+        document.querySelectorAll('div.bl-qc-quick-tab').forEach(tile => tile.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); tile.click(); }
+        }));
+
         document.querySelectorAll('.bl-qc-quick-tab').forEach(btn => btn.addEventListener('click', () => {
 
             const tab = btn.dataset.tab;
+            state.activeSampleIndex = Number(btn.dataset.sampleIdx || 0);
 
             if (tab) {
 
@@ -3746,7 +3856,7 @@
 
         document.getElementById('bl-ida-copy')?.addEventListener('click', () => {
 
-            const logData = state.idaLogs[state.selectedJob];
+            const logData = state.idaLogs[slot(state.selectedJob)];
 
             if (logData && logData.content) {
 
@@ -3767,6 +3877,7 @@
             if (state.selectedJob !== jid) {
 
                 state.selectedJob = jid;
+                state.activeSampleIndex = 0;
 
                 state.showArtifacts = false;
 
@@ -3844,19 +3955,14 @@
 
             if (!targetJobId) return;
 
-            let confirmed = false;
-            if (window.mantisConfirm) {
-                confirmed = await window.mantisConfirm({
-                    title: 'Delete Analysis Job',
-                    message: 'Delete this Binary Lab job and all generated artifacts?',
-                    details: `Job ID: ${targetJobId}`,
-                    confirmText: 'Delete Job',
-                    danger: true,
-                    icon: 'fa-trash-can'
-                });
-            } else {
-                confirmed = confirm('Delete this Binary Lab job and all generated artifacts?');
-            }
+            const confirmed = await window.mantisConfirm({
+                title: 'Delete Analysis Job',
+                message: 'Delete this Binary Lab job and all generated artifacts?',
+                details: `Job ID: ${targetJobId}`,
+                confirmText: 'Delete Job',
+                danger: true,
+                icon: 'delete'
+            });
             if (!confirmed) return;
 
             const btn = document.getElementById('bl-delete');
@@ -3865,7 +3971,7 @@
 
                 btn.disabled = true;
 
-                btn.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Deleting...';
+                btn.innerHTML = '<span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Deleting...';
 
             }
 
@@ -3921,7 +4027,7 @@
 
                 if (target) target.innerHTML = '';
 
-                if (btn) btn.innerHTML = '<i class="fa-solid fa-folder-open"></i> All Files';
+                if (btn) btn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">folder_open</span> All Files';
 
                 btn?.classList.remove('active');
 
@@ -3929,7 +4035,7 @@
 
                 if (btn) {
 
-                    btn.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Loading...';
+                    btn.innerHTML = '<span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading...';
 
                     btn.classList.add('active');
 
@@ -3937,7 +4043,7 @@
 
                 await loadArtifacts();
 
-                if (btn) btn.innerHTML = '<i class="fa-solid fa-folder-minus"></i> Hide Files';
+                if (btn) btn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">folder_off</span> Hide Files';
 
             }
 
@@ -3945,23 +4051,50 @@
 
 
 
+        document.querySelectorAll('[data-investigation-index]').forEach(button => button.addEventListener('click', () => window.addAnalysisToCase(state.selectedJob, Number(button.dataset.investigationIndex))));
+
+        document.querySelectorAll('[data-triage-index]').forEach(button => button.addEventListener('click', () => {
+            const index = Number(button.dataset.triageIndex);
+            const job = state.jobs.find(item => item.job_id === state.selectedJob);
+            window.StaticTriage.open(`/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}/triage?sample_index=${index}`, job?.samples?.[index]?.name || 'Sample');
+        }));
+
+        document.getElementById('bl-sample-picker')?.addEventListener('change', event => {
+            state.activeSampleIndex = Number(event.target.value);
+            render();
+            if (state.jobTab === 'analysis' && state.analysisMode === 'md') loadMarkdownReport();
+        });
+
         document.querySelectorAll('[data-case-index]').forEach(button => button.addEventListener('click', async () => {
 
             const origHtml = button.innerHTML;
 
             button.disabled = true;
 
-            button.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Creating...';
+            button.innerHTML = '<span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Starting...';
 
             try {
 
-                const result = await request(`/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}/case`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sample_index: Number(button.dataset.caseIndex) }) });
-
-                showNotification(`Created MANTIS case ${result.case_id}.`);
+                const sampleIndex = Number(button.dataset.caseIndex);
+                const jobId = state.selectedJob;
+                const preview = await request(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}/case/preview?sample_index=${sampleIndex}`);
+                window.CaseTools.addToCase({
+                    title: 'Add Binary Lab evidence to Case Manager',
+                    open: 'evidence',
+                    notice: 'Selected evidence and a sample reference are shared with the case. Candidate network strings remain unverified.',
+                    items: preview.observations.slice(0, 50).map((item, index) => ({
+                        part: 'selected', label: `${item.type}: ${item.value}`, detail: item.statement,
+                        data: index, checked: item.confidence === 'observed',
+                    })),
+                    extra: { analysis: { job_id: jobId, sample_index: sampleIndex } },
+                    send: ({ selected, analysis, ...body }) => window.CaseTools.api('/add', 'POST', {
+                        ...body, analysis: { ...analysis, evidence_indexes: selected || [] },
+                    }),
+                });
 
             } catch (error) { 
 
-                showNotification(error.message); 
+                showNotification(error.message, 'error'); 
 
             } finally {
 
@@ -4008,13 +4141,44 @@
 
         } catch (error) {
 
-            document.getElementById('bl-content').innerHTML = `<div class="bl-error"><i class="fa-solid fa-triangle-exclamation"></i>${esc(error.message)}</div>`;
+            document.getElementById('bl-content').innerHTML = `<div class="bl-error"><span class="material-symbols-outlined" aria-hidden="true">warning</span>${esc(error.message)}</div>`;
 
         }
 
     }
 
 
+
+    /** Links the analysis of one sample to a case, together with the indicators that the analyst ticks. */
+    window.addAnalysisToCase = async (jobId, index) => {
+        const T = window.CaseTools;
+        try {
+            const d = await T.api(`/analysis/${encodeURIComponent(jobId)}/${index}`);
+            const list = d.indicators || [];
+            T.addToCase({ open: 'samples', extra: { analysis: { job_id: jobId, sample_index: index } },
+                summary: `<p><strong>${esc(d.name || 'Sample')}</strong> <span class="hd-mono cm-break">${esc(d.sha256 || '')}</span></p>`,
+                notice: `The case gets a reference to this analysis. The analysis stays in Binary Lab.${list.length ? ` Indicators found by the analysis are not verified.${d.indicator_total > list.length ? ` The first ${list.length} of ${d.indicator_total} are listed.` : ''}` : ''}`,
+                items: list.map(i => ({ ...T.iocItem(i.value, T.TYPES[i.type] || i.type || '', { type: i.type || 'auto', description: `Found by static analysis of ${d.sha256}` }), checked: false })) });
+        } catch (error) { showNotification(error.message, 'error'); }
+    };
+
+    /** Opens the page on one job, for example from a case. */
+    window.openBinaryLabJob = async (jobId, sampleIndex) => {
+        if (!state.jobs.some(job => job.job_id === jobId)) {
+            try { state.jobs.unshift(await request(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}`)); } catch (error) { showNotification(error.message, 'error'); return; }
+        }
+        if (Number.isInteger(sampleIndex)) state.activeSampleIndex = sampleIndex;
+        else if (state.selectedJob !== jobId) state.activeSampleIndex = 0;
+        state.selectedJob = jobId;
+        window.openBinaryLab('jobs');
+    };
+
+    /** Another person signed in: drop what the last one loaded. */
+    document.addEventListener('mantis:user-changed', () => {
+        Object.assign(state, { loaded: false, jobs: [], selectedJob: '', activeSampleIndex: 0, catalogs: {}, idaLogs: {}, analysisMarkdownCache: {}, showArtifacts: false });
+        const pane = document.getElementById('binary-lab-pane');
+        if (pane && pane.style.display !== 'none' && document.getElementById('bl-content')) load();
+    });
 
     window.openBinaryLab = function (view) {
 
@@ -4048,6 +4212,17 @@
 
         }, 2500);
 
+    };
+
+    window.BinaryLab = {
+        openJob(jobId) {
+            state.view = 'jobs';
+            state.selectedJob = jobId;
+            state.jobTab = 'reports';
+            state.showArtifacts = false;
+            if (!state.loaded) load();
+            else { render(); refreshJobs(); }
+        },
     };
 
 })();

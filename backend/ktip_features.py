@@ -10,15 +10,32 @@ import threading
 import time
 import uuid
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 import requests
+
+import persistent_snapshot
 
 
 BASE = "https://tip.kaspersky.com/api"
 MAX_REPORT_BYTES = 24 * 1024 * 1024
 _infrastructure_cache = None
 _infrastructure_cache_lock = threading.Lock()
+
+
+# Meanings from the official specifications. A lookup documents no status for a used up quota, so 429 is read as in the other APIs.
+_REFUSED = {
+    400: "Kaspersky TIP did not accept the request (HTTP 400).",
+    401: "Kaspersky TIP did not accept the API token (HTTP 401). It may be invalid or expired.",
+    402: "The Kaspersky TIP license has expired (HTTP 402).",
+    403: "The Kaspersky TIP subscription does not include this service (HTTP 403).",
+    404: "Kaspersky TIP has no record (HTTP 404).",
+    414: "Kaspersky TIP accepts web addresses of up to 2,000 characters (HTTP 414).",
+    429: "The rate limit or quota of Kaspersky TIP is used up (HTTP 429).",
+    451: "The Kaspersky Threat Intelligence Agreement has not been accepted for this organization (HTTP 451).",
+}
 
 
 class TipError(RuntimeError):
@@ -30,7 +47,7 @@ class TipError(RuntimeError):
 def request(path, key, *, method="GET", timeout=35, params=None, body=None, payload=None, binary=False,
             client_cert=None, basic_auth=None):
     if not key.strip():
-        raise TipError("Configure a Kaspersky TIP API token in Settings → API Keys.", 400)
+        raise TipError("Configure a Kaspersky TIP API token in API Keys settings.", 400)
     headers = {} if basic_auth else {"Authorization": f"Bearer {key.strip()}"}
     if body is not None:
         headers["Content-Type"] = "application/octet-stream"
@@ -40,9 +57,7 @@ def request(path, key, *, method="GET", timeout=35, params=None, body=None, payl
                               cert=client_cert, auth=basic_auth) as response:
             if response.status_code != 200:
                 status = response.status_code
-                if status in {401, 402, 403, 429, 451}:
-                    raise TipError(f"Kaspersky TIP denied the request (HTTP {status}). Check token access and quota.", status)
-                raise TipError(f"Kaspersky TIP returned HTTP {status}.", 404 if status == 404 else 502)
+                raise TipError(_REFUSED.get(status, f"Kaspersky TIP returned HTTP {status}."), status if status in _REFUSED else 502)
             data = bytearray()
             for chunk in response.iter_content(64 * 1024):
                 data.extend(chunk)
@@ -50,18 +65,232 @@ def request(path, key, *, method="GET", timeout=35, params=None, body=None, payl
                     raise TipError("Kaspersky response exceeds the download size limit.")
             return bytes(data) if binary else json.loads(data)
     except requests.Timeout as exc:
-        raise TipError("Kaspersky TIP did not respond in time.", 504) from exc
+        raise TipError(f"Kaspersky TIP timed out after {timeout} seconds. Kaspersky can still count the request.", 504) from exc
+    except requests.ConnectionError as exc:
+        raise TipError("The connection to Kaspersky TIP failed.") from exc
     except (requests.RequestException, ValueError, OSError) as exc:
         raise TipError("Could not read the Kaspersky TIP response.") from exc
+
+
+# ---- Threat Lookup ----
+# All sections run in parallel at Kaspersky and one request uses one unit of the quota, so everything is asked for at once.
+# Only the sections that take more than 60 seconds are left out and loaded on request.
+LOOKUP_SECTIONS = {
+    "hash": ("LicenseInfo", "Zone", "RelatedObjects", "FileGeneralInfo", "ExploitedVulnerabilities", "DetectionsInfo", "FilePaths", "FileNames",
+             "FileDownloadedFromUrls", "FileAccessedUrls", "FileStartedObjects", "FileStartedBy", "FileDownloadedObjects", "FileDownloadedBy",
+             "FileCertificates", "FileParentCertificates", "FileUnpackedFrom", "FileUnpackedObjects", "DataFeeds", "TTPs", "Industries", "Actors", "Software"),
+    "ip": ("LicenseInfo", "Zone", "RelatedObjects", "IpGeneralInfo", "FilesDownloadedFromIp", "HostedUrls", "FeedMasks", "IpWhoIs", "IpDnsResolutions",
+           "IpSpamInfo", "IpPhishingInfo", "DataFeeds", "Industries"),
+    "domain": ("LicenseInfo", "Zone", "RelatedObjects", "DomainGeneralInfo", "FilesAccessed", "FilesDownloaded", "Subdomains", "UrlReferrals", "UrlReferredTo",
+               "DomainWhoIsInfo", "DomainDnsResolutions", "FeedMasks", "hostSpamInfo", "hostPhishingInfo", "DataFeeds", "Industries"),
+    "url": ("LicenseInfo", "Zone", "RelatedObjects", "UrlGeneralInfo", "FilesAccessed", "FilesDownloaded", "UrlReferrals", "UrlReferredTo", "UrlDomainWhoIs",
+            "DomainDnsResolutions", "FeedMasks", "UrlSpamInfo", "UrlPhishingInfo", "DataFeeds", "Industries"),
+}
+SIMILAR_SECTIONS = {"hash": "SimilarFiles", "domain": "hostSimilarDomains"}
+LOOKUP_COUNT = 100
+LOOKUP_TIMEOUT = 90  # "Standard" sections take up to 60 seconds
+SIMILAR_TIMEOUT = 180  # recommended by Kaspersky
+IOC_SOURCES = ("osint_articles", "reporting")
+KEYWORD_SOURCES = ("dark_web", "surface_web", "osint_articles", "osint_summary", "reporting", "vulnerabilities")
+
+# Answers stay in memory only: the terms for storing commercial intelligence on the server are not settled.
+_answers = {}
+_answers_lock = threading.Lock()
+_ANSWER_TTL = {"hit": 3600, "miss": 900}
+
+
+def _now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _account(key):
+    """Identifies a token without storing it."""
+    return hashlib.sha256(key.strip().encode()).hexdigest()[:16]
+
+
+def _cached(name):
+    with _answers_lock:
+        entry = _answers.get(name)
+    return {**entry[0], "cached": True} if entry and entry[1] > time.monotonic() else None
+
+
+def _keep(name, value, kind):
+    with _answers_lock:
+        if len(_answers) >= 200:
+            _answers.pop(next(iter(_answers)))
+        _answers[name] = (value, time.monotonic() + _ANSWER_TTL[kind])
+    return value
+
+
+def _has_records(node):
+    """Whether a lookup says more than the searched value. Kaspersky answers for unknown objects too, with zeros and empty lists."""
+    echo = {"Ip", "Domain", "Url", "Host", "Md5", "Sha1", "Sha256", "DomainName"}
+    if isinstance(node, dict):
+        return any(_has_records(v) for k, v in node.items() if k not in echo and not (k == "Type" and v == "IpWhoIs"))
+    if isinstance(node, list):
+        return bool(node)
+    return bool(node) and str(node).lower() not in {"grey", "gray", "noinfo"}
+
+
+def _search(value, key, sources, count):
+    """Full-text search. Every source has its own status, so a denied source is not an empty one."""
+    data = request("/search", key, method="POST", timeout=60, payload={"query": value, "skip": 0, "count": count, "sources": {s: {} for s in sources}})
+    return data if isinstance(data, dict) else {}
+
+
+def _search_state(data):
+    """(any records, first refused status)"""
+    parts = [p for p in data.values() if isinstance(p, dict)]
+    codes = [(p.get("status") or {}).get("code") for p in parts if isinstance(p.get("status"), dict)]
+    return any(p.get("items") or p.get("data") for p in parts), next((c for c in codes if isinstance(c, int) and c >= 400), None)
+
+
+_PAUSED = {}  # account -> (until, message). Lookup and search have quotas of their own, so both must be used up.
+
+
+def lookup(kind, value, key):
+    """Everything Kaspersky TIP reports about an indicator: one detail request and one search in reports and open sources."""
+    if not (key or "").strip():
+        return {"error": "No API Key provided"}
+    name = ("lookup", _account(key), kind, value)
+    cached = _cached(name)
+    if cached:
+        return cached
+    until, message = _PAUSED.get(_account(key), (0, ""))
+    if time.monotonic() < until:
+        return {"error": message}
+
+    def attempt(call, *args, **kwargs):
+        try:
+            return call(*args, **kwargs), None
+        except TipError as exc:
+            return None, exc
+
+    path = f"{kind}/{quote(value, safe='')}"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        detail = pool.submit(attempt, request, f"/{path}", key, params={"count": LOOKUP_COUNT, "sections": ",".join(LOOKUP_SECTIONS[kind])}, timeout=LOOKUP_TIMEOUT)
+        context = pool.submit(attempt, _search, value, key, IOC_SOURCES, 10)
+        (found, failure), (search, search_failure) = detail.result(), context.result()
+    if failure and failure.status == 429 and (search_failure or not search):
+        _PAUSED[_account(key)] = (time.monotonic() + 60, str(failure))
+    result = {"collected_at": _now(), "limit": LOOKUP_COUNT, "campaign_infrastructure": infrastructure_ready()}
+    if isinstance(found, dict):
+        _remember(key, "lookup", found.pop("LicenseInfo", None))
+        result["lookup"] = found
+    elif failure and failure.status == 403:
+        # The general information is a service of its own with its own quota.
+        zone, _ = attempt(request, f"/zonelookup/{path}", key)
+        if isinstance(zone, dict):
+            _remember(key, "lookup", zone.pop("LicenseInfo", None))
+            result["zonelookup"] = zone
+    if failure:
+        result["lookup_error"] = str(failure)
+    if search is not None:
+        result["search_context"] = search
+    else:
+        result["search_error"] = str(search_failure)
+    records = _has_records(result.get("lookup") or result.get("zonelookup")) or bool(search and _search_state(search)[0])
+    if records:
+        return _keep(name, result, "hit") if not (failure or search_failure) else result
+    if failure and failure.status != 404 and "zonelookup" not in result:
+        return {"error": str(failure)}
+    result["lookup_status"] = "no_records"
+    return _keep(name, result, "miss") if not search_failure else result
+
+
+def keyword_search(value, key, count=20):
+    if not (key or "").strip():
+        return {"error": "No API Key provided"}
+    try:
+        data = _search(value, key, KEYWORD_SOURCES, count)
+    except TipError as exc:
+        return {"error": str(exc)}
+    records, refused = _search_state(data)
+    if records:
+        return {**data, "collected_at": _now()}
+    if refused:
+        return {"error": _REFUSED.get(refused, f"Kaspersky TIP returned HTTP {refused}.")}
+    return {**data, "lookup_status": "no_records"}
+
+
+# ---- License, quota and token ----
+_LICENSE_FIELDS = ("accessType", "expirationDate", "quotaType", "consumedQuota", "totalQuota")
+_LOOKUP_FIELDS = ("AccessType", "DayRequests", "DayQuota", "ZoneDayRequests", "ZoneDayQuota", "TokenExpirationDate")
+_ACCESS = "kaspersky_access"
+
+
+def _only(source, fields):
+    return {f: source[f] for f in fields if isinstance(source, dict) and isinstance(source.get(f), (str, int, float))}
+
+
+def saved_access(key):
+    """The last known account state. Sends no request and holds no token."""
+    return (persistent_snapshot.load(_ACCESS, _account(key)) or {}).get("data") or {}
+
+
+def _remember(key, part, value):
+    """Every lookup reports the use of the daily quota, so it is known without another request."""
+    value = _only(value, _LOOKUP_FIELDS) if part == "lookup" else value
+    if value:
+        try:
+            persistent_snapshot.save(_ACCESS, _account(key), {**saved_access(key), part: {"at": _now(), "data": value}}, daily=False)
+        except OSError:
+            pass
+
+
+def _services(payload):
+    """One entry for each service. The specification lists the Threat Analysis services, others are read in the same way."""
+    out = []
+    for group in (payload or {}).values() if isinstance(payload, dict) else ():
+        for name, service in group.items() if isinstance(group, dict) else ():
+            if isinstance(service, dict):
+                licenses = service.get("licenses") if isinstance(service.get("licenses"), list) else []
+                out.append({"service": str(name)[:80], **_only(service.get("summary"), ("remainingRequests",)), "licenses": [_only(row, _LICENSE_FIELDS) for row in licenses[:20]]})
+    return out
+
+
+def check_access(key):
+    """Reads token, agreement and licenses. It changes nothing at Kaspersky."""
+    parts = {
+        "token": ("/v2/token", lambda d: _only(d, ("status", "createdAt", "expiresAt"))),
+        "agreement": ("/v2/legal/agreements/tia/status", lambda d: _only(d, ("status",))),
+        "licenses": ("/v2/licenses", _services),
+    }
+
+    def read(path):
+        try:
+            return request(path, key, timeout=30), None
+        except TipError as exc:
+            if exc.status == 400 and not key.strip():
+                raise
+            return None, str(exc)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        answers = dict(zip(parts, pool.map(read, [path for path, _ in parts.values()])))
+    errors = {}
+    for part, (data, error) in answers.items():
+        if error:
+            errors[part] = error
+        else:
+            _remember(key, part, parts[part][1](data) or {"reported": "none"} if part != "licenses" else {"services": _services(data)})
+    if len(errors) < len(parts):
+        _remember(key, "checked", {"ok": True})
+    return {**saved_access(key), "errors": errors}
 
 
 def quick_lookup(kind, value, key):
     return {"zonelookup": request(f"/zonelookup/{kind}/{quote(value, safe='')}", key)}
 
 
-def similar_hash(value, key):
-    return request(f"/hash/{quote(value, safe='')}", key,
-                   params={"sections": "SimilarFiles", "count": 25}, timeout=180)
+def similar(kind, value, key):
+    """Similar files or domains. This is another request and can take minutes."""
+    name = ("similar", _account(key), kind, value)
+    data = _cached(name)
+    if data is None:
+        data = request(f"/{kind}/{quote(value, safe='')}", key, params={"sections": SIMILAR_SECTIONS[kind], "count": LOOKUP_COUNT}, timeout=SIMILAR_TIMEOUT)
+        rows = next((v for k, v in data.items() if k.lower() == SIMILAR_SECTIONS[kind].lower()), None) if isinstance(data, dict) else None
+        data = _keep(name, {"rows": rows if isinstance(rows, list) else [], "limit": LOOKUP_COUNT, "collected_at": _now()}, "hit")
+    return data
 
 
 def _infrastructure_records(payload):
@@ -85,10 +314,15 @@ def _infrastructure_records(payload):
     raise TipError("Kaspersky returned an unrecognized campaign infrastructure format.")
 
 
+def infrastructure_ready():
+    """Whether a client certificate is named. It does not say that the subscription covers the data."""
+    return bool(os.environ.get("MANTIS_KTIP_INFRA_CERT", "").strip())
+
+
 def infrastructure(ip, key):
     global _infrastructure_cache
     if not key.strip():
-        raise TipError("Configure a Kaspersky TIP API token in Settings → API Keys.", 400)
+        raise TipError("Configure a Kaspersky TIP API token in API Keys settings.", 400)
     identity = hashlib.sha256(key.strip().encode()).digest()
     with _infrastructure_cache_lock:
         cache = _infrastructure_cache
@@ -97,6 +331,8 @@ def infrastructure(ip, key):
     else:
         cert = os.environ.get("MANTIS_KTIP_INFRA_CERT", "").strip()
         client_key = os.environ.get("MANTIS_KTIP_INFRA_CLIENT_KEY", "").strip()
+        if not cert:
+            raise TipError("Campaign infrastructure is not set up. It needs its own Kaspersky subscription and a client certificate.", 400)
         username = os.environ.get("MANTIS_KTIP_INFRA_USERNAME", "").strip()
         password = os.environ.get("MANTIS_KTIP_INFRA_PASSWORD", "")
         payload = request("/apt_cnc/all", key, client_cert=(cert, client_key) if cert and client_key else cert or None,
@@ -203,6 +439,7 @@ def analyze_file(path, key, technology, update, *, timeout=900):
             raise TipError(f"Kaspersky analysis ended with status {state}.")
         if state in {"completed", "completed-with-error"}:
             break
+        update("running", "Kaspersky TIP is still analyzing")
         time.sleep(10)
     else:
         raise TipError("Kaspersky analysis did not finish before the polling timeout.", 504)

@@ -72,6 +72,10 @@ def _db():
             read_count INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''
         );
     """)
+    for tbl in ("discord_messages", "discord_channels", "discord_names", "discord_attachments", "discord_jobs"):
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})")}
+        if "owner_id" not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''")
     columns = {r[1] for r in conn.execute("PRAGMA table_info(discord_messages)")}
     if "pinned" not in columns:
         conn.execute("ALTER TABLE discord_messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
@@ -79,6 +83,16 @@ def _db():
         conn.execute("ALTER TABLE discord_messages ADD COLUMN attachment_text TEXT NOT NULL DEFAULT ''")
     conn.commit()
     return conn
+
+
+def _owner_filter(owner_id: str = "", is_admin: bool = True, alias: str = ""):
+    if is_admin:
+        return "", []
+    clean = (owner_id or "").strip().lower()
+    if not clean:
+        raise DiscordError("Authentication required to access Discord evidence")
+    col = f"{alias}.owner_id" if alias else "owner_id"
+    return f"{col} = ?", [clean]
 
 
 def _id(value, label):
@@ -159,8 +173,9 @@ def _name_matches(value):
     return list(dict.fromkeys(matches))
 
 
-def inspect(token, guild_id):
+def inspect(token, guild_id, owner_id: str = ""):
     guild_id = _id(guild_id, "guild ID")
+    owner_clean = (owner_id or "").strip().lower()
     warnings = []
     with _session(token) as session:
         bot = _call(session, "/users/@me")
@@ -195,20 +210,22 @@ def inspect(token, guild_id):
                   type_label=CHANNEL_TYPES[c["type"]], parent_id=c.get("parent_id") or "",
                   collectable=c["type"] in MESSAGE_TYPES) for c in inventory.values()]
     with closing(_db()) as conn:
-        conn.execute("DELETE FROM discord_names WHERE guild_id=?",(guild_id,))
+        conn.execute("DELETE FROM discord_names WHERE guild_id=? AND (owner_id=? OR owner_id='')", (guild_id, owner_clean))
         for c in items:
-            conn.execute("""INSERT INTO discord_channels(id,guild_id,name,type,parent_id,updated_at)
-                VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
-                type=excluded.type,parent_id=excluded.parent_id,updated_at=excluded.updated_at""",
-                (c["id"],guild_id,c["name"],c["type"],c["parent_id"],_now()))
+            conn.execute("""INSERT INTO discord_channels(id,guild_id,name,type,parent_id,updated_at,owner_id)
+                VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+                type=excluded.type,parent_id=excluded.parent_id,updated_at=excluded.updated_at,
+                owner_id=CASE WHEN discord_channels.owner_id='' THEN excluded.owner_id ELSE discord_channels.owner_id END""",
+                (c["id"],guild_id,c["name"],c["type"],c["parent_id"],_now(),owner_clean))
         for kind, values in (("role",roles),("emoji",emojis),("channel",items)):
             for value in values:
                 if not value.get("id"):
                     continue
                 name = value.get("name") or ""
-                conn.execute("""INSERT INTO discord_names(guild_id,kind,id,name,matches) VALUES (?,?,?,?,?)
-                    ON CONFLICT(guild_id,kind,id) DO UPDATE SET name=excluded.name,matches=excluded.matches""",
-                    (guild_id,kind,str(value["id"]),name,json.dumps(_name_matches(name))))
+                conn.execute("""INSERT INTO discord_names(guild_id,kind,id,name,matches,owner_id) VALUES (?,?,?,?,?,?)
+                    ON CONFLICT(guild_id,kind,id) DO UPDATE SET name=excluded.name,matches=excluded.matches,
+                    owner_id=CASE WHEN discord_names.owner_id='' THEN excluded.owner_id ELSE discord_names.owner_id END""",
+                    (guild_id,kind,str(value["id"]),name,json.dumps(_name_matches(name)),owner_clean))
         conn.commit()
     return {"bot": {"id": bot.get("id"), "username": bot.get("username")},
             "guild": {"id": guild_id, "name": guild.get("name") or guild_id},
@@ -232,22 +249,24 @@ def _normalize(message, guild, channel):
             datetime.now(timezone.utc).isoformat())
 
 
-def _store_messages(conn, guild, channel, messages, pinned=False):
+def _store_messages(conn, guild, channel, messages, pinned=False, owner_id: str = ""):
+    owner_clean = (owner_id or "").strip().lower()
     for message in messages:
         rec = _normalize(message, guild, channel)
         conn.execute("""INSERT INTO discord_messages
             (id,guild_id,guild_name,channel_id,channel_name,author_id,author_name,timestamp,
-             content,attachments,embeds,urls,hashes,raw,collected_at,pinned)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             content,attachments,embeds,urls,hashes,raw,collected_at,pinned,owner_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET guild_name=excluded.guild_name,
             channel_name=excluded.channel_name, content=excluded.content,
             attachments=excluded.attachments, embeds=excluded.embeds, urls=excluded.urls,
             hashes=excluded.hashes, raw=excluded.raw, collected_at=excluded.collected_at,
-            pinned=MAX(discord_messages.pinned,excluded.pinned)""", (*rec, int(pinned or message.get("pinned", False))))
+            pinned=MAX(discord_messages.pinned,excluded.pinned)""", (*rec, int(pinned or message.get("pinned", False)), owner_clean))
     conn.commit()
 
 
-def _download_attachment(session, conn, guild_id, message_id, attachment, max_mb):
+def _download_attachment(session, conn, guild_id, message_id, attachment, max_mb, owner_id: str = ""):
+    owner_clean = (owner_id or "").strip().lower()
     aid = str(attachment.get("id") or "")
     if not SNOWFLAKE.fullmatch(aid):
         return
@@ -298,10 +317,10 @@ def _download_attachment(session, conn, guild_id, message_id, attachment, max_mb
                         extracted = data.decode("utf-8", "replace")
         except (requests.RequestException, DiscordError, OSError, ValueError) as exc:
             state, error = "failed", str(exc)[:200]
-    conn.execute("""INSERT INTO discord_attachments(id,message_id,guild_id,filename,url,size,state,sha256,path,text,error)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,
+    conn.execute("""INSERT INTO discord_attachments(id,message_id,guild_id,filename,url,size,state,sha256,path,text,error,owner_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,
         sha256=excluded.sha256,path=excluded.path,text=excluded.text,error=excluded.error""",
-        (aid,message_id,guild_id,attachment.get("filename") or "",url,size,state,digest,path,extracted,error))
+        (aid,message_id,guild_id,attachment.get("filename") or "",url,size,state,digest,path,extracted,error,owner_clean))
     if extracted:
         conn.execute("UPDATE discord_messages SET attachment_text=attachment_text || ? WHERE id=? AND attachment_text NOT LIKE ?",
                      ("\n"+extracted,message_id,"%"+extracted[:100]+"%"))
@@ -323,7 +342,7 @@ def _channel_update(conn, channel_id, **fields):
     conn.commit()
 
 
-def _collect_channel(session, conn, guild, channel, job_id, download, max_mb, stop):
+def _collect_channel(session, conn, guild, channel, job_id, download, max_mb, stop, owner_id: str = ""):
     cid = channel["id"]
     prior = conn.execute("SELECT cursor,state FROM discord_channels WHERE id=?",(cid,)).fetchone()
     before = prior["cursor"] if prior and prior["state"] in ("partial","interrupted","cancelled") else ""
@@ -335,11 +354,11 @@ def _collect_channel(session, conn, guild, channel, job_id, download, max_mb, st
         page = _call(session,f"/channels/{cid}/messages",params)
         if not isinstance(page,list): raise DiscordError("Unexpected message response")
         if not page: break
-        _store_messages(conn,guild,channel,page)
+        _store_messages(conn,guild,channel,page,owner_id=owner_id)
         for message in page:
             if download:
                 for attachment in message.get("attachments") or []:
-                    _download_attachment(session,conn,guild["id"],message["id"],attachment,max_mb)
+                    _download_attachment(session,conn,guild["id"],message["id"],attachment,max_mb,owner_id=owner_id)
         read += len(page)
         before = page[-1]["id"]
         _channel_update(conn,cid,cursor=before,history_count=(conn.execute(
@@ -358,11 +377,11 @@ def _collect_channel(session, conn, guild, channel, job_id, download, max_mb, st
         pins = _call(session,f"/channels/{cid}/messages/pins",params)
         items = pins.get("items") or []
         messages = [i["message"] for i in items if isinstance(i.get("message"),dict)]
-        _store_messages(conn,guild,channel,messages,pinned=True)
+        _store_messages(conn,guild,channel,messages,pinned=True,owner_id=owner_id)
         if download:
             for message in messages:
                 for attachment in message.get("attachments") or []:
-                    _download_attachment(session,conn,guild["id"],message["id"],attachment,max_mb)
+                    _download_attachment(session,conn,guild["id"],message["id"],attachment,max_mb,owner_id=owner_id)
         pinned_count += len(messages)
         if not items or not pins.get("has_more"): break
         next_marker = items[-1].get("pinned_at")
@@ -377,8 +396,8 @@ def _collect_channel(session, conn, guild, channel, job_id, download, max_mb, st
 
 
 def collect(token, guild_id, channel_ids=None, download=True, max_attachment_mb=25,
-            job_id="", stop=None):
-    info = inspect(token,guild_id)
+            job_id="", stop=None, owner_id: str = ""):
+    info = inspect(token,guild_id,owner_id=owner_id)
     available = {c["id"]:c for c in info["channels"] if c["collectable"]}
     if not isinstance(channel_ids or [],list) or len(channel_ids or []) > 1000:
         raise DiscordError("Select up to 1,000 channels")
@@ -392,7 +411,7 @@ def collect(token, guild_id, channel_ids=None, download=True, max_attachment_mb=
         for cid in selected:
             if stop.is_set(): break
             try:
-                count, finished = _collect_channel(session,conn,info["guild"],available[cid],job_id,download,max_attachment_mb,stop)
+                count, finished = _collect_channel(session,conn,info["guild"],available[cid],job_id,download,max_attachment_mb,stop,owner_id=owner_id)
                 read += count
                 done += int(finished)
             except (DiscordError, requests.RequestException, OSError, ValueError) as exc:
@@ -402,16 +421,17 @@ def collect(token, guild_id, channel_ids=None, download=True, max_attachment_mb=
     return {"read":read,"channels":len(selected),"complete":done,"errors":errors,"cancelled":stop.is_set()}
 
 
-def start_collection(token, guild_id, channel_ids=None, download=True, max_attachment_mb=25):
+def start_collection(token, guild_id, channel_ids=None, download=True, max_attachment_mb=25, owner_id: str = ""):
     guild_id = _id(guild_id, "guild ID")
+    owner_clean = (owner_id or "").strip().lower()
     _session(token).close()  # Validate without retaining the token in persistent state.
     if not isinstance(channel_ids, list) or len(channel_ids) > 1000:
         raise DiscordError("Select up to 1,000 channels")
     selected = [_id(cid, "channel ID") for cid in channel_ids]
     job_id = uuid.uuid4().hex
     with closing(_db()) as conn:
-        conn.execute("INSERT INTO discord_jobs(id,guild_id,state,started_at,updated_at,channel_ids) VALUES(?,?,?,?,?,?)",
-                     (job_id,guild_id,"queued",_now(),_now(),json.dumps(selected)))
+        conn.execute("INSERT INTO discord_jobs(id,guild_id,state,started_at,updated_at,channel_ids,owner_id) VALUES(?,?,?,?,?,?,?)",
+                     (job_id,guild_id,"queued",_now(),_now(),json.dumps(selected),owner_clean))
         conn.commit()
     stop = threading.Event()
     with _job_lock:
@@ -421,7 +441,7 @@ def start_collection(token, guild_id, channel_ids=None, download=True, max_attac
         try:
             with closing(_db()) as conn:
                 _job_update(conn,job_id,state="running")
-            result = collect(token,guild_id,selected,download,max_attachment_mb,job_id,stop)
+            result = collect(token,guild_id,selected,download,max_attachment_mb,job_id,stop,owner_id=owner_clean)
             state = "cancelled" if result["cancelled"] else ("partial" if result["errors"] or result["complete"] < result["channels"] else "complete")
             with closing(_db()) as conn:
                 _job_update(conn,job_id,state=state,error=json.dumps(result["errors"])[:10000])
@@ -436,11 +456,13 @@ def start_collection(token, guild_id, channel_ids=None, download=True, max_attac
     return {"id":job_id,"state":"queued"}
 
 
-def job_status(job_id):
+def job_status(job_id, owner_id: str = "", is_admin: bool = True):
     if not re.fullmatch(r"[a-f0-9]{32}",job_id):
         raise DiscordError("Invalid job ID")
+    owner_sql, owner_args = _owner_filter(owner_id, is_admin)
+    where = "id=?" + (f" AND {owner_sql}" if owner_sql else "")
     with closing(_db()) as conn:
-        row = conn.execute("SELECT * FROM discord_jobs WHERE id=?",(job_id,)).fetchone()
+        row = conn.execute(f"SELECT * FROM discord_jobs WHERE {where}", [job_id] + owner_args).fetchone()
         if not row: raise DiscordError("Job not found")
         result = dict(row)
         ids = json.loads(result["channel_ids"])
@@ -459,31 +481,38 @@ def job_status(job_id):
     return result
 
 
-def cancel_job(job_id):
-    job_status(job_id)
+def cancel_job(job_id, owner_id: str = "", is_admin: bool = True):
+    job_status(job_id, owner_id=owner_id, is_admin=is_admin)
     with _job_lock:
         stop = _active_jobs.get(job_id)
         if stop: stop.set()
-    return job_status(job_id)
+    return job_status(job_id, owner_id=owner_id, is_admin=is_admin)
 
 
-def channel_status(guild_id):
+def channel_status(guild_id, owner_id: str = "", is_admin: bool = True):
+    owner_sql, owner_args = _owner_filter(owner_id, is_admin)
+    where = "guild_id=?" + (f" AND {owner_sql}" if owner_sql else "")
     with closing(_db()) as conn:
         return [dict(r) for r in conn.execute(
-            "SELECT id,name,type,parent_id,state,history_count,pins_count,error,updated_at FROM discord_channels WHERE guild_id=? ORDER BY name",
-            (_id(guild_id,"guild ID"),))]
+            f"SELECT id,name,type,parent_id,state,history_count,pins_count,error,updated_at FROM discord_channels WHERE {where} ORDER BY name",
+            [_id(guild_id,"guild ID")] + owner_args)]
 
 
-def names(guild_id, search=""):
+def names(guild_id, search="", owner_id: str = "", is_admin: bool = True):
+    from social_redaction import redact_obj, redact_text
+    owner_sql, owner_args = _owner_filter(owner_id, is_admin)
+    where = "guild_id=? AND (name LIKE ? OR matches LIKE ?)" + (f" AND {owner_sql}" if owner_sql else "")
     with closing(_db()) as conn:
-        rows = conn.execute("SELECT kind,id,name,matches FROM discord_names WHERE guild_id=? AND (name LIKE ? OR matches LIKE ?) ORDER BY kind,name LIMIT 1000",
-                            (_id(guild_id,"guild ID"),"%"+search[:200]+"%","%"+search[:200]+"%")).fetchall()
-    return [dict(kind=r["kind"],id=r["id"],name=r["name"],matches=json.loads(r["matches"])) for r in rows]
+        rows = conn.execute(f"SELECT kind,id,name,matches FROM discord_names WHERE {where} ORDER BY kind,name LIMIT 1000",
+                            [_id(guild_id,"guild ID"),"%"+search[:200]+"%","%"+search[:200]+"%"] + owner_args).fetchall()
+    return [dict(kind=r["kind"],id=r["id"],name=redact_text(r["name"]),matches=redact_obj(json.loads(r["matches"]))) for r in rows]
 
 
-def attachment(attachment_id):
+def attachment(attachment_id, owner_id: str = "", is_admin: bool = True):
+    owner_sql, owner_args = _owner_filter(owner_id, is_admin)
+    where = "id=?" + (f" AND {owner_sql}" if owner_sql else "")
     with closing(_db()) as conn:
-        row = conn.execute("SELECT * FROM discord_attachments WHERE id=?",(_id(attachment_id,"attachment ID"),)).fetchone()
+        row = conn.execute(f"SELECT * FROM discord_attachments WHERE {where}", [_id(attachment_id,"attachment ID")] + owner_args).fetchone()
     if not row or row["state"] != "downloaded" or not row["path"] or not Path(row["path"]).is_file():
         raise DiscordError("Attachment not available locally")
     path = Path(row["path"]).resolve()
@@ -492,8 +521,13 @@ def attachment(attachment_id):
     return str(path), row["filename"]
 
 
-def messages(guild_id="", channel_id="", search="", limit=100, offset=0, pinned=False):
+def messages(guild_id="", channel_id="", search="", limit=100, offset=0, pinned=False, owner_id: str = "", is_admin: bool = True):
+    from social_redaction import redact_obj, redact_text
     clauses, args = [], []
+    owner_sql, owner_args = _owner_filter(owner_id, is_admin)
+    if owner_sql:
+        clauses.append(owner_sql)
+        args.extend(owner_args)
     for value, column in ((guild_id, "guild_id"), (channel_id, "channel_id")):
         if value:
             clauses.append(column + " = ?")
@@ -519,9 +553,89 @@ def messages(guild_id="", channel_id="", search="", limit=100, offset=0, pinned=
                 attachments[r["id"]] = dict(r)
     for row in rows:
         item = dict(row)
-        for key in ("attachments", "embeds", "urls", "hashes", "raw"):
-            item[key] = json.loads(item[key])
+        item["content"] = redact_text(item.get("content") or "")
+        item["attachment_text"] = redact_text(item.get("attachment_text") or "")
+        for key in ("attachments", "embeds", "urls", "hashes"):
+            item[key] = redact_obj(json.loads(item[key]))
+        item["raw"] = {}
         for a in item["attachments"]:
-            a.update({k:v for k,v in attachments.get(str(a.get("id")),{}).items() if k not in ("id","message_id")})
+            extra = {k: v for k, v in attachments.get(str(a.get("id")), {}).items() if k not in ("id", "message_id")}
+            a.update(redact_obj(extra))
         items.append(item)
     return {"total": total, "items": items}
+
+
+def delete_guild_evidence(guild_id: str, owner_id: str = "", is_admin: bool = True, dry_run: bool = False) -> dict:
+    """Preview or delete stored Discord evidence and local attachments for a guild (owner or admin only)."""
+    guild_id = _id(guild_id, "guild ID")
+    owner_sql, owner_args = _owner_filter(owner_id, is_admin)
+    where = "guild_id=?" + (f" AND {owner_sql}" if owner_sql else "")
+    params = [guild_id] + owner_args
+
+    # Check read-only whether any Case Manager evidence references this guild
+    referenced_in_cases = 0
+    try:
+        import ti_cases
+        db_file = Path(ti_cases.DB)
+        if db_file.is_file():
+            with sqlite3.connect(str(db_file), timeout=5) as cdb:
+                row = cdb.execute(
+                    "SELECT COUNT(*) FROM case_evidence WHERE record_id LIKE ?",
+                    (f"discord:{guild_id}:%",),
+                ).fetchone()
+                referenced_in_cases = int(row[0] if row else 0)
+    except Exception:
+        referenced_in_cases = 0
+
+    with closing(_db()) as conn:
+        msg_count = conn.execute(f"SELECT COUNT(*) FROM discord_messages WHERE {where}", params).fetchone()[0]
+        att_rows = conn.execute(f"SELECT id, path FROM discord_attachments WHERE {where}", params).fetchall()
+        chan_count = conn.execute(f"SELECT COUNT(*) FROM discord_channels WHERE {where}", params).fetchone()[0]
+        job_count = conn.execute(f"SELECT COUNT(*) FROM discord_jobs WHERE {where}", params).fetchone()[0]
+        name_count = conn.execute(f"SELECT COUNT(*) FROM discord_names WHERE {where}", params).fetchone()[0]
+        guild_root = (ATTACHMENT_ROOT / guild_id).resolve()
+        candidate_files = []
+        for ar in att_rows:
+            p = ar["path"] or ""
+            if p:
+                rp = Path(p).resolve()
+                if rp.is_relative_to(guild_root) and rp.is_file():
+                    candidate_files.append(rp)
+
+        if dry_run:
+            return {
+                "dry_run": True,
+                "guild_id": guild_id,
+                "messages": msg_count,
+                "attachments": len(att_rows),
+                "attachment_files": len(candidate_files),
+                "channels": chan_count,
+                "jobs": job_count,
+                "names": name_count,
+                "referenced_in_cases": referenced_in_cases,
+            }
+
+        if referenced_in_cases > 0:
+            raise DiscordError(f"Cannot delete guild {guild_id}: {referenced_in_cases} evidence item(s) are still referenced in Case Manager.")
+
+        # Delete DB rows first inside a transaction, then safely unlink guild-scoped files
+        for tbl in ("discord_messages", "discord_attachments", "discord_channels", "discord_jobs", "discord_names"):
+            conn.execute(f"DELETE FROM {tbl} WHERE {where}", params)
+        conn.commit()
+
+    removed_files = 0
+    for fp in candidate_files:
+        try:
+            fp.unlink(missing_ok=True)
+            removed_files += 1
+        except OSError:
+            pass
+    return {
+        "dry_run": False,
+        "deleted": True,
+        "guild_id": guild_id,
+        "messages_deleted": msg_count,
+        "attachments_deleted": len(att_rows),
+        "files_removed": removed_files,
+        "referenced_in_cases": 0,
+    }

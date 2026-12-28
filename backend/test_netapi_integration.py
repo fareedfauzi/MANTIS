@@ -9,7 +9,7 @@ Covers:
   - Exact multi-CVE correlation & malware-family alias correlation
   - Unsupported indicator types (IPv6, hash, <4 char keyword)
   - Authenticated lookup-domain / lookup-ip / me (mocked Bearer token + keyless auth_required)
-  - MANTIS AI normalizer, source router, pivot registry, Infra Pivot, Threat Assessment, Bulk Match
+  - MANTIS AI normalizer, source router, pivot registry, Threat Assessment, Bulk Match
   - Live keyless NetAPI endpoint probes (compromised-check, search-new, compromised-zone)
 """
 from __future__ import annotations
@@ -34,10 +34,8 @@ import ai_pivot_registry
 import ai_provider_normalizers
 import ai_source_router
 import feed_intel
-import infra_pivoting_service
 import intel_query
 import netapi_service as ns
-import threat_assessment
 
 
 class MockNetApiHandler(BaseHTTPRequestHandler):
@@ -418,14 +416,14 @@ class NetApiIntegrationTests(unittest.TestCase):
             self.assertTrue(me["authenticated"])
             self.assertEqual(me["limits"]["lookup"]["per_day"], 50)
 
-            dom = ns.enrich_domain("phish-cert.example", token="test-netapi-token", db_path=self.db)
-            self.assertTrue(dom["enrichment"]["available"])
-            self.assertEqual(dom["enrichment"]["hosting_ip"], "203.0.113.10")
-            self.assertEqual(dom["enrichment"]["co_hosted_domain_count"], 12)
-
-            ip_enr = ns.enrich_ip("203.0.113.10", token="test-netapi-token", db_path=self.db)
-            self.assertTrue(ip_enr["reverse_ip"]["available"])
-            self.assertIn("cohosted-site.example", ip_enr["reverse_ip"]["domains"])
+            # The lookup itself spends nothing of the daily limit. Both enrichments are separate steps.
+            MockNetApiHandler.calls = []
+            ns.enrich_domain("phish-cert.example", token="test-netapi-token", db_path=self.db)
+            ns.enrich_ip("203.0.113.10", token="test-netapi-token", db_path=self.db)
+            self.assertEqual(len(MockNetApiHandler.calls), 2)
+            dom = ns.lookup_domain("phish-cert.example", token="test-netapi-token")
+            self.assertEqual((dom["ip"], dom["co_hosted_domain_count"]), ("203.0.113.10", 12))
+            self.assertIn("cohosted-site.example", ns.lookup_ip("203.0.113.10", token="test-netapi-token")["domains"])
 
             # URL enrichment explicitly marks host-only reputation scope
             url_enr = ns.enrich_url("https://sub.sinkholed.example/login/reset?id=1", token="", db_path=self.db)
@@ -454,7 +452,6 @@ class NetApiIntegrationTests(unittest.TestCase):
         self.assertIn("netapi", ai_source_router.SOURCE_PRIORITY["ip"])
         self.assertIn("netapi", ai_source_router.SOURCE_PRIORITY["domain"])
         self.assertIn("netapi", ai_pivot_registry.PIVOT_REGISTRY["ip_to_abuse_and_noise"]["preferred_sources"])
-        self.assertIn("netapi", infra_pivoting_service.PROVIDER_CAPABILITY_REGISTRY)
 
         sample_ip = {
             "provider": "netapi",
@@ -470,8 +467,6 @@ class NetApiIntegrationTests(unittest.TestCase):
         }
         norm = ai_provider_normalizers.normalize_provider("netapi", sample_ip, {"type": "ip", "value": "203.0.113.10"})
         self.assertGreaterEqual(len(norm["observations"]), 3)
-        findings = threat_assessment._source_findings("netapi", sample_ip, {})
-        self.assertTrue(any("NetAPI active observation" in f for f in findings))
 
         # Bulk match against local DB
         with patch.object(ns, "NETAPI_FEED_URLS", self._patched_urls()):
@@ -484,6 +479,7 @@ class NetApiIntegrationTests(unittest.TestCase):
         self.assertEqual(bm["checked"], 3)
         self.assertEqual(bm["matched_count"], 2)
 
+    @unittest.skipUnless(os.environ.get("MANTIS_LIVE_TESTS") == "1", "contacts netapi.com, only with MANTIS_LIVE_TESTS=1")
     def test_07_live_keyless_netapi_endpoints(self) -> None:
         """Real live probe against https://netapi.com (keyless free tier)."""
         chk_clean = ns.compromised_check("8.8.8.8")

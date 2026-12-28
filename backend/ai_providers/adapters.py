@@ -33,6 +33,7 @@ from ai_providers import cli_exec, oauth, storage
 from ai_providers.errors import (
     AIAuthError,
     AICancelledError,
+    AIConnectionError,
     AIProviderError,
     AIRateLimitError,
     AISecurityError,
@@ -73,7 +74,44 @@ def sanitize_error_text(text: str, *, secrets_to_mask: Optional[List[str]] = Non
         if secret and len(secret) >= 6:
             out = out.replace(secret, "********")
     out = _SECRET_REDACT_RE.sub("********", out)
+    # Strip internal urllib3/requests object memory addresses while preserving useful diagnostics
+    out = re.sub(r"<urllib3\.[^>]+object at 0x[0-9a-fA-F]+>:\s*", "", out)
+    out = re.sub(r"\(Caused by (?:NewConnectionError|SSLError|ConnectTimeoutError)\(['\"]?", "(", out)
     return out[:600]
+
+
+_CONNECTION_FAILURES = (
+    (r"timed? ?out", "the connection timed out"),
+    (r"ssl|certificate|tls", "a secure (TLS) connection could not be established"),
+    (r"name ?resolution|getaddrinfo|nodename|not known|resolve", "the host name could not be resolved"),
+    (r"refused|10061", "the connection was refused"),
+    (r"proxy", "the proxy rejected the connection"),
+    (r"reset|aborted|disconnected|10054", "the connection was closed by the remote host"),
+    (r"unreachable|10051|10065", "the network or host is unreachable"),
+)
+_RAW_EXCEPTION_RE = re.compile(
+    r"ConnectionPool|Max retries|object at 0x|\[(?:Errno|WinError)|Traceback|Error\(|RemoteDisconnected|Connection aborted", re.I
+)
+
+
+def describe_connection_error(error: Any) -> str:
+    """Plain reason for a failed connection, without the raw library exception."""
+    text = str(error or "")
+    for pattern, reason in _CONNECTION_FAILURES:
+        if re.search(pattern, text, re.I):
+            return reason
+    return "the connection failed"
+
+
+def public_error_text(text: str) -> str:
+    """Stored error text that is safe to show: raw library exceptions become a plain reason."""
+    out = sanitize_error_text(text)
+    match = _RAW_EXCEPTION_RE.search(out)
+    if not match:
+        return out
+    prefix = re.match(r"([\w ()./-]{1,60}? request failed): ", out)
+    reason = describe_connection_error(out)
+    return f"{prefix.group(1)}: {reason}." if prefix else f"{reason[0].upper()}{reason[1:]}."
 
 
 def parse_structured_json(content: str, *, expect_array: bool = False) -> Any:
@@ -111,42 +149,69 @@ def parse_structured_json(content: str, *, expect_array: bool = False) -> Any:
     raise ValueError(f"AI response does not contain a valid JSON {'array' if expect_array else 'object'}.")
 
 
-def validate_endpoint_security(endpoint: str, *, is_admin: bool = True, is_server_mode: Optional[bool] = None) -> Optional[str]:
-    """Validate URL scheme and block SSRF to internal/loopback/metadata addresses for non-admin server users.
+_ALWAYS_BLOCKED_HOSTNAMES = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+    "instance-data.ec2.internal",
+})
 
-    Returns the first validated public IP address when restricted server-mode validation is active,
-    allowing callers to pin the TCP connection to that IP and prevent DNS-rebinding TOCTOU.
+
+def _is_always_prohibited_ip(ip_str: str) -> bool:
+    """Link-local (cloud metadata 169.254.0.0/16, fe80::/10), unspecified, and multicast are always blocked."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return bool(ip.is_link_local or ip.is_unspecified or ip.is_multicast)
+
+
+def _is_restricted_internal_ip(ip_str: str) -> bool:
+    """Full internal/private/loopback/metadata blocklist for non-admin Team Server callers."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def validate_endpoint_security(endpoint: str, *, is_admin: bool = True, is_server_mode: Optional[bool] = None) -> Optional[str]:
+    """Validate URL scheme and enforce SSRF protection across Workstation and Team Server modes.
+
+    - All modes & roles: blocks link-local/cloud metadata (169.254.0.0/16, fe80::/10),
+      unspecified (0.0.0.0, ::), multicast, and cloud metadata hostnames. Preserves
+      localhost/127.0.0.1/::1 (Ollama, LM Studio, local OpenAI-compatible) and authorized
+      private LAN inference endpoints for Workstation users and Team Server admins.
+    - Non-admin Team Server users: additionally blocks all private, loopback, reserved,
+      .local/.internal destinations and returns the first validated public IP for TCP pinning.
     """
     url = str(endpoint or "").strip()
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError("Endpoint must be a valid http:// or https:// URL.")
 
-    server_mode = deployment_config.is_server_mode() if is_server_mode is None else bool(is_server_mode)
-    if not server_mode or is_admin:
-        return None
-
     hostname = (parsed.hostname or "").strip().lower()
     if not hostname:
         raise AISecurityError("Endpoint hostname is invalid.")
-    if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local") or hostname.endswith(".internal"):
-        raise AISecurityError(
-            "Non-administrator users in Team Server mode cannot target localhost or internal hostnames."
-        )
 
-    def _is_blocked_ip(ip_str: str) -> bool:
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            return False
-        return (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        )
+    if hostname in _ALWAYS_BLOCKED_HOSTNAMES:
+        raise AISecurityError("Endpoint cannot target cloud metadata hostnames.")
+
+    server_mode = deployment_config.is_server_mode() if is_server_mode is None else bool(is_server_mode)
+    strict_public_only = bool(server_mode and not is_admin)
+
+    if strict_public_only:
+        if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local") or hostname.endswith(".internal"):
+            raise AISecurityError(
+                "Non-administrator users in Team Server mode cannot target localhost or internal hostnames."
+            )
 
     try:
         ipaddress.ip_address(hostname)
@@ -155,23 +220,32 @@ def validate_endpoint_security(endpoint: str, *, is_admin: bool = True, is_serve
         is_ip_literal = False
 
     if is_ip_literal:
-        if _is_blocked_ip(hostname):
+        if _is_always_prohibited_ip(hostname):
+            raise AISecurityError(
+                "Endpoint cannot target link-local, cloud metadata, unspecified, or multicast IP addresses."
+            )
+        if strict_public_only and _is_restricted_internal_ip(hostname):
             raise AISecurityError(
                 "Non-administrator users in Team Server mode cannot target private, loopback, or metadata IP addresses."
             )
-        return hostname
+        return hostname if strict_public_only else None
 
     first_public_ip: Optional[str] = None
     try:
         infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
         for info in infos:
             addr = info[4][0]
-            if _is_blocked_ip(addr):
+            if _is_always_prohibited_ip(addr):
                 raise AISecurityError(
-                    f"Endpoint hostname '{hostname}' resolves to a restricted internal IP address."
+                    f"Endpoint hostname '{hostname}' resolves to a prohibited link-local or metadata IP address."
                 )
-            if first_public_ip is None:
-                first_public_ip = addr
+            if strict_public_only:
+                if _is_restricted_internal_ip(addr):
+                    raise AISecurityError(
+                        f"Endpoint hostname '{hostname}' resolves to a restricted internal IP address."
+                    )
+                if first_public_ip is None:
+                    first_public_ip = addr
     except AISecurityError:
         raise
     except OSError:
@@ -209,17 +283,27 @@ def _safe_http_request(
     headers: Optional[Dict[str, str]] = None,
     **kwargs: Any,
 ) -> requests.Response:
-    """Execute an HTTP(S) request with pinned-IP DNS-rebinding protection for non-admin Team Server callers."""
+    """Execute an HTTP(S) request with universal metadata/link-local SSRF protection and pinned-IP DNS-rebinding guard."""
     allow_redirects = _allow_redirects_for_caller(is_admin)
     if allow_redirects:
-        return requests.request(
-            method,
-            url,
-            headers=headers,
-            verify=True,
-            allow_redirects=True,
-            **kwargs,
-        )
+        current_url = url
+        for _ in range(6):
+            validate_endpoint_security(current_url, is_admin=is_admin)
+            resp = requests.request(
+                method,
+                current_url,
+                headers=headers,
+                verify=True,
+                allow_redirects=False,
+                **kwargs,
+            )
+            if 300 <= resp.status_code < 400 and resp.headers.get("Location"):
+                next_url = urllib.parse.urljoin(current_url, resp.headers["Location"])
+                resp.close()
+                current_url = next_url
+                continue
+            return resp
+        raise AIProviderError("Too many HTTP redirects while contacting AI provider endpoint.")
 
     pinned_ip = validate_endpoint_security(url, is_admin=False)
     req_headers = dict(headers or {})
@@ -599,8 +683,8 @@ class UnifiedAIAdapter:
         except requests.exceptions.Timeout as exc:
             raise AITimeoutError(f"{self.spec.label} timed out after {timeout_seconds}s.") from exc
         except requests.exceptions.RequestException as exc:
-            raise AIProviderError(
-                f"{self.spec.label} request failed: {sanitize_error_text(str(exc), secrets_to_mask=[api_key])}"
+            raise AIConnectionError(
+                f"{self.spec.label} request failed: {describe_connection_error(exc)}."
             ) from exc
 
         try:
@@ -730,8 +814,8 @@ class UnifiedAIAdapter:
         except requests.exceptions.Timeout as exc:
             raise AITimeoutError(f"{self.spec.label} timed out after {timeout_seconds}s.") from exc
         except requests.exceptions.RequestException as exc:
-            raise AIProviderError(
-                f"{self.spec.label} request failed: {sanitize_error_text(str(exc), secrets_to_mask=[api_key])}"
+            raise AIConnectionError(
+                f"{self.spec.label} request failed: {describe_connection_error(exc)}."
             ) from exc
 
         try:
@@ -865,8 +949,8 @@ class UnifiedAIAdapter:
         except requests.exceptions.Timeout as exc:
             raise AITimeoutError(f"{self.spec.label} timed out after {timeout_seconds}s.") from exc
         except requests.exceptions.RequestException as exc:
-            raise AIProviderError(
-                f"{self.spec.label} request failed: {sanitize_error_text(str(exc), secrets_to_mask=[api_key])}"
+            raise AIConnectionError(
+                f"{self.spec.label} request failed: {describe_connection_error(exc)}."
             ) from exc
 
         try:
@@ -980,8 +1064,8 @@ class UnifiedAIAdapter:
         except requests.exceptions.Timeout as exc:
             raise AITimeoutError(f"Ollama timed out after {timeout_seconds}s.") from exc
         except requests.exceptions.RequestException as exc:
-            raise AIProviderError(
-                f"Ollama request failed: {sanitize_error_text(str(exc), secrets_to_mask=[api_key])}"
+            raise AIConnectionError(
+                f"Ollama request failed: {describe_connection_error(exc)}."
             ) from exc
 
         try:

@@ -187,8 +187,7 @@ async def sync_channel_history(req: SyncHistoryReq):
         from telethon import TelegramClient, functions
         from telethon.sessions import StringSession
         from tg_channel_monitor import (
-            connect_db, extract_iocs_from_text, parse_credential_lines,
-            get_target_assets, match_target_assets, process_and_cleanup_archive,
+            connect_db, extract_iocs_from_text, process_and_cleanup_archive,
             TEMP_DOWNLOAD_DIR
         )
     except ImportError as e:
@@ -199,52 +198,47 @@ async def sync_channel_history(req: SyncHistoryReq):
     conn = None
     connected = False
 
-    def _load_channel_and_targets():
+    def _load_channel():
         c = connect_db()
         try:
             ch = c.execute(
                 "SELECT * FROM tg_monitored_channels WHERE id = ?", (req.channel_id,)
             ).fetchone()
             if not ch:
-                return None, []
-            return dict(ch), get_target_assets(conn=c)
+                return None
+            return dict(ch)
         finally:
             c.close()
 
-    def _persist_sync_batch(records, exposures, entity_id, entity_title, ch_username):
+    def _persist_sync_batch(records, entity_id, entity_title, ch_username):
+        from tg_channel_monitor import init_monitor_db
+        init_monitor_db()
         c = connect_db()
-        inserted_exposures = 0
+        now_ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
         try:
-            for exp_row in exposures:
-                cur = c.execute(
-                    "INSERT OR IGNORE INTO tg_stealer_exposures (message_id, channel_id, domain, url, username, password_masked, password_hash, stealer_family, matched_asset, observed_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    exp_row,
-                )
-                inserted_exposures += max(0, cur.rowcount)
             for msg_row in records:
                 c.execute(
-                    "INSERT INTO tg_channel_messages (channel_id, message_id, timestamp, sender, text, has_media, media_type, file_name, file_size, extracted_iocs)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                    " ON CONFLICT(channel_id, message_id) DO UPDATE SET text=excluded.text, extracted_iocs=excluded.extracted_iocs",
+                    "INSERT INTO tg_channel_messages (channel_id, message_id, timestamp, sender, text, has_media, media_type, file_name, file_size, extracted_iocs, forwarded_from, forward_date, edited_at, collected_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT(channel_id, message_id) DO UPDATE SET text=excluded.text, extracted_iocs=excluded.extracted_iocs, edited_at=excluded.edited_at, forwarded_from=CASE WHEN excluded.forwarded_from != '' THEN excluded.forwarded_from ELSE tg_channel_messages.forwarded_from END",
                     msg_row,
                 )
+            sync_st = "ok" if records else "empty"
             c.execute(
                 "UPDATE tg_monitored_channels SET "
                 "total_messages = (SELECT COUNT(*) FROM tg_channel_messages WHERE channel_id = ?), "
                 "last_message_id = COALESCE((SELECT MAX(message_id) FROM tg_channel_messages WHERE channel_id = ?), 0), "
-                "telegram_id = ?, title = ?, last_fetched_at = ? WHERE id = ?",
+                "telegram_id = ?, title = ?, last_fetched_at = ?, last_attempt_at = ?, sync_status = ?, last_error = '' WHERE id = ?",
                 (req.channel_id, req.channel_id, entity_id,
                  entity_title or ch_username,
-                 time.strftime("%Y-%m-%dT%H:%M:%S"), req.channel_id),
+                 now_ts, now_ts, sync_st, req.channel_id),
             )
             c.commit()
-            return inserted_exposures
         finally:
             c.close()
 
     try:
-        channel, targets = await asyncio.to_thread(_load_channel_and_targets)
+        channel = await asyncio.to_thread(_load_channel)
         if not channel:
             raise HTTPException(status_code=404, detail="Monitored channel not found")
         channel_username = channel["username"]
@@ -263,15 +257,25 @@ async def sync_channel_history(req: SyncHistoryReq):
         ))
 
         msg_rows = []
-        exposure_rows = []
+        collected_now = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
 
         for msg in history.messages:
             if not getattr(msg, 'message', None) and not getattr(msg, 'media', None):
                 continue
 
             text = msg.message or ""
-            date_str = msg.date.isoformat() if getattr(msg, 'date', None) else time.strftime("%Y-%m-%dT%H:%M:%S")
+            date_str = msg.date.isoformat() if getattr(msg, 'date', None) else collected_now
             iocs = extract_iocs_from_text(text)
+
+            fwd = getattr(msg, 'fwd_from', None)
+            forwarded_from = ""
+            forward_date = ""
+            if fwd is not None:
+                forwarded_from = str(getattr(fwd, 'from_name', '') or getattr(getattr(fwd, 'from_id', None), 'channel_id', '') or getattr(getattr(fwd, 'from_id', None), 'user_id', '') or "Forwarded")
+                fdate = getattr(fwd, 'date', None)
+                forward_date = fdate.isoformat() if fdate else ""
+            edit_dt = getattr(msg, 'edit_date', None)
+            edited_at = edit_dt.isoformat() if edit_dt else ""
 
             has_media = 1 if getattr(msg, 'media', None) else 0
             media_type = type(msg.media).__name__ if has_media else ""
@@ -289,13 +293,8 @@ async def sync_channel_history(req: SyncHistoryReq):
                     tmp_file_path = os.path.join(TEMP_DOWNLOAD_DIR, f"tg_{msg.id}_{file_name}")
                     try:
                         await client.download_media(msg, file=tmp_file_path)
-                        res = await asyncio.to_thread(process_and_cleanup_archive, tmp_file_path)
-                        for exp in res.get("exposures", []):
-                            matched = match_target_assets(exp["domain"], exp["username"], targets)
-                            exposure_rows.append(
-                                (msg.id, req.channel_id, exp["domain"], exp["url"], exp["username"], exp["password_masked"], exp["password_hash"], exp["stealer_family"], matched, date_str)
-                            )
-                        for k, v in res.get("iocs", {}).items():
+                        found = await asyncio.to_thread(process_and_cleanup_archive, tmp_file_path)
+                        for k, v in found.items():
                             if k in iocs:
                                 iocs[k] = list(set(iocs[k] + v))[:50]
                     except Exception as err:
@@ -307,32 +306,26 @@ async def sync_channel_history(req: SyncHistoryReq):
                             except Exception:
                                 pass
 
-            # Direct text credential parse
-            direct_exps = parse_credential_lines(text)
-            for exp in direct_exps:
-                matched = match_target_assets(exp["domain"], exp["username"], targets)
-                exposure_rows.append(
-                    (msg.id, req.channel_id, exp["domain"], exp["url"], exp["username"], exp["password_masked"], exp["password_hash"], exp["stealer_family"], matched, date_str)
-                )
-
             msg_rows.append(
-                (req.channel_id, msg.id, date_str, getattr(msg, 'sender_id', ''), text, has_media, media_type, file_name, file_size, json.dumps(iocs))
+                (req.channel_id, msg.id, date_str, getattr(msg, 'sender_id', ''), text, has_media, media_type, file_name, file_size, json.dumps(iocs), forwarded_from, forward_date, edited_at, collected_now)
             )
 
-        new_exposures = await asyncio.to_thread(
+        await asyncio.to_thread(
             _persist_sync_batch,
             msg_rows,
-            exposure_rows,
             getattr(entity, "id", None),
             getattr(entity, "title", "") or channel_username,
             channel_username,
         )
 
-        return {"ok": True, "synced_messages": len(msg_rows), "new_exposures": new_exposures}
+        return {"ok": True, "synced_messages": len(msg_rows)}
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Sync failed: {e}")
+        from tg_channel_monitor import record_channel_sync_result
+        err_kind = "rate_limited" if ("flood" in str(e).lower() or "429" in str(e)) else "error"
+        await asyncio.to_thread(record_channel_sync_result, req.channel_id, err_kind, str(e))
+        raise HTTPException(status_code=500, detail=f"Sync failed: {type(e).__name__}")
     finally:
         if conn is not None:
             conn.close()

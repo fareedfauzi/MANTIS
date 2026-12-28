@@ -15,9 +15,14 @@ import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from html import unescape
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
+from country_names import COUNTRY_NAMES
+from data_safety import ensure_backup
+from local_dataset import dataset
 from x_providers import DEFAULT_PROVIDER, PROVIDER_LABELS, fetch_timeline_page, normalize_provider, provider_requires_key
 
 logger = logging.getLogger("mantis.x_monitor")
@@ -29,6 +34,30 @@ SEED_PATH = os.path.join(DATA_DIR, "x_monitor_accounts_seed.txt")
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 COLLECTION_LOCK = threading.Lock()
+LOCAL_MEDIA_DIR = Path(DATA_DIR) / "state" / "x_media"
+_RASTER_TYPES = {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+_POST_IMAGE = re.compile(r"post-[a-z0-9]{1,32}")
+_AVATAR_IMAGE = re.compile(r"avatar-[a-z0-9_]{1,15}")
+
+
+def local_image(name: str) -> tuple[Path, str] | None:
+    """A picture that the operator placed in LOCAL_MEDIA_DIR: post-<post ID> or avatar-<username>. MANTIS never downloads one."""
+    if not (_POST_IMAGE.fullmatch(name) or _AVATAR_IMAGE.fullmatch(name)):
+        return None
+    root = LOCAL_MEDIA_DIR.resolve()
+    for suffix, media_type in _RASTER_TYPES.items():
+        path = root / (name + suffix)
+        try:
+            if path.resolve() != path or not path.is_file() or not 0 < path.stat().st_size <= 5 * 1024 * 1024:
+                continue
+            return path, media_type
+        except OSError:
+            continue
+    return None
+
+
+def _local_image_url(name: str) -> str:
+    return f"/api/x-monitor/media/{name}" if local_image(name) else ""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS x_accounts (
@@ -96,6 +125,10 @@ CREATE TABLE IF NOT EXISTS x_post_entities (
 );
 CREATE INDEX IF NOT EXISTS idx_x_entities_kind_value ON x_post_entities(kind, value);
 CREATE INDEX IF NOT EXISTS idx_x_entities_post ON x_post_entities(post_id);
+CREATE TABLE IF NOT EXISTS x_monitor_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT '{}'
+);
 """
 
 
@@ -133,8 +166,10 @@ def init_db(path: str = "", *, force: bool = False) -> str:
             conn.executescript(SCHEMA)
             migrate_schema(conn)
             purge_tweetfeed_observations(conn)
+            release_provider_refusals(conn)
+            stamp_empty_store(conn)
             normalize_transient_collection_statuses(conn)
-            normalize_stale_collecting_statuses(conn)
+            normalize_stale_collecting_statuses(conn, running=COLLECTION_LOCK.locked())
             conn.commit()
             seed_accounts(conn)
             conn.commit()
@@ -334,8 +369,8 @@ def normalize_transient_collection_statuses(conn: sqlite3.Connection | None = No
             """
             UPDATE x_accounts
             SET collection_status = 'timeout'
-            WHERE collection_status = 'error'
-              AND LOWER(collection_error) LIKE '%timeout%'
+            WHERE (collection_status = 'error' AND LOWER(collection_error) LIKE '%timeout%')
+               OR collection_status = 'retry'
             """
         )
         conn.execute(
@@ -353,27 +388,96 @@ def normalize_transient_collection_statuses(conn: sqlite3.Connection | None = No
             conn.close()
 
 
-def normalize_stale_collecting_statuses(conn: sqlite3.Connection | None = None) -> int:
-    owns_conn = conn is None
-    conn = conn or connect()
-    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=20)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+def normalize_stale_collecting_statuses(conn: sqlite3.Connection, *, running: bool = False) -> int:
+    """Clears 'collecting' left behind by an interrupted run. The caller holds the collection lock, or passes `running`."""
+    if running:
+        return 0
+    return int(conn.execute(
+        """
+        UPDATE x_accounts
+        SET collection_status = 'timeout',
+            collection_error = 'The previous check was interrupted before it finished.'
+        WHERE collection_status = 'collecting'
+        """).rowcount or 0)
+
+
+def release_provider_refusals(conn: sqlite3.Connection) -> int:
+    """Earlier versions filed a refused key or an empty credit balance as an error of each account.
+
+    Those accounts were never checked. The refusal moves to the provider's state and the accounts become due again.
+    """
+    rows = [r for r in conn.execute(
+        "SELECT id, collection_error, last_checked_at FROM x_accounts WHERE collection_status = 'provider_error'").fetchall()
+        if error_kind(r["collection_error"]) in PROVIDER_WIDE]
+    if not rows:
+        return 0
+    latest = max(rows, key=lambda r: r["last_checked_at"])
+    provider = "x_official" if latest["collection_error"].startswith("X API") else "twitterapi"
+    if not _load_state(conn, f"provider:{provider}"):
+        _save_state(conn, f"provider:{provider}", {"state": error_kind(latest["collection_error"]), "message": latest["collection_error"], "at": latest["last_checked_at"]})
+    conn.executemany(
+        """
+        UPDATE x_accounts
+        SET last_checked_at = last_successful_check_at, collection_error = '',
+            collection_status = CASE WHEN last_successful_check_at = '' THEN 'pending' ELSE 'active' END
+        WHERE id = ?
+        """, [(r["id"],) for r in rows])
+    return len(rows)
+
+
+# Raise this when extract_entities or _classify changes. Stored labels then stay as they are until an administrator updates them.
+ENTITY_VERSION = 3
+
+
+def labels_outdated(conn: sqlite3.Connection) -> bool:
+    return conn.execute("PRAGMA user_version").fetchone()[0] < ENTITY_VERSION
+
+
+def stamp_empty_store(conn: sqlite3.Connection) -> None:
+    if labels_outdated(conn) and not conn.execute("SELECT 1 FROM x_posts LIMIT 1").fetchone():
+        conn.execute(f"PRAGMA user_version = {ENTITY_VERSION}")
+
+
+def update_labels() -> dict:
+    """Applies the present rules to stored posts, after a backup. Only an administrator starts this."""
+    init_db()
+    if not COLLECTION_LOCK.acquire(blocking=False):
+        raise ValueError("A collection is running. Try again when it has finished.")
+    conn = connect()
     try:
-        cur = conn.execute(
-            """
-            UPDATE x_accounts
-            SET collection_status = 'timeout',
-                collection_error = 'Previous collection was interrupted before completion.'
-            WHERE collection_status = 'collecting'
-              AND COALESCE(NULLIF(last_checked_at, ''), '1970') < ?
-            """,
-            (cutoff,),
-        )
-        if owns_conn:
-            conn.commit()
-        return int(cur.rowcount or 0)
+        conn.execute("BEGIN IMMEDIATE")
+        if not labels_outdated(conn):
+            return {"updated": 0, "backup": ""}
+        backup = ensure_backup(DB_PATH, f"labels-v{ENTITY_VERSION}")
+        updated = refresh_stored_entities(conn)
+        conn.commit()
+        return {"updated": updated, "backup": os.path.basename(backup)}
     finally:
-        if owns_conn:
-            conn.close()
+        conn.rollback()
+        conn.close()
+        COLLECTION_LOCK.release()
+
+
+def refresh_stored_entities(conn: sqlite3.Connection) -> int:
+    """Extracts the indicators of stored posts again. The posts themselves are not modified."""
+    rows = conn.execute("SELECT id, text, urls, hashtags, mentions FROM x_posts").fetchall()
+    for row in rows:
+        entities = extract_entities(row["text"], _loads(row["urls"]), _loads(row["hashtags"]), _loads(row["mentions"]))
+        conn.execute("DELETE FROM x_post_entities WHERE post_id = ?", (row["id"],))
+        _store_entities(conn, row["id"], entities)
+        conn.execute("UPDATE x_posts SET categories = ? WHERE id = ?", (_json(_classify(row["text"], entities)), row["id"]))
+    conn.execute(f"PRAGMA user_version = {ENTITY_VERSION}")
+    return len(rows)
+
+
+def _load_state(conn: sqlite3.Connection, key: str) -> dict:
+    row = conn.execute("SELECT value FROM x_monitor_state WHERE key = ?", (key,)).fetchone()
+    return _loads(row["value"], {}) if row else {}
+
+
+def _save_state(conn: sqlite3.Connection, key: str, value: dict) -> None:
+    conn.execute("INSERT INTO x_monitor_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 (key, json.dumps(value, ensure_ascii=False)))
 
 
 def get_account(account_id: str) -> dict:
@@ -405,7 +509,9 @@ def update_account(account_id: str, payload: dict) -> dict:
                 collection_error = CASE WHEN username != ? THEN '' ELSE collection_error END,
                 last_seen_post_id = CASE WHEN username != ? THEN '' ELSE last_seen_post_id END,
                 last_seen_published_at = CASE WHEN username != ? THEN '' ELSE last_seen_published_at END,
-                last_result_count = CASE WHEN username != ? THEN 0 ELSE last_result_count END
+                last_result_count = CASE WHEN username != ? THEN 0 ELSE last_result_count END,
+                last_checked_at = CASE WHEN username != ? THEN '' ELSE last_checked_at END,
+                last_successful_check_at = CASE WHEN username != ? THEN '' ELSE last_successful_check_at END
             WHERE id = ?
             """,
             (
@@ -418,9 +524,11 @@ def update_account(account_id: str, payload: dict) -> dict:
                 1 if bool(payload.get("enabled", current["enabled"])) else 0,
                 max(15, min(int(payload.get("interval_minutes") or current["interval_minutes"] or 60), 1440)),
                 ts,
-                current["username"], current["username"], current["username"], current["username"], current["username"], account_id,
+                *[username] * 7, account_id,
             ),
         )
+        if new_id != account_id:
+            conn.execute("UPDATE x_posts SET account_id = ? WHERE account_id = ?", (new_id, account_id))
         conn.commit()
         return get_account(new_id)
     except sqlite3.IntegrityError:
@@ -487,6 +595,10 @@ def _parse_time(value: str) -> str:
     return ""
 
 
+# "192.0.2/.1" is a common way to defang an address on X.
+_SPLIT_IP = re.compile(r"\b((?:\d{1,3}\.){2}\d{1,3})/\.(\d{1,3})\b")
+
+
 def _defang_to_plain(text: str) -> str:
     plain = str(text or "")
     replacements = {
@@ -496,33 +608,50 @@ def _defang_to_plain(text: str) -> str:
         "(.)": ".",
         "{.}": ".",
         "[://]": "://",
+        "[:]": ":",
     }
     for src, dst in replacements.items():
         plain = plain.replace(src, dst).replace(src.upper(), dst)
-    return plain
+    return _SPLIT_IP.sub(r"\1.\2", plain)
+
+
+_WEB_LINK = re.compile(r"https?://[^\s)\"'<>]+", re.I)
+_INDICATOR_LINK_LABEL = re.compile(r"(?:\biocs?|\bc2|\bcommand[- ]and[- ]control|\bphishing url|\bmalware url)\s*[:=]\s*$", re.I)
+
+
+def _url_host(url: str) -> str:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme in {"http", "https"} and not (parsed.username or parsed.password):
+            return parsed.hostname or ""
+    except ValueError:
+        pass
+    return ""
 
 
 def extract_entities(text: str, urls: list[str] | None = None, hashtags: list[str] | None = None, mentions: list[Any] | None = None) -> dict[str, list[str]]:
-    plain = _defang_to_plain(text)
+    original = unescape(str(text or ""))
+    plain = _defang_to_plain(original)
     found = {"urls": [], "domains": [], "ips": [], "hashes": [], "cves": [], "hashtags": [], "mentions": []}
     for url in (urls or []):
-        if isinstance(url, str) and url.strip():
-            found["urls"].append(url.strip())
-    for match in re.finditer(r"https?://[^\s)\"'<>]+", plain, re.IGNORECASE):
+        if isinstance(url, str) and _url_host(url.strip()):
+            found["urls"].append(_defang_to_plain(url.strip()))
+    for match in _WEB_LINK.finditer(plain):
         found["urls"].append(match.group(0).rstrip(".,;:!?"))
-    for url in found["urls"]:
-        try:
-            host = urlparse(url).hostname or ""
-        except Exception:
-            host = ""
-        if host and not host.endswith(("twitter.com", "x.com", "t.co")):
-            _add_host_entity(found, host)
-    for match in re.finditer(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", plain):
+    # Remove ordinary navigation URLs before scanning prose. Preserve explicit IOC labels and defanged hosts.
+    for match in _WEB_LINK.finditer(original):
+        if _INDICATOR_LINK_LABEL.search(original[max(0, match.start() - 40):match.start()]):
+            _add_host_entity(found, _url_host(_defang_to_plain(match.group(0))))
+    prose = _WEB_LINK.sub(lambda m: m.group(0) if "[.]" in m.group(0) or _SPLIT_IP.search(m.group(0)) else " ", original)
+    bare = _defang_to_plain(prose)
+    for match in re.finditer(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", bare):
         _add_host_entity(found, match.group(0))
-    for match in re.finditer(r"\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\b", plain, re.IGNORECASE):
+    for match in re.finditer(r"(?<![@\w.-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\b", bare, re.IGNORECASE):
         domain = match.group(0).lower().strip(".")
-        if not domain.endswith(("twitter.com", "x.com", "t.co")):
-            found["domains"].append(domain)
+        tld = domain.rsplit(".", 1)[-1]
+        # A defanged name is a deliberate indicator. Other text needs a known ending, or "setup.exe" would count.
+        if (tld in KNOWN_TLDS and tld not in _SCRIPT_SUFFIXES) or domain not in prose.lower():
+            _add_host_entity(found, domain)
     for match in re.finditer(r"\bCVE-\d{4}-\d{4,7}\b", plain, re.IGNORECASE):
         found["cves"].append(match.group(0).upper())
     for match in re.finditer(r"\b[a-fA-F0-9]{32}\b|\b[a-fA-F0-9]{40}\b|\b[a-fA-F0-9]{64}\b", plain):
@@ -542,6 +671,15 @@ def extract_entities(text: str, urls: list[str] | None = None, hashtags: list[st
     return found
 
 
+KNOWN_TLDS = {code.lower() for code in COUNTRY_NAMES if len(code) == 2} | set(
+    "com net org info biz edu gov mil int arpa eu uk su app dev xyz top site online store shop club live pro vip icu cloud tech "
+    "space website fun link click work world today news blog wiki page art run digital agency center company email group host "
+    "hosting life ltd media mobi name network one press services software solutions support systems team tools zone cyou sbs "
+    "cfd bond rest quest monster lol buzz win bid loan men date download review stream trade party science security onion".split())
+_SCRIPT_SUFFIXES = {"py", "sh", "rs", "pl", "md", "so", "ps"}
+_X_HOSTS = ("twitter.com", "x.com", "t.co")
+
+
 def _add_host_entity(found: dict[str, list[str]], host: str) -> None:
     host = (host or "").lower().strip("[]().,;:!?")
     if not host:
@@ -549,26 +687,91 @@ def _add_host_entity(found: dict[str, list[str]], host: str) -> None:
     try:
         found["ips"].append(str(ipaddress.ip_address(host)))
     except ValueError:
-        if "." in host:
+        if any(host == known or host.endswith("." + known) for known in _X_HOSTS):
+            return
+        if "." in host and re.fullmatch(r"[a-z]{2,24}|xn--[a-z0-9-]+", host.rsplit(".", 1)[-1]):
             found["domains"].append(host)
 
 
+_TOPICS = {
+    "malware": r"\b(?:malware|info-?stealers?|credential stealers?|skimmers?|web ?shells?|backdoors?|trojans?|botnets?|lumma|plugx|malware loader|remote access trojan)\b",
+    "vulnerabilities": r"\b(?:zero[- ]day|0day|vulnerabilit(?:y|ies)|security advisory|remote code execution|rce|exploit(?:ed|ing|ation|s)?)\b",
+    "infrastructure": r"\b(?:c2|c&c|botnet infrastructure|phishing (?:site|domain|server)|command[- ]and[- ]control|malicious infrastructure)\b",
+    "campaigns": r"\b(?:apt ?\d*|clickfix|threat actors?|intrusion set|phishing campaign|malware campaign|espionage campaign|intrusion campaign)\b",
+    "ransomware": r"\b(?:ransomware|data extortion|ransomware leak site)\b",
+}
+_TOPICS = {name: re.compile(pattern, re.I) for name, pattern in _TOPICS.items()}
+_PROMOTIONAL = re.compile(r"\bsave \$\d|\b(?:register (?:now|today|for)|sign up|use (?:promo|discount) code|early[- ]bird|limited[- ]time offer|sponsored|buy tickets|join (?:our|us for)|product launch|book a demo)\b", re.I)
+_OFFER_LINK = re.compile(r"https?://[^\s/]+/(?:[^\s?]*/)?(?:deals|offers?|coupons?)/", re.I)
+_REPORT = re.compile(r"\b(?:in the wild|hack(?:s|ed|ers|ing)|data breach|breach(?:es|ed)? (?:affecting|exposed)|under attack|steal(?:s|ing)? (?:passwords?|credentials|data)|defaced|cyber actors?|opendir|has disclosed|we (?:observed|detected|identified|confirmed)|actively exploited|technical advisory)\b", re.I)
+
+
 def _classify(text: str, entities: dict[str, list[str]]) -> list[str]:
-    low = f" {text.lower()} "
-    categories = []
-    if any(k in low for k in ("malware", "stealer", "loader", "backdoor", "trojan", "rat ", "botnet", "c2", "lumma", "plugx")):
-        categories.append("malware")
-    if entities.get("cves") or any(k in low for k in ("cve-", "0day", "zero-day", "vulnerability", "exploit", "rce", "poc")):
+    prose = _WEB_LINK.sub(" ", unescape(text))
+    categories = [name for name, pattern in _TOPICS.items() if pattern.search(prose)]
+    if entities.get("cves") and "vulnerabilities" not in categories:
         categories.append("vulnerabilities")
-    if entities.get("domains") or entities.get("ips") or any(k in low for k in ("infrastructure", "server", "panel", "hosted", "beacon")):
-        categories.append("infrastructure")
-    if any(k in low for k in ("campaign", "operation", "apt", "cluster", "threat actor", "intrusion set")):
-        categories.append("campaigns")
-    if any(k in low for k in ("ransomware", "leak site", "victim", "extortion")):
-        categories.append("ransomware")
-    if categories:
-        return categories
-    return ["threat-intel"] if any(entities.values()) else ["news"]
+    if any(_OFFER_LINK.match(url) for url in entities.get("urls") or []):
+        return ["promotional"]
+    if _PROMOTIONAL.search(prose) and not (entities.get("cves") or entities.get("hashes") or _REPORT.search(prose)):
+        return ["promotional"]
+    if categories or entities.get("hashes") or entities.get("ips") or _REPORT.search(prose):
+        return ["threat-intel", *categories]
+    return ["news"]
+
+
+_REPOST = re.compile(r"^RT @(\w{1,15}):\s*")
+_SIGHTING = {"#suspicious", "#opendir", "#phishing", "#c2", "#malware", "#scam", "#ioc", "#iocs"}
+_TRACKING = re.compile(r"^(?:utm_\w+|fbclid|gclid|ref_src|ref_url)$", re.I)
+
+
+def _is_x_host(host: str, names: tuple[str, ...] = _X_HOSTS) -> bool:
+    return any(host == name or host.endswith("." + name) for name in names)
+
+
+def presentation(text: str, urls: list[str], entities: dict[str, list[str]], has_media: bool) -> dict:
+    """Text and links of a post for the page. The stored post is not changed.
+
+    X writes every link as t.co and repeats the target separately. The page gets each target once.
+    Addresses that the post reports are returned apart, so that no page offers them as a link.
+    """
+    body = unescape(str(text or ""))
+    repost = _REPOST.match(body)
+    body = body[repost.end():] if repost else body
+    named = {v.lower() for kind in ("domain", "ip") for v in entities.get(kind, [])}
+    sighting = bool(_SIGHTING & {tag.lower() for tag in entities.get("hashtag", [])})
+    links, reported, short, seen = [], [], [], set()
+    for url in urls:
+        plain = _defang_to_plain(str(url))
+        host = _url_host(plain).lower()
+        if not host:
+            continue
+        if _is_x_host(host, ("t.co",)):
+            short.append(plain)
+            continue
+        parts = urlparse(plain)
+        query = "&".join(p for p in parts.query.split("&") if p and not _TRACKING.match(p.split("=")[0]))
+        key = (host.removeprefix("www."), parts.path.rstrip("/"), query)
+        if key in seen or (_is_x_host(host) and re.search(r"/(?:photo|video)/\d+$", parts.path)):
+            continue
+        seen.add(key)
+        is_ip = bool(re.fullmatch(r"[\d.]+|.*:.*", host))
+        well_known = any(host == h or host.endswith("." + h) for h in _REFERENCE_HOSTS)
+        if is_ip or host in named or (sighting and not well_known and not _is_x_host(host)):
+            reported.append(plain)
+        else:
+            links.append({"url": urlunparse((parts.scheme, parts.netloc, parts.path, "", query, parts.fragment)), "host": host.removeprefix("www.")})
+    if not links and not reported and not has_media:
+        links = [{"url": url, "host": "t.co"} for url in dict.fromkeys(short)][:2]
+    shown = {link["url"] for link in links}
+    body = _WEB_LINK.sub(lambda m: "" if m.group(0).rstrip(".,;:!?") in shown or _is_x_host(_url_host(m.group(0)).lower(), ("t.co",)) else m.group(0), body)
+    body = re.sub(r"[ \t]+(?=\n|$)", "", re.sub(r"[ \t]{2,}", " ", body))
+    return {"display_text": re.sub(r"\n{3,}", "\n\n", body).strip(), "links": links[:8], "reported_links": reported[:20],
+            "repost_of": repost.group(1) if repost else ""}
+
+
+# Pages about malware, not malware pages. They stay links in a post that reports a sighting.
+_REFERENCE_HOSTS = ("abuse.ch", "virustotal.com", "any.run", "tria.ge", "github.com", "urlscan.io", "hybrid-analysis.com", "joesandbox.com")
 
 
 def normalize_post(tweet: dict, account: dict | sqlite3.Row | None = None) -> dict:
@@ -613,6 +816,16 @@ def normalize_post(tweet: dict, account: dict | sqlite3.Row | None = None) -> di
     }
 
 
+_ENTITY_KINDS = {"urls": "url", "domains": "domain", "ips": "ip", "hashes": "hash", "cves": "cve", "hashtags": "hashtag", "mentions": "mention"}
+
+
+def _store_entities(conn: sqlite3.Connection, post_id: str, entities: dict[str, list[str]]) -> None:
+    conn.executemany(
+        "INSERT OR IGNORE INTO x_post_entities (post_id, kind, value, observed_value) VALUES (?, ?, ?, ?)",
+        [(post_id, _ENTITY_KINDS.get(kind, kind), value if kind in {"cves", "hashtags", "mentions"} else value.lower(), value)
+         for kind, values in entities.items() for value in values])
+
+
 def store_posts(posts: list[dict], conn: sqlite3.Connection | None = None) -> dict:
     owns_conn = conn is None
     conn = conn or connect()
@@ -643,21 +856,7 @@ def store_posts(posts: list[dict], conn: sqlite3.Connection | None = None) -> di
                     "INSERT INTO x_posts_fts (post_id, author_username, author_display_name, text, urls, hashtags) VALUES (?, ?, ?, ?, ?, ?)",
                     (post["id"], post["author_username"], post["author_display_name"], post["text"], " ".join(post["urls"]), " ".join(post["hashtags"])),
                 )
-                kind_map = {
-                    "urls": "url",
-                    "domains": "domain",
-                    "ips": "ip",
-                    "hashes": "hash",
-                    "cves": "cve",
-                    "hashtags": "hashtag",
-                    "mentions": "mention",
-                }
-                for kind, values in (post.get("entities") or {}).items():
-                    for value in values:
-                        conn.execute(
-                            "INSERT OR IGNORE INTO x_post_entities (post_id, kind, value, observed_value) VALUES (?, ?, ?, ?)",
-                            (post["id"], kind_map.get(kind, kind), value.lower() if kind not in {"cves", "hashtags", "mentions"} else value, value),
-                        )
+                _store_entities(conn, post["id"], post.get("entities") or {})
             else:
                 duplicates += 1
         if owns_conn:
@@ -713,16 +912,25 @@ def _classify_account_status(result: dict) -> str:
     return "active"
 
 
-def _classify_error_status(message: str) -> str:
+# Refusals that concern the key or plan. Every other account would fail the same way.
+PROVIDER_WIDE = {"auth", "credits", "rate_limited"}
+MAX_CONSECUTIVE_FAILURES = 3
+
+
+def error_kind(message: str) -> str:
     low = (message or "").lower()
-    if "timeout" in low:
+    if "timeout" in low or "timed out" in low:
         return "timeout"
+    if "402" in low or "credit" in low:
+        return "credits"
+    if "429" in low or "rate limit" in low:
+        return "rate_limited"
+    if "401" in low or "403" in low or "authentication" in low:
+        return "auth"
     if "private" in low or "protected" in low:
         return "private"
-    if "not found" in low or "suspended" in low:
+    if "404" in low or "not found" in low or "suspended" in low:
         return "unavailable"
-    if "auth" in low or "401" in low or "403" in low or "rate limit" in low or "429" in low:
-        return "provider_error"
     return "provider_error"
 
 
@@ -769,7 +977,7 @@ def collect_account_timeline(row: sqlite3.Row, twitter_key: str, conn: sqlite3.C
         tweets = [tweet for tweet in (raw_tweets or []) if _is_original_tweet(tweet)]
         canonical_tweets += len(tweets)
         pages += 1
-        if page_provider_tweets == 0 or not tweets:
+        if page_provider_tweets == 0:
             stop_reason = "no_tweets"
             break
         page_posts = []
@@ -779,9 +987,6 @@ def collect_account_timeline(row: sqlite3.Row, twitter_key: str, conn: sqlite3.C
             except Exception as exc:
                 rejected += 1
                 logger.warning("X Monitor rejected @%s tweet during normalization: %s", row["username"], str(exc)[:180])
-        if not page_posts:
-            stop_reason = "no_tweets"
-            break
         page_times = [p["published_at"] for p in page_posts if p.get("published_at")]
         if page_times:
             page_newest = max(page_times)
@@ -795,16 +1000,11 @@ def collect_account_timeline(row: sqlite3.Row, twitter_key: str, conn: sqlite3.C
         if historical:
             normalized.extend(in_window)
         else:
-            for post in in_window:
-                known_boundary = (
-                    (row["last_seen_post_id"] and post["source_post_id"] == row["last_seen_post_id"])
-                    or _post_exists(conn, post["source_post_id"])
-                )
-                if known_boundary:
-                    stop_reason = "incremental_boundary"
-                    break
-                normalized.append(post)
-            if stop_reason == "incremental_boundary":
+            # A pinned post is listed first although it is old, so a known post never hides the newer ones after it.
+            fresh = [p for p in in_window if not _post_exists(conn, p["source_post_id"])]
+            normalized.extend(fresh)
+            if len(fresh) < len(page_posts):
+                stop_reason = "incremental_boundary"
                 break
         pagination = data.get("pagination") if isinstance(data, dict) and isinstance(data.get("pagination"), dict) else {}
         has_next_page = bool(pagination.get("has_next_page"))
@@ -821,8 +1021,10 @@ def collect_account_timeline(row: sqlite3.Row, twitter_key: str, conn: sqlite3.C
         seen_cursors.add(next_cursor)
         cursor = next_cursor
     result = store_posts(normalized, conn)
-    latest = normalized[0]["source_post_id"] if normalized else row["last_seen_post_id"]
-    latest_published = normalized[0]["published_at"] if normalized else row["last_seen_published_at"]
+    newest = max(normalized, key=lambda p: p["published_at"], default=None)
+    latest, latest_published = row["last_seen_post_id"], row["last_seen_published_at"]
+    if newest and newest["published_at"] >= latest_published:
+        latest, latest_published = newest["source_post_id"], newest["published_at"]
     logger.info(
         "X Monitor @%s diagnostics provider=%d canonical=%d rejected=%d in_window=%d newest=%s oldest=%s inserted=%d duplicates=%d pages=%d stop_reason=%s",
         row["username"],
@@ -876,133 +1078,134 @@ def collect(payload: dict) -> dict:
             "duplicates": 0,
             "errors": [],
         }
-    if not COLLECTION_LOCK.acquire(blocking=False):
-        return {"ok": False, "reason": "X Monitor collection is already running.", "collected": 0, "inserted": 0, "duplicates": 0}
+    start, end = _date_range({**payload, "range": "30d"} if payload.get("range") == "all" else payload)
+    mode = "backfill" if str(payload.get("mode") or "").lower() == "backfill" else "monitor"
     max_accounts = max(1, min(int(payload.get("accounts_per_batch") or payload.get("max_accounts") or 12), 50))
     account_id = (payload.get("account_id") or "").strip()
-    start, end = _date_range(payload)
-    mode = str(payload.get("mode") or "monitor").lower()
-    if mode not in {"monitor", "backfill"}:
-        mode = "monitor"
-    max_pages = _backfill_page_cap(payload, start, end) if mode == "backfill" else 1
+    if not COLLECTION_LOCK.acquire(blocking=False):
+        return {"ok": False, "reason": "A collection is already running.", "checked": 0, "inserted": 0, "duplicates": 0}
     conn = connect()
-    checked = 0
-    collected = 0
-    inserted = 0
-    duplicates = 0
-    errors = []
-    provider_tweets = 0
-    normalized_posts = 0
-    rejected_posts = 0
-    in_window_posts = 0
-    accounts_succeeded = 0
-    accounts_timed_out = 0
-    accounts_failed = 0
-    accounts_empty = 0
-    accounts_with_new_posts = 0
-    api_requests = 0
-    stop_reasons: dict[str, int] = {}
+    totals = dict.fromkeys(("checked", "succeeded", "failed", "timed_out", "with_new_posts", "provider_posts", "rejected_posts",
+                            "collected", "inserted", "duplicates", "api_requests"), 0)
+    errors: list[dict] = []
+    stop: dict = {}
+    failures_in_row = 0
     try:
+        normalize_stale_collecting_statuses(conn)
+        conn.commit()
         if account_id:
             rows = conn.execute("SELECT * FROM x_accounts WHERE id = ? AND enabled = 1", (account_id,)).fetchall()
-            total_active_accounts = len(rows)
+            due = len(rows)
         else:
-            all_rows = conn.execute(
-                "SELECT * FROM x_accounts WHERE enabled = 1 ORDER BY COALESCE(NULLIF(last_checked_at,''), '1970') ASC, username ASC"
-            ).fetchall()
-            total_active_accounts = len(all_rows)
-            rows = all_rows[:max_accounts]
+            due_rows = _due_accounts(conn)
+            due, rows = len(due_rows), due_rows[:max_accounts]
+        _run.clear()
+        _run.update(done=0, total=len(rows), username="", inserted=0, started_at=now_iso())
         for row in rows:
-            checked += 1
-            ts = now_iso()
-            conn.execute("UPDATE x_accounts SET last_checked_at = ?, collection_status = 'collecting', collection_error = '' WHERE id = ?", (ts, row["id"]))
+            _run["username"] = row["username"]
+            totals["checked"] += 1
+            conn.execute("UPDATE x_accounts SET last_checked_at = ?, collection_status = 'collecting', collection_error = '' WHERE id = ?", (now_iso(), row["id"]))
             conn.commit()
+            # Catching up on an account seen before may need more than one page; a first check reads one.
+            max_pages = _backfill_page_cap(payload, start, end) if mode == "backfill" else 3 if row["last_seen_post_id"] else 1
             try:
                 result = collect_account_timeline(row, twitter_key, conn, start, end, max_pages, mode=mode, provider=provider)
-                collected += int(result.get("collected") or 0)
-                provider_tweets += int(result.get("provider_tweets") or 0)
-                normalized_posts += int(result.get("normalized_posts") or 0)
-                rejected_posts += int(result.get("rejected_posts") or 0)
-                in_window_posts += int(result.get("in_window_posts") or 0)
-                api_requests += int(result.get("api_requests") or 0)
-                stop_reason = str(result.get("stop_reason") or "")
-                if stop_reason:
-                    stop_reasons[stop_reason] = stop_reasons.get(stop_reason, 0) + 1
-                latest = result.get("latest") or row["last_seen_post_id"]
-                latest_published = result.get("latest_published") or row["last_seen_published_at"]
-                inserted += result["inserted"]
-                duplicates += result["duplicates"]
-                accounts_succeeded += 1
-                if int(result.get("inserted") or 0) > 0:
-                    accounts_with_new_posts += 1
-                if _classify_account_status(result) == "empty":
-                    accounts_empty += 1
-                conn.execute(
-                    """
-                    UPDATE x_accounts
-                    SET last_successful_check_at = ?,
-                        last_seen_post_id = ?,
-                        last_seen_published_at = ?,
-                        last_result_count = ?,
-                        collection_status = ?,
-                        collection_error = ''
-                    WHERE id = ?
-                    """,
-                    (now_iso(), latest, latest_published, int(result.get("in_window_posts") or 0), _classify_account_status(result), row["id"]),
-                )
-                conn.commit()
-                logger.info("X Monitor checked @%s via %s: %d in-window, %d new, %d duplicates, %d pages", row["username"], PROVIDER_LABELS[provider], result.get("collected", 0), result["inserted"], result["duplicates"], result.get("pages", 0))
             except Exception as exc:
-                msg = str(exc)[:240] or type(exc).__name__
-                errors.append({"username": row["username"], "error": msg})
-                status = _classify_error_status(msg)
-                if status == "timeout":
-                    accounts_timed_out += 1
-                    stop_reasons["timeout"] = stop_reasons.get("timeout", 0) + 1
+                message = str(exc)[:240] or type(exc).__name__
+                if not isinstance(exc, RuntimeError):
+                    logger.exception("X Monitoring could not process @%s", row["username"])
+                    message = "The response could not be processed. See the server log."
+                conn.rollback()
+                kind = error_kind(message)
+                errors.append({"username": row["username"], "error": message})
+                totals["timed_out" if kind == "timeout" else "failed"] += 1
+                failures_in_row = failures_in_row + 1 if kind in {"timeout", "provider_error"} else 0
+                if kind in PROVIDER_WIDE:
+                    # The account was not checked, so it keeps its previous state and stays due.
+                    conn.execute("UPDATE x_accounts SET last_checked_at = ?, collection_status = ?, collection_error = ? WHERE id = ?",
+                                 (row["last_checked_at"], row["collection_status"] if row["collection_status"] != "collecting" else "pending", row["collection_error"], row["id"]))
+                    totals["checked"] -= 1
                 else:
-                    accounts_failed += 1
-                    stop_reasons["provider_error"] = stop_reasons.get("provider_error", 0) + 1
-                conn.execute("UPDATE x_accounts SET collection_status = ?, collection_error = ? WHERE id = ?", (status, msg, row["id"]))
+                    conn.execute("UPDATE x_accounts SET collection_status = ?, collection_error = ? WHERE id = ?", (kind, message, row["id"]))
                 conn.commit()
+                if kind in PROVIDER_WIDE or failures_in_row >= MAX_CONSECUTIVE_FAILURES:
+                    stop = {"state": kind, "message": message, "at": now_iso()}
+                    break
+                continue
+            finally:
+                _run["done"] += 1
+            failures_in_row = 0
+            totals["succeeded"] += 1
+            totals["with_new_posts"] += bool(result["inserted"])
+            totals["provider_posts"] += result["provider_tweets"]
+            for key in ("rejected_posts", "collected", "inserted", "duplicates", "api_requests"):
+                totals[key] += result[key]
+            _run["inserted"] = totals["inserted"]
+            conn.execute(
+                """
+                UPDATE x_accounts
+                SET last_successful_check_at = ?, last_seen_post_id = ?, last_seen_published_at = ?, last_result_count = ?,
+                    collection_status = ?, collection_error = ''
+                WHERE id = ?
+                """,
+                (now_iso(), result["latest"], result["latest_published"], result["inserted"], _classify_account_status(result), row["id"]),
+            )
+            conn.commit()
+        if stop:
+            _save_state(conn, f"provider:{provider}", stop)
+        elif totals["succeeded"]:
+            _save_state(conn, f"provider:{provider}", {"state": "ok", "message": "", "at": now_iso()})
+        if rows:
+            _save_state(conn, "last_run", {**totals, "selected": len(rows), "due": due, "provider": provider, "started_at": _run["started_at"], "finished_at": now_iso()})
+        conn.commit()
+        reason = "" if rows else "This account is paused or no longer monitored." if account_id else "Every active account was already checked within its interval."
+        if stop:
+            reason = PROVIDER_ADVICE.get(stop["state"], "").format(label=PROVIDER_LABELS[provider]) or stop["message"]
         return {
-            "ok": accounts_failed == 0,
-            "mode": mode,
-            "total_active_accounts": total_active_accounts,
-            "accounts_requested": len(rows),
-            "accounts_selected": len(rows),
-            "checked": checked,
-            "accounts_checked": checked,
-            "accounts_succeeded": accounts_succeeded,
-            "accounts_failed": accounts_failed,
-            "accounts_timed_out": accounts_timed_out,
-            "accounts_timeout": accounts_timed_out,
-            "accounts_empty": accounts_empty,
-            "accounts_with_new_posts": accounts_with_new_posts,
-            "provider_tweets": provider_tweets,
-            "provider_posts": provider_tweets,
-            "normalized_posts": normalized_posts,
-            "canonical_posts": normalized_posts,
-            "rejected_posts": rejected_posts,
-            "in_window_posts": in_window_posts,
-            "collected": collected,
-            "inserted": inserted,
-            "duplicates": duplicates,
-            "errors": errors,
-            "api_requests": api_requests,
-            "duration_ms": int((time.time() - started_at) * 1000),
-            "stop_reasons": stop_reasons,
-            "range_start": start,
-            "range_end": end,
-            "max_pages": max_pages,
+            "ok": not stop and not totals["failed"], "reason": reason, "stopped": bool(stop), "mode": mode, **totals,
+            "selected": len(rows), "due": due, "remaining": max(0, due - totals["checked"]), "errors": errors,
+            "duration_ms": int((time.time() - started_at) * 1000), "range_start": start, "range_end": end,
         }
     finally:
+        _run.clear()
         conn.close()
         COLLECTION_LOCK.release()
+
+
+_run: dict = {}
+PROVIDER_ADVICE = {
+    "auth": "{label} rejected the key. Check it in Settings.",
+    "credits": "{label} reports that the plan or credit limit is reached. Add credits or choose another provider in Settings.",
+    "rate_limited": "{label} is limiting requests. Wait a few minutes before the next refresh.",
+    "timeout": "{label} did not respond in time.",
+    "provider_error": "{label} returned errors for several accounts in a row.",
+}
+
+
+def _due_accounts(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Active accounts whose interval has passed since the last successful check, longest waiting first."""
+    now = datetime.now(timezone.utc)
+    rows = conn.execute("SELECT * FROM x_accounts WHERE enabled = 1 ORDER BY last_checked_at ASC, username ASC").fetchall()
+
+    def due(row: sqlite3.Row) -> bool:
+        checked = _parse_time(row["last_successful_check_at"])
+        if not checked:
+            return True
+        age = now - datetime.fromisoformat(checked.replace("Z", "+00:00"))
+        return age >= timedelta(minutes=int(row["interval_minutes"] or 60))
+    return [row for row in rows if due(row)]
+
+
+def collection_run() -> dict:
+    """Progress of the running collection, or an empty dict."""
+    return dict(_run) if COLLECTION_LOCK.locked() else {}
 
 
 def _date_range(filters: dict) -> tuple[str, str]:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     range_name = str(filters.get("range") or "7d").lower()
+    if range_name == "all":
+        return "0000", "9999"
     if range_name == "today":
         start = now.replace(hour=0, minute=0, second=0)
     elif range_name in {"24h", "24hours"}:
@@ -1012,12 +1215,26 @@ def _date_range(filters: dict) -> tuple[str, str]:
     elif range_name == "custom":
         start_raw = str(filters.get("start_date") or "").strip()
         end_raw = str(filters.get("end_date") or "").strip()
-        start = datetime.fromisoformat(start_raw).replace(tzinfo=timezone.utc) if start_raw else now - timedelta(days=7)
+        try:
+            start = datetime.fromisoformat(start_raw).replace(tzinfo=timezone.utc) if start_raw else now - timedelta(days=7)
+            datetime.fromisoformat(end_raw or "2000-01-01")
+        except ValueError:
+            raise ValueError("Enter dates as YYYY-MM-DD.") from None
         end = datetime.fromisoformat(end_raw).replace(tzinfo=timezone.utc) + timedelta(days=1) if end_raw else now + timedelta(seconds=1)
+        if end <= start:
+            raise ValueError("The end date is before the start date.")
         return start.isoformat().replace("+00:00", "Z"), end.isoformat().replace("+00:00", "Z")
     else:
         start = now - timedelta(days=7)
     return start.isoformat().replace("+00:00", "Z"), (now + timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
+
+
+_ORDER = {
+    "newest": "published_at DESC",
+    "oldest": "published_at ASC",
+    "relevance": "CASE WHEN categories LIKE '%\"threat-intel\"%' THEN 0 WHEN categories LIKE '%\"promotional\"%' THEN 2 ELSE 1 END, published_at DESC",
+    "indicators": "(SELECT COUNT(*) FROM x_post_entities e WHERE e.post_id = x_posts.id AND e.kind IN ('domain', 'ip', 'hash', 'cve')) DESC, published_at DESC",
+}
 
 
 def dashboard(filters: dict | None = None) -> dict:
@@ -1032,67 +1249,38 @@ def dashboard(filters: dict | None = None) -> dict:
     if account:
         where.append("author_username = ?")
         args.append(account)
+    entity = (filters.get("entity") or "").strip().lower()
+    if entity == "media":
+        where.append("media != '[]'")
+    elif entity:
+        where.append("id IN (SELECT post_id FROM x_post_entities WHERE kind = ?)")
+        args.append(entity)
+    q = (filters.get("q") or "").strip()
+    tokens = re.findall(r"\w+", q)
+    if tokens:
+        # Each word matches as a prefix. Punctuation separates words in the index too, so "evil.com" is a phrase.
+        phrases = [re.findall(r"\w+", word) for word in q.split()[:8]]
+        where.append("id IN (SELECT post_id FROM x_posts_fts WHERE x_posts_fts MATCH ?)")
+        args.append(" AND ".join('"' + " ".join(words) + '"*' for words in phrases if words))
     category = (filters.get("category") or "").strip().lower()
+    where_all, args_all = " AND ".join(where), list(args)
     if category and category != "all":
         where.append("categories LIKE ?")
-        args.append(f"%{category}%")
-    entity = (filters.get("entity") or "").strip().lower()
-    if entity:
-        entity_map = {"url": "url", "domain": "domain", "ip": "ip", "hash": "hash", "cve": "cve", "media": "media"}
-        if entity == "media":
-            where.append("media != '[]'")
-        else:
-            kind = entity_map.get(entity, entity)
-            where.append("id IN (SELECT post_id FROM x_post_entities WHERE kind = ?)")
-            args.append(kind)
-    q = (filters.get("q") or "").strip()
-    use_fts = False
-    fts_expr = ""
-    if q:
-        tokens = [t for t in re.findall(r"[A-Za-z0-9_.:/-]+", q) if t]
-        if tokens:
-            fts_expr = " AND ".join('"' + t.replace('"', '""') + '"*' for t in tokens[:8])
-            use_fts = True
-        else:
-            like = f"%{q.lower()}%"
-            where.append("(LOWER(text) LIKE ? OR LOWER(author_username) LIKE ? OR LOWER(urls) LIKE ? OR LOWER(hashtags) LIKE ?)")
-            args.extend([like, like, like, like])
-    sort = "ASC" if str(filters.get("sort") or "newest").lower() == "oldest" else "DESC"
+        args.append(f'%"{category}"%')
+    where_sql = " AND ".join(where)
+    order = _ORDER.get(str(filters.get("sort") or "newest").lower(), _ORDER["newest"])
     conn = connect()
     try:
-        if use_fts:
-            fts_where = where + ["id IN (SELECT post_id FROM x_posts_fts WHERE x_posts_fts MATCH ?)"]
-            fts_args = args + [fts_expr]
-            where_sql = " AND ".join(fts_where)
-            try:
-                total = conn.execute(f"SELECT COUNT(*) AS c FROM x_posts WHERE {where_sql}", fts_args).fetchone()["c"]
-                rows = conn.execute(
-                    f"SELECT * FROM x_posts WHERE {where_sql} ORDER BY published_at {sort} LIMIT ? OFFSET ?",
-                    fts_args + [page_size, (page - 1) * page_size],
-                ).fetchall()
-            except sqlite3.OperationalError:
-                like = f"%{q.lower()}%"
-                fb_where = where + ["(LOWER(text) LIKE ? OR LOWER(author_username) LIKE ? OR LOWER(urls) LIKE ? OR LOWER(hashtags) LIKE ?)"]
-                fb_args = args + [like, like, like, like]
-                where_sql = " AND ".join(fb_where)
-                total = conn.execute(f"SELECT COUNT(*) AS c FROM x_posts WHERE {where_sql}", fb_args).fetchone()["c"]
-                rows = conn.execute(
-                    f"SELECT * FROM x_posts WHERE {where_sql} ORDER BY published_at {sort} LIMIT ? OFFSET ?",
-                    fb_args + [page_size, (page - 1) * page_size],
-                ).fetchall()
-        else:
-            where_sql = " AND ".join(where)
-            total = conn.execute(f"SELECT COUNT(*) AS c FROM x_posts WHERE {where_sql}", args).fetchone()["c"]
-            rows = conn.execute(
-                f"SELECT * FROM x_posts WHERE {where_sql} ORDER BY published_at {sort} LIMIT ? OFFSET ?",
-                args + [page_size, (page - 1) * page_size],
-            ).fetchall()
+        total = conn.execute(f"SELECT COUNT(*) AS c FROM x_posts WHERE {where_sql}", args).fetchone()["c"]
+        rows = conn.execute(
+            f"SELECT * FROM x_posts WHERE {where_sql} ORDER BY {order}, id LIMIT ? OFFSET ?",
+            args + [page_size, (page - 1) * page_size],
+        ).fetchall()
         accounts = [_row_account(r) for r in conn.execute("SELECT * FROM x_accounts ORDER BY enabled DESC, username ASC").fetchall()]
         stats = _stats(conn, start, end)
         entities_by_post = _batch_post_entities(conn, [r["id"] for r in rows])
         posts = [_row_post(r, conn, preloaded_entities=entities_by_post.get(r["id"], {})) for r in rows]
-        categories = _category_counts(conn, start, end)
-        health = _health(accounts)
+        categories = _category_counts(conn, where_all, args_all)
         return {
             "filters": {**filters, "range_start": start, "range_end": end},
             "stats": stats,
@@ -1100,14 +1288,54 @@ def dashboard(filters: dict | None = None) -> dict:
             "categories": categories,
             "posts": posts,
             "pagination": {"page": page, "page_size": page_size, "total": total, "pages": max(1, (int(total) + page_size - 1) // page_size)},
-            "health": health,
-            "collector": {
-                "mode": os.environ.get("MANTIS_X_PROVIDER") or DEFAULT_PROVIDER,
-                "label": PROVIDER_LABELS.get(normalize_provider(os.environ.get("MANTIS_X_PROVIDER")) or DEFAULT_PROVIDER, "TwitterAPI.io"),
-                "requires_key": provider_requires_key(normalize_provider(os.environ.get("MANTIS_X_PROVIDER")) or DEFAULT_PROVIDER),
-                "providers": [{"id": k, "label": v, "requires_key": provider_requires_key(k)} for k, v in PROVIDER_LABELS.items()],
-            },
+            "collection": _collection_status(conn, accounts),
         }
+    finally:
+        conn.close()
+
+
+STALE_HOURS = 48
+
+
+def lookup(value: str, limit: int = 100) -> dict:
+    """Stored posts that name a value, for IOC Search. It reads the local database and collects nothing.
+
+    match is "exact" when the value was extracted from the post as an indicator, tag or account, and "text" when only the words occur in it.
+    """
+    init_db()
+    raw = _defang_to_plain(str(value or "").strip())
+    conn = connect()
+    try:
+        about = conn.execute("SELECT COUNT(*) AS n, MIN(published_at) AS first, MAX(published_at) AS last, MAX(collected_at) AS collected FROM x_posts").fetchone()
+        accounts = conn.execute("SELECT COUNT(*) AS n, SUM(enabled) AS active, MAX(last_successful_check_at) AS checked FROM x_accounts").fetchone()
+        exact: dict[str, list[dict]] = {}
+        text: list[str] = []
+        if raw:
+            spellings = list(dict.fromkeys([raw, raw.lower(), raw.upper(), raw.rstrip("/"), f"#{raw}", f"#{raw.lower()}", f"@{raw}", f"@{raw.lower()}"]))
+            for row in conn.execute(f"SELECT post_id, kind, value FROM x_post_entities WHERE value IN ({','.join('?' * len(spellings))})", spellings):
+                exact.setdefault(row["post_id"], []).append({"kind": row["kind"], "value": row["value"]})
+            words = [w for word in raw.split()[:8] if (w := " ".join(re.findall(r"\w+", word)))]
+            if words:
+                try:
+                    text = [r[0] for r in conn.execute("SELECT post_id FROM x_posts_fts WHERE x_posts_fts MATCH ?", (" AND ".join(f'"{w}"' for w in words),)) if r[0] not in exact]
+                except sqlite3.Error:
+                    text = []
+        ids, rows = [*exact, *text], []
+        for at in range(0, len(ids), 500):
+            part = ids[at:at + 500]
+            rows += conn.execute(f"SELECT id, source_post_id, author_username, author_display_name, published_at, collected_at, text, media, post_url, is_reply, is_repost, is_quote, categories FROM x_posts WHERE id IN ({','.join('?' * len(part))})", part).fetchall()
+        rows.sort(key=lambda r: (r["id"] in exact, r["published_at"]), reverse=True)
+        shown = rows[:limit]
+        entities = _batch_post_entities(conn, [r["id"] for r in shown])
+        posts = [{"id": r["id"], "source_post_id": r["source_post_id"], "author_username": r["author_username"], "author_display_name": r["author_display_name"] or r["author_username"],
+                  "published_at": r["published_at"], "collected_at": r["collected_at"], "text": r["text"], "post_url": r["post_url"], "media_count": len(_loads(r["media"], []) or []),
+                  "is_reply": bool(r["is_reply"]), "is_repost": bool(r["is_repost"]), "is_quote": bool(r["is_quote"]), "categories": _loads(r["categories"], []),
+                  "entities": entities.get(r["id"], {}), "match": "exact" if r["id"] in exact else "text", "matched": exact.get(r["id"], [])} for r in shown]
+        checked = max(accounts["checked"] or "", about["collected"] or "")
+        run = _load_state(conn, "last_run")
+        return {"query": value, "posts": posts, "total": len(rows), "exact_total": len(exact), "pagination": {"total": len(rows), "page": 1, "page_size": limit},
+                "collection": {"running": collection_run(), "last_run": {k: run[k] for k in ("status", "finished_at", "error") if run.get(k)}},
+                "dataset": dataset(checked, about["n"], STALE_HOURS, first_post=about["first"], last_post=about["last"], accounts=accounts["n"], accounts_active=accounts["active"])}
     finally:
         conn.close()
 
@@ -1138,7 +1366,22 @@ def _row_post(row: sqlite3.Row, conn: sqlite3.Connection, preloaded_entities: di
         media = _media_from_raw_metadata(raw_metadata)
     else:
         media = _dedupe_media_items(media)
+    urls = _loads(row["urls"], [])
+    shown = presentation(row["text"], urls, entities, bool(media))
+    quoted_raw = raw_metadata.get("quoted_tweet") if isinstance(raw_metadata.get("quoted_tweet"), dict) else None
+    quoted_post = None
+    if quoted_raw:
+        q_author = quoted_raw.get("author") if isinstance(quoted_raw.get("author"), dict) else {}
+        q_user = str(quoted_raw.get("author_username") or q_author.get("userName") or q_author.get("username") or "").lstrip("@")
+        q_text = str(quoted_raw.get("text") or "")
+        q_id = str(quoted_raw.get("id") or row["quoted_post_id"] or "")
+        if q_user or q_text or q_id:
+            quoted_post = {"id": q_id, "author_username": q_user, "text": q_text[:1000]}
+    conversation_id = str(raw_metadata.get("conversation_id") or raw_metadata.get("conversationId") or "")
     return {
+        **shown,
+        "local_image": _local_image_url(f"post-{row['source_post_id']}"),
+        "local_avatar": _local_image_url(f"avatar-{row['author_username'].lower()}"),
         "id": row["id"],
         "source": row["source"],
         "source_post_id": row["source_post_id"],
@@ -1149,14 +1392,18 @@ def _row_post(row: sqlite3.Row, conn: sqlite3.Connection, preloaded_entities: di
         "published_at": row["published_at"],
         "collected_at": row["collected_at"],
         "text": row["text"],
-        "urls": _loads(row["urls"], []),
+        "urls": urls,
         "hashtags": _loads(row["hashtags"], []),
         "mentions": _loads(row["mentions"], []),
         "media": media,
         "post_url": row["post_url"],
         "is_reply": bool(row["is_reply"]),
-        "is_repost": bool(row["is_repost"]),
+        "is_repost": bool(row["is_repost"] or shown["repost_of"]),
         "is_quote": bool(row["is_quote"]),
+        "reply_to": str(row["reply_to"] or ""),
+        "quoted_post_id": str(row["quoted_post_id"] or ""),
+        "quoted_post": quoted_post,
+        "conversation_id": conversation_id,
         "metrics": raw_metadata.get("metrics") if isinstance(raw_metadata.get("metrics"), dict) else {},
         "categories": _loads(row["categories"], []),
         "entities": entities,
@@ -1289,30 +1536,28 @@ def _stats(conn: sqlite3.Connection, start: str, end: str) -> dict:
     posts_today = conn.execute("SELECT COUNT(*) AS c FROM x_posts WHERE published_at >= ?", (today_start,)).fetchone()["c"]
     def count_kind(kind: str) -> int:
         return conn.execute(
-            "SELECT COUNT(DISTINCT post_id || ':' || value) AS c FROM x_post_entities WHERE kind = ? AND post_id IN (SELECT id FROM x_posts WHERE published_at >= ? AND published_at < ?)",
+            "SELECT COUNT(DISTINCT value) AS c FROM x_post_entities WHERE kind = ? AND post_id IN (SELECT id FROM x_posts WHERE published_at >= ? AND published_at < ?)",
             (kind, start, end),
         ).fetchone()["c"]
+    kinds = {name: count_kind(kind) for name, kind in (("urls", "url"), ("domains", "domain"), ("ips", "ip"), ("hashes", "hash"), ("cves", "cve"))}
     return {
         "monitored_accounts": total_accounts,
         "active_accounts": active_accounts,
         "posts_today": posts_today,
         "total_posts": total_posts,
         "range_posts": posts_range,
-        "urls": count_kind("url"),
-        "domains": count_kind("domain"),
-        "ips": count_kind("ip"),
-        "hashes": count_kind("hash"),
-        "cves": count_kind("cve"),
+        **kinds,
+        "indicators": sum(kinds[name] for name in ("domains", "ips", "hashes", "cves")),
     }
 
 
-def _category_counts(conn: sqlite3.Connection, start: str, end: str) -> list[dict]:
-    rows = conn.execute("SELECT categories FROM x_posts WHERE published_at >= ? AND published_at < ?", (start, end)).fetchall()
+def _category_counts(conn: sqlite3.Connection, where_sql: str, args: list[Any]) -> list[dict]:
+    rows = conn.execute(f"SELECT categories FROM x_posts WHERE {where_sql}", args).fetchall()
     counts: dict[str, int] = {"all": len(rows)}
     for row in rows:
         for cat in _loads(row["categories"], []):
             counts[cat] = counts.get(cat, 0) + 1
-    order = ["all", "threat-intel", "malware", "vulnerabilities", "infrastructure", "campaigns", "ransomware", "news"]
+    order = ["all", "threat-intel", "malware", "vulnerabilities", "infrastructure", "campaigns", "ransomware", "news", "promotional"]
     return [{"id": key, "label": _category_label(key), "count": int(counts.get(key, 0))} for key in order]
 
 
@@ -1325,55 +1570,44 @@ def _category_label(key: str) -> str:
         "infrastructure": "Infrastructure",
         "campaigns": "Campaigns",
         "ransomware": "Ransomware",
-        "news": "News",
+        "news": "Other",
+        "promotional": "Promotional",
     }.get(key, key.title())
 
 
-def _health(accounts: list[dict]) -> list[dict]:
-    if not accounts:
-        return [{"ok": False, "label": "Watchlist", "status": "empty", "detail": "No monitored X accounts configured."}]
-    failing = [a for a in accounts if a["collection_status"] in {"provider_error", "unavailable", "private", "renamed"}]
-    provider_failing = [a for a in failing if a["collection_status"] == "provider_error"]
-    account_failing = [a for a in failing if a["collection_status"] != "provider_error"]
-    timeouts = [a for a in accounts if a["collection_status"] == "timeout"]
-    collecting = [a for a in accounts if a["collection_status"] == "collecting"]
-    checked = [a for a in accounts if a["last_checked_at"]]
-    successful = [a for a in accounts if a["last_successful_check_at"]]
-    last_check = max([a["last_checked_at"] for a in checked] or [""])
-    recent_results = sum(a.get("last_result_count", 0) for a in accounts if a.get("last_checked_at") == last_check)
-    if collecting:
-        sync_status = "collecting"
-    elif failing or timeouts:
-        sync_status = "partial"
-    elif successful:
-        sync_status = "ready"
-    else:
-        sync_status = "not tested"
-    health = [
-        {"ok": True, "label": "Accounts", "status": f"{sum(1 for a in accounts if a['enabled'])} active", "detail": f"{len(accounts)} monitored accounts."},
-        {"ok": not failing and not collecting, "label": "Timeline Sync", "status": sync_status, "detail": "Direct X account timeline collection. Key presence alone does not prove provider reachability."},
-        {"ok": bool(checked), "label": "Last Check", "status": (last_check or "never")[:16].replace("T", " "), "detail": "Manual refresh collects recent posts when a Twitter/X API key is configured."},
-        {"ok": True, "label": "New Posts", "status": str(recent_results), "detail": "In-window posts from the most recent account check timestamp."},
-    ]
-    if timeouts:
-        health.append({
-            "ok": True,
-            "label": "Timeouts",
-            "status": str(len(timeouts)),
-            "detail": f"Latest timeout on @{timeouts[0]['username']}: {timeouts[0]['collection_error']}",
-        })
-    if provider_failing:
-        health.append({
-            "ok": False,
-            "label": "Provider Errors",
-            "status": f"{len(provider_failing)} request{'s' if len(provider_failing) != 1 else ''}",
-            "detail": provider_failing[0]["collection_error"] or f"Latest provider error while checking @{provider_failing[0]['username']}.",
-        })
-    if account_failing:
-        health.append({
-            "ok": False,
-            "label": "Account Errors",
-            "status": f"{len(account_failing)} account",
-            "detail": f"@{account_failing[0]['username']}: {account_failing[0]['collection_error']}",
-        })
-    return health
+def _recent(at: str) -> bool:
+    """An older outcome says nothing about the provider or the accounts today."""
+    checked = _parse_time(at)
+    return bool(checked) and datetime.now(timezone.utc) - datetime.fromisoformat(checked.replace("Z", "+00:00")) < timedelta(hours=STALE_HOURS)
+
+
+def _collection_status(conn: sqlite3.Connection, accounts: list[dict]) -> dict:
+    """What the collector really did. Whether a key is configured is known only to the browser."""
+    active = [a for a in accounts if a["enabled"]]
+    successes = [a["last_successful_check_at"] for a in accounts if a["last_successful_check_at"]]
+    problems = [a for a in active if a["collection_status"] in {"provider_error", "unavailable", "private", "timeout"}]
+    providers = {}
+    for provider, label in PROVIDER_LABELS.items():
+        state = _load_state(conn, f"provider:{provider}")
+        if not state and provider == DEFAULT_PROVIDER and successes:
+            state = {"state": "ok", "message": "", "at": max(successes)}
+        kind = state.get("state") or "untested"
+        providers[provider] = {"label": label, "state": kind, "checked_at": state.get("at", ""), "current": _recent(state.get("at", "")),
+                               "message": PROVIDER_ADVICE.get(kind, "").format(label=label)}
+    last_success = max(successes, default="")
+    running = collection_run()
+    return {
+        "activity": "running" if running else "never" if not last_success else "recent" if _recent(last_success) else "historical",
+        "newest_post_at": conn.execute("SELECT MAX(published_at) FROM x_posts").fetchone()[0] or "",
+        "labels_outdated": labels_outdated(conn),
+        "providers": providers,
+        "default_provider": normalize_provider(os.environ.get("MANTIS_X_PROVIDER")) or DEFAULT_PROVIDER,
+        "accounts": {"active": len(active), "paused": len(accounts) - len(active), "due": len(_due_accounts(conn)),
+                     "checked": sum(1 for a in active if a["last_successful_check_at"]),
+                     "never_checked": sum(1 for a in active if not a["last_successful_check_at"]), "failing": len(problems)},
+        "last_success_at": last_success,
+        "last_attempt_at": max([a["last_checked_at"] for a in accounts] + [p["checked_at"] for p in providers.values()], default=""),
+        "last_run": _load_state(conn, "last_run"),
+        "running": running,
+        "problems": [{"username": a["username"], "status": a["collection_status"], "error": a["collection_error"], "checked_at": a["last_checked_at"]} for a in problems[:20]],
+    }

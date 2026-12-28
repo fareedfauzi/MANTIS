@@ -1,0 +1,295 @@
+"""aem.db: tables, access to organization profiles, and the audit log.
+
+Each row belongs to one organization. Every function that reads or changes one takes the profile from `organization()`,
+which is the only place that decides who may open it.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List
+
+import data_safety
+import ioc_identity
+
+DB = Path(data_safety.DATA_DIR) / "aem.db"
+LEVELS = ("critical", "high", "medium", "low")
+_ready: set = set()
+_ready_lock = threading.Lock()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS aem_organizations (
+    id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL, owner_name TEXT NOT NULL DEFAULT '', name TEXT NOT NULL,
+    aliases TEXT NOT NULL DEFAULT '[]', sector TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', regions TEXT NOT NULL DEFAULT '[]',
+    domains TEXT NOT NULL DEFAULT '[]', networks TEXT NOT NULL DEFAULT '[]', interests TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '',
+    is_lab INTEGER NOT NULL DEFAULT 0, is_shared INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    evaluated_at TEXT NOT NULL DEFAULT '', correlated_at TEXT NOT NULL DEFAULT '', run_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS aem_audit_log (  -- without a foreign key: the note about a deletion must stay
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, user_id TEXT NOT NULL, username TEXT NOT NULL, action TEXT NOT NULL, entity TEXT NOT NULL,
+    entity_id INTEGER, details TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aem_assets (
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, type TEXT NOT NULL, value TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+    origin TEXT NOT NULL, approval TEXT NOT NULL, criticality TEXT NOT NULL DEFAULT 'medium', exposure TEXT NOT NULL DEFAULT 'unknown', platform TEXT NOT NULL DEFAULT '',
+    shared_network INTEGER NOT NULL DEFAULT 0, owner TEXT NOT NULL DEFAULT '', discovered_by TEXT NOT NULL DEFAULT '', first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+    UNIQUE(org_id, type, value)
+);
+CREATE TABLE IF NOT EXISTS aem_relations (
+    org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, left_id INTEGER NOT NULL REFERENCES aem_assets(id) ON DELETE CASCADE,
+    right_id INTEGER NOT NULL REFERENCES aem_assets(id) ON DELETE CASCADE, kind TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY(left_id, right_id, kind)
+);
+CREATE TABLE IF NOT EXISTS aem_imports (
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, format TEXT NOT NULL, filename TEXT NOT NULL, sha256 TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '', imported_by TEXT NOT NULL, imported_at TEXT NOT NULL, stats TEXT NOT NULL DEFAULT '{}', UNIQUE(org_id, format, sha256, target)
+);
+CREATE TABLE IF NOT EXISTS aem_observations (  -- never changed after it was written
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, asset_id INTEGER REFERENCES aem_assets(id) ON DELETE CASCADE,
+    import_id INTEGER REFERENCES aem_imports(id) ON DELETE SET NULL, source TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, details TEXT NOT NULL DEFAULT '{}',
+    observed_at TEXT NOT NULL, recorded_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aem_services (
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, asset_id INTEGER NOT NULL REFERENCES aem_assets(id) ON DELETE CASCADE,
+    protocol TEXT NOT NULL, port INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', product TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', confidence INTEGER,
+    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, UNIQUE(asset_id, protocol, port)
+);
+CREATE TABLE IF NOT EXISTS aem_technologies (  -- one row for each source, so that a difference between sources stays visible
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, asset_id INTEGER REFERENCES aem_assets(id) ON DELETE CASCADE,
+    vendor TEXT NOT NULL DEFAULT '', product TEXT NOT NULL, product_key TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', cpe TEXT NOT NULL DEFAULT '', ecosystem TEXT NOT NULL DEFAULT '',
+    origin TEXT NOT NULL, source TEXT NOT NULL, conflict INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0, observation_id INTEGER, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS aem_technology_once ON aem_technologies(org_id, COALESCE(asset_id, 0), product_key, origin, source);
+CREATE TABLE IF NOT EXISTS aem_applicability (
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, asset_id INTEGER REFERENCES aem_assets(id) ON DELETE CASCADE,
+    technology_id INTEGER REFERENCES aem_technologies(id) ON DELETE CASCADE, cve TEXT NOT NULL, state TEXT NOT NULL, basis TEXT NOT NULL DEFAULT '[]',
+    override_state TEXT NOT NULL DEFAULT '', justification TEXT NOT NULL DEFAULT '', override_note TEXT NOT NULL DEFAULT '', override_by TEXT NOT NULL DEFAULT '', override_version TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '[]', evaluated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS aem_applicability_once ON aem_applicability(org_id, COALESCE(asset_id, 0), COALESCE(technology_id, 0), cve);
+CREATE TABLE IF NOT EXISTS aem_findings (
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, asset_id INTEGER REFERENCES aem_assets(id) ON DELETE CASCADE,
+    category TEXT NOT NULL, cve TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'medium', port INTEGER, dedup_key TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'new', dismissal_reason TEXT NOT NULL DEFAULT '', reopen_count INTEGER NOT NULL DEFAULT 0, not_observed INTEGER NOT NULL DEFAULT 0,
+    recommended_action TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '', due_date TEXT NOT NULL DEFAULT '', accepted_until TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '[]', first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, closed_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL,
+    UNIQUE(org_id, dedup_key)
+);
+CREATE TABLE IF NOT EXISTS aem_finding_sources (  -- the name a tool gives to the finding
+    org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, finding_id INTEGER NOT NULL REFERENCES aem_findings(id) ON DELETE CASCADE,
+    tool TEXT NOT NULL, fingerprint TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY(org_id, tool, fingerprint)
+);
+CREATE TABLE IF NOT EXISTS aem_finding_history (
+    id INTEGER PRIMARY KEY, finding_id INTEGER NOT NULL REFERENCES aem_findings(id) ON DELETE CASCADE, username TEXT NOT NULL, field TEXT NOT NULL,
+    old_value TEXT NOT NULL DEFAULT '', new_value TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', changed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aem_relevance (
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, source TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL,
+    url TEXT NOT NULL DEFAULT '', published_at TEXT NOT NULL DEFAULT '', tier INTEGER NOT NULL, matches TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', note TEXT NOT NULL DEFAULT '',
+    reviewed_by TEXT NOT NULL DEFAULT '', reviewed_at TEXT NOT NULL DEFAULT '', changed INTEGER NOT NULL DEFAULT 0, finding_id INTEGER REFERENCES aem_findings(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(org_id, source, ref)
+);
+CREATE TABLE IF NOT EXISTS aem_catalog (  -- descriptions of public checks, the same for every profile
+    source TEXT NOT NULL, name TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL DEFAULT '', categories TEXT NOT NULL DEFAULT '[]', cve TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', imported_at TEXT NOT NULL, PRIMARY KEY(source, name)
+);
+CREATE INDEX IF NOT EXISTS aem_audit_org ON aem_audit_log(org_id, id);
+CREATE INDEX IF NOT EXISTS aem_observation_asset ON aem_observations(asset_id, id);
+CREATE INDEX IF NOT EXISTS aem_technology_asset ON aem_technologies(asset_id);
+CREATE INDEX IF NOT EXISTS aem_applicability_cve ON aem_applicability(org_id, cve);
+CREATE INDEX IF NOT EXISTS aem_finding_asset ON aem_findings(org_id, asset_id);
+CREATE INDEX IF NOT EXISTS aem_history_finding ON aem_finding_history(finding_id);
+CREATE INDEX IF NOT EXISTS aem_catalog_cve ON aem_catalog(cve);
+"""
+
+
+class NotFound(LookupError):
+    """The record does not exist, or the person may not know that it does."""
+
+
+class NotAllowed(PermissionError):
+    pass
+
+
+class Conflict(ValueError):
+    """The change contradicts the present state."""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def moment(value: Any) -> str:
+    """A time in UTC as text that sorts by time. Empty when the value is not a date."""
+    text = str(value or "").strip()
+    try:
+        when = datetime.fromtimestamp(int(text), timezone.utc) if re.fullmatch(r"\d{9,10}", text) else datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", text.replace("Z", "+00:00")))
+    except (ValueError, OverflowError, OSError):
+        return ""
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def seen_at(value: Any) -> str:
+    """The time a file states for an observation. A time in the future cannot be right and would hide later changes."""
+    return min(moment(value) or now(), now())
+
+
+def age_days(stamp: str) -> float:
+    stamp = moment(stamp)
+    return (datetime.now(timezone.utc) - datetime.fromisoformat(stamp)).total_seconds() / 86400 if stamp else 9999.0
+
+
+@contextmanager
+def connect(write: bool = False):
+    path = str(DB)
+    db = sqlite3.connect(path, timeout=60)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA foreign_keys=ON")
+        if path not in _ready:
+            with _ready_lock:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.executescript(SCHEMA)
+                _ready.add(path)
+        with db:
+            if write:  # taken first, so that what is read cannot change before it is saved
+                db.execute("BEGIN IMMEDIATE")
+            yield db
+    finally:
+        db.close()
+
+
+def loads(row: sqlite3.Row | Dict[str, Any], *fields: str) -> Dict[str, Any]:
+    out = dict(row)
+    for field in fields:
+        out[field] = json.loads(out[field] or "null")
+    return out
+
+
+def audit(db: sqlite3.Connection, org_id: int, user: Dict[str, Any], action: str, entity: str, entity_id: int | None = None, **details: Any) -> None:
+    """`details` holds names, counts and states. Never file content or evidence."""
+    db.execute("INSERT INTO aem_audit_log(org_id, user_id, username, action, entity, entity_id, details, created_at) VALUES(?,?,?,?,?,?,?,?)",
+               (org_id, str(user.get("id") or ""), user_name(user), action, entity, entity_id, json.dumps(details), now()))
+
+
+def user_name(user: Dict[str, Any]) -> str:
+    return str(user.get("username") or user.get("id") or "")
+
+
+# ---- Organization profiles ----
+_ORG_LISTS = ("aliases", "regions", "domains", "networks", "interests")
+# Registries sell names below these endings, so an entry would cover other organizations too.
+_SHARED_ENDINGS = re.compile(r"(?:co|com|net|org|gov|ac|edu|go|or|ne|gob|gouv)\.[a-z]{2}|(?:github|gitlab|netlify|vercel|web|firebaseapp|azurewebsites|cloudfront|herokuapp|blogspot|pages|workers)\.(?:io|app|net|com|dev)")
+
+
+def _is_admin(user: Dict[str, Any]) -> bool:
+    return str(user.get("role") or "").lower() == "admin"
+
+
+def _may_manage(org: sqlite3.Row, user: Dict[str, Any]) -> bool:
+    return org["owner_id"] == str(user.get("id") or "") or _is_admin(user)
+
+
+def organization(db: sqlite3.Connection, org_id: int, user: Dict[str, Any], manage: bool = False) -> Dict[str, Any]:
+    """The profile, for its owner, for administrators, and for everybody when it is shared. Only the first two may change or delete the profile itself."""
+    row = db.execute("SELECT * FROM aem_organizations WHERE id=?", (org_id,)).fetchone()
+    if not row or not (row["is_shared"] or _may_manage(row, user)):
+        raise NotFound("This organization profile does not exist.")
+    if manage and not _may_manage(row, user):
+        raise NotAllowed("Only the owner or an administrator can change this profile.")
+    return {**loads(row, *_ORG_LISTS, "run_json"), "can_manage": _may_manage(row, user)}
+
+
+def organizations(user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    with connect() as db:
+        rows = db.execute("SELECT id FROM aem_organizations WHERE owner_id=? OR is_shared=1 OR ? ORDER BY name COLLATE NOCASE", (str(user.get("id") or ""), _is_admin(user))).fetchall()
+        return [organization(db, r["id"], user) for r in rows]
+
+
+def _texts(values: Iterable[Any], limit: int = 200) -> List[str]:
+    out = list(dict.fromkeys(text for v in values or [] if (text := re.sub(r"\s+", " ", str(v)).strip())))
+    if len(out) > limit or any(len(t) > 200 for t in out):
+        raise ValueError(f"A list can hold {limit} entries of up to 200 characters.")
+    return out
+
+
+def _scope_domain(value: str) -> str:
+    _, _, domain = ioc_identity.normalize(value.removeprefix("*."), "domain")
+    if domain.count(".") < 1 or _SHARED_ENDINGS.fullmatch(domain):
+        raise ValueError(f'"{value}" is shared by many organizations. Enter the domain of this organization.')
+    return domain
+
+
+def _scope_network(value: str) -> str:
+    try:
+        network = ipaddress.ip_network(value.strip(), strict=False)
+    except ValueError as exc:
+        raise ValueError(f'"{value}" is not an IP address or network such as 203.0.113.0/28.') from exc
+    if network.prefixlen < (8 if network.version == 4 else 19):
+        raise ValueError(f'"{value}" is too large for one organization.')
+    return str(network)
+
+
+def clean_organization(data: Dict[str, Any]) -> Dict[str, Any]:
+    name = re.sub(r"\s+", " ", str(data.get("name") or "")).strip()
+    if not 2 <= len(name) <= 200:
+        raise ValueError("Enter a name of 2 to 200 characters.")
+    lists = {field: _texts(data.get(field)) for field in _ORG_LISTS}
+    lists["domains"] = list(dict.fromkeys(_scope_domain(v) for v in lists["domains"]))
+    lists["networks"] = list(dict.fromkeys(_scope_network(v) for v in lists["networks"]))
+    return {"name": name, "sector": str(data.get("sector") or "").strip()[:120], "country": str(data.get("country") or "").strip()[:120], "notes": str(data.get("notes") or "")[:10000],
+            "is_lab": int(bool(data.get("is_lab"))), "is_shared": int(bool(data.get("is_shared"))), **{k: json.dumps(v) for k, v in lists.items()}}
+
+
+def save_organization(data: Dict[str, Any], user: Dict[str, Any], org_id: int | None = None) -> Dict[str, Any]:
+    clean, stamp = clean_organization(data), now()
+    with connect(write=True) as db:
+        if org_id is None:
+            fields = {**clean, "owner_id": str(user.get("id") or ""), "owner_name": user_name(user), "created_at": stamp, "updated_at": stamp}
+            org_id = db.execute(f"INSERT INTO aem_organizations({','.join(fields)}) VALUES({','.join('?' * len(fields))})", tuple(fields.values())).lastrowid
+            audit(db, org_id, user, "created", "organization", org_id, name=clean["name"])
+        else:
+            organization(db, org_id, user, manage=True)
+            before = db.execute("SELECT * FROM aem_organizations WHERE id=?", (org_id,)).fetchone()
+            if data.get("expected") and data["expected"] != before["updated_at"]:
+                raise Conflict("Someone else changed this profile. Open it again before you save.")
+            changed = [k for k, v in clean.items() if before[k] != v]
+            if changed:
+                db.execute(f"UPDATE aem_organizations SET {','.join(f'{k}=?' for k in clean)}, updated_at=? WHERE id=?", (*clean.values(), stamp, org_id))
+                audit(db, org_id, user, "changed", "organization", org_id, fields=changed)
+        return organization(db, org_id, user)
+
+
+def delete_organization(org_id: int, user: Dict[str, Any]) -> None:
+    with connect(write=True) as db:
+        organization(db, org_id, user, manage=True)
+        db.execute("DELETE FROM aem_organizations WHERE id=?", (org_id,))
+        db.execute("DELETE FROM aem_audit_log WHERE org_id=?", (org_id,))  # its entries name the assets
+        audit(db, org_id, user, "deleted", "organization", org_id)
+
+
+def audit_log(org_id: int, user: Dict[str, Any], limit: int = 100, offset: int = 0) -> Dict[str, Any]:
+    with connect() as db:
+        organization(db, org_id, user)
+        rows = db.execute("SELECT id, username, action, entity, entity_id, details, created_at FROM aem_audit_log WHERE org_id=? ORDER BY id DESC LIMIT ? OFFSET ?", (org_id, limit, offset)).fetchall()
+        return {"items": [loads(r, "details") for r in rows], "total": db.execute("SELECT COUNT(*) FROM aem_audit_log WHERE org_id=?", (org_id,)).fetchone()[0]}
+
+
+def in_scope(org: Dict[str, Any], kind: str, value: str) -> bool:
+    """Whether the profile names the domain or network of an asset."""
+    host = host_of(value) if kind == "webapp" else value
+    try:
+        network = ipaddress.ip_network(host, strict=False)
+    except ValueError:
+        return any(host == d or host.endswith("." + d) for d in org["domains"])
+    return any(network.version == own.version and network.subnet_of(own) for own in map(ipaddress.ip_network, org["networks"]))
+
+
+def host_of(url: str) -> str:
+    match = re.match(r"(?i)(?:[a-z][a-z0-9+.-]*://)?(?:[^@/?#]*@)?(\[[0-9a-f:.]+\]|[^:/?#]+)", url.strip())
+    return match[1].strip("[]").lower() if match else ""

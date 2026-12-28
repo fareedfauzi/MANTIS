@@ -1,3 +1,4 @@
+import bisect
 import os
 import json
 import time
@@ -8,12 +9,15 @@ import urllib.error
 import urllib.parse
 import logging
 import zipfile
+import glob
 import gzip
 import io
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
 import startup_progress as progress
 import persistent_snapshot
+from local_dataset import dataset
 from typing import List, Dict, Any, Set, Tuple, Optional
 
 logger = logging.getLogger("mantis.pocindex")
@@ -27,6 +31,7 @@ CVEPROJECT_LIST = os.path.join(DATA_DIR, "CVEProject_list.json")
 CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 OFFICIAL_EPSS_URL = "https://epss.cyentia.com/epss_scores-current.csv.gz"
 EPSS_JSON_PATH = os.path.join(DATA_DIR, "epss.json")
+EPSS_META_PATH = os.path.join(DATA_DIR, "epss_meta.json")
 POC_FTS_DB_PATH = os.path.join(DATA_DIR, "poc_fts.db")
 OSV_API_BASE = "https://api.osv.dev/v1"
 OSV_BUCKET_BASE = "https://storage.googleapis.com/osv-vulnerabilities"
@@ -282,6 +287,26 @@ def cvss_severity(score: float, fallback: str = "UNKNOWN") -> str:
     return fallback or "UNKNOWN"
 
 
+def cvss_vector(value: Any) -> Tuple[float, str]:
+    """(score, version) of a CVE. PoCIndex lists [version, score, severity, vector, source, type]; earlier files held a number.
+    The newest CVSS version wins, and NVD's own rating within a version."""
+    if isinstance(value, (int, float, str)):
+        try:
+            return float(value), ""
+        except ValueError:
+            return 0.0, ""
+    best = (0.0, "")
+    rank: Tuple[float, bool] = (-1.0, False)
+    for row in value or []:
+        try:
+            key, score = (float(row[0]), len(row) > 5 and row[5] == "Primary"), float(row[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if score > 0 and key > rank:
+            rank, best = key, (score, str(row[0]))
+    return best
+
+
 def as_list(value: Any) -> List[Any]:
     if isinstance(value, list):
         return value
@@ -423,7 +448,18 @@ def normalize_osv_record(record: Dict[str, Any]) -> Dict[str, Any]:
             "repo": repos[0] if repos else "",
             "introduced": _osv_event_values(ranges, "introduced"),
             "fixed": _osv_event_values(ranges, "fixed"),
+            "ranges": [
+                {
+                    "type": str(r.get("type") or ""),
+                    "repo": str(r.get("repo") or ""),
+                    "events": [e for e in (r.get("events") or []) if isinstance(e, dict)],
+                }
+                for r in ranges
+                if isinstance(r, dict)
+            ],
+            "versions": [str(v) for v in versions],
             "versions_count": len(versions),
+            "versions_truncated": False,
         })
 
     references = []
@@ -433,17 +469,23 @@ def normalize_osv_record(record: Dict[str, Any]) -> Dict[str, Any]:
                 "type": ref.get("type") or "WEB",
                 "url": ref.get("url") or "",
             })
+    rec_id = str(record.get("id") or "")
+    withdrawn = str(record.get("withdrawn") or "")
     return {
         "found": True,
-        "id": record.get("id") or "",
+        "id": rec_id,
         "summary": record.get("summary") or "",
         "details": record.get("details") or "",
         "aliases": aliases[:16],
         "published": record.get("published") or "",
         "modified": record.get("modified") or "",
+        "withdrawn": withdrawn,
+        "is_withdrawn": bool(withdrawn),
+        "classification": "Source-reported malicious package advisory" if rec_id.startswith("MAL-") else "Vulnerability advisory",
         "severity": severities[:4],
-        "affected": affected[:12],
-        "references": references[:12],
+        "affected": affected,
+        "affected_total": len(affected),
+        "references": references[:16],
         "schema_version": record.get("schema_version") or "",
         "source": "OSV.dev",
     }
@@ -523,6 +565,277 @@ def _osv_snapshot_finish(namespace: str, key: str, data: Dict[str, Any]) -> Dict
     return data
 
 
+# ---- Index of malicious-package records ----
+# OSV publishes one line per record in modified_id.csv. The daily count already reads that file, so the
+# malicious records are kept at the same time: every page, total and filter then covers the whole dataset.
+OSV_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "osv_malicious.db")
+_osv_index_lock = threading.Lock()
+_osv_index_run: Dict[str, Any] = {}
+
+
+def _osv_index_connect(path: str = "") -> sqlite3.Connection:
+    conn = sqlite3.connect(path or OSV_INDEX_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _osv_index_write(rows: Any) -> None:
+    """Replaces the index with (modified, ecosystem, id) rows, in one step for readers."""
+    temp = f"{OSV_INDEX_PATH}.new"
+    if os.path.exists(temp):
+        os.remove(temp)
+    conn = _osv_index_connect(temp)
+    try:
+        conn.execute("CREATE TABLE packages (modified TEXT NOT NULL, ecosystem TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (id, ecosystem)) WITHOUT ROWID")
+        conn.executemany("INSERT OR IGNORE INTO packages VALUES (?, ?, ?)", rows)
+        conn.execute("CREATE INDEX idx_recent ON packages (modified DESC, id)")
+        conn.execute("CREATE INDEX idx_ecosystem ON packages (ecosystem, modified DESC, id)")
+        conn.commit()
+    finally:
+        conn.close()
+    with _osv_index_lock:
+        for attempt in range(20):
+            try:
+                os.replace(temp, OSV_INDEX_PATH)
+                return
+            except PermissionError:  # Windows: a reader still has the old file open
+                time.sleep(0.1)
+        logger.warning("The malicious package index is in use and was not replaced")
+
+
+def osv_index_status() -> Dict[str, Any]:
+    return {"ready": os.path.exists(OSV_INDEX_PATH), "running": bool(_osv_index_run), **_osv_index_run}
+
+
+def build_osv_index() -> None:
+    """Starts the first download of the index in the background."""
+    with _osv_index_lock:
+        if _osv_index_run:
+            return
+        _osv_index_run.update(done=0, total=0)
+
+    def run() -> None:
+        try:
+            get_osv_malicious_stats(force_refresh=True)
+        finally:
+            _osv_index_run.clear()
+    threading.Thread(target=run, daemon=True, name="osv-package-index").start()
+
+
+_OSV_SOURCE = re.compile(r"^## Source: *(\S+)[^\n]*\n", re.M)
+_OSV_NOTE = re.compile(r"\n*(?:---\s*\n)?_-= Per source details\..*?=-_\s*", re.S)
+_OSV_SOURCE_NAMES = {"ghsa-malware": "GitHub Advisory Database", "amazon-inspector": "Amazon Inspector", "ossf-package-analysis": "OpenSSF Package Analysis",
+                     "kam193": "Kam193", "checkmarx": "Checkmarx", "reversing-labs": "ReversingLabs", "google-open-source-security": "Google Open Source Security"}
+
+
+def osv_description(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The finding an advisory describes, and who reported it.
+
+    GitHub's malware entries all carry the same cleanup notice. It is not a finding, so it is left out here.
+    """
+    text = _OSV_NOTE.sub("\n\n", str(record.get("details") or "")).strip()
+    parts = _OSV_SOURCE.split(text)
+    findings, sources = [parts[0].strip()], []
+    for name, body in zip(parts[1::2], parts[2::2]):
+        sources.append(_OSV_SOURCE_NAMES.get(name, name.replace("-", " ").title()))
+        findings.append(body.strip())
+    findings = [re.split(r"\n\s*-{3,}\s*\n", f)[0].strip() for f in findings]  # labels such as "Category: MALICIOUS" follow the rule
+    findings = [f for f in findings if f and not f.startswith("Any computer that has this package installed or running should be considered fully compromised")]
+    summary = str(record.get("summary") or "").strip()
+    if not findings and summary and not re.match(r"malicious (code|package|dependency) in ", summary, re.I):
+        findings = [summary]
+    return {"finding": findings[0] if findings else "", "reported_by": list(dict.fromkeys(sources))}
+
+
+def _osv_package_row(record: Dict[str, Any], modified: str, ecosystem: str, ident: str, detail_status: str = "") -> Dict[str, Any]:
+    affected = [a for a in record.get("affected") or [] if isinstance(a, dict) and a.get("name")]
+    match = re.search(r"\bin (\S+) \(", str(record.get("summary") or ""))
+    first = affected[0] if affected else {}
+    explicit_versions = [str(v) for v in (first.get("versions") or []) if v]
+    count = first.get("versions_count") or len(explicit_versions)
+    whole = first.get("introduced") == ["0"] and not first.get("fixed") and not count
+    if whole:
+        versions_label = "All versions (range 0+)"
+    elif explicit_versions and count <= 3:
+        versions_label = ", ".join(explicit_versions[:3])
+    elif count:
+        versions_label = f"{count} version{'' if count == 1 else 's'}"
+    else:
+        versions_label = ""
+    withdrawn = str(record.get("withdrawn") or "")
+    rec_found = bool(record.get("found"))
+    status = detail_status or ("cached" if rec_found else "not_retrieved")
+    return {
+        "id": ident,
+        "ecosystem": ecosystem or first.get("ecosystem") or "",
+        "name": first.get("name") or (match.group(1) if match else ""),
+        "purl": first.get("purl") or "",
+        "affected_count": len(affected),
+        "affected_packages": [
+            {"name": a.get("name") or "", "ecosystem": a.get("ecosystem") or "", "purl": a.get("purl") or "", "versions_count": a.get("versions_count") or 0}
+            for a in affected[:10]
+        ],
+        "versions": versions_label,
+        "explicit_versions": explicit_versions[:10],
+        "versions_count": count,
+        "all_versions": whole,
+        "published": record.get("published") or "",
+        "modified": record.get("modified") or modified,
+        "withdrawn": withdrawn,
+        "is_withdrawn": bool(withdrawn),
+        "classification": record.get("classification") or ("Source-reported malicious package advisory" if str(ident).startswith("MAL-") else "Vulnerability advisory"),
+        "aliases": record.get("aliases") or [],
+        "available": rec_found,
+        "detail_status": status,
+        **osv_description(record),
+    }
+
+
+def _osv_package_ids(name: str) -> List[str]:
+    """IDs of the malicious records of exactly this package name, in any large registry."""
+    def ask(ecosystem: str) -> List[str]:
+        try:
+            data = _http_json(f"{OSV_API_BASE}/query", payload={"package": {"name": name, "ecosystem": ecosystem}}, timeout=10)
+            return [str(v.get("id")) for v in data.get("vulns") or [] if str(v.get("id")).startswith("MAL-")]
+        except Exception as exc:
+            logger.info("OSV package lookup failed for %s: %s", ecosystem, type(exc).__name__)
+            return []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [i for ids in pool.map(ask, OSV_DEFAULT_ECOSYSTEMS[:8]) for i in ids]
+
+
+def stored_malicious_packages() -> List[Dict[str, Any]]:
+    """Packages of the malicious-package advisories already stored on this computer. Sends no request."""
+    found = []
+    for path in glob.glob(os.path.join(persistent_snapshot.DATA_DIR, "osv_vulnerabilities", "latest", "*.json")):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                record = json.load(handle).get("data") or {}
+        except (OSError, ValueError):
+            continue
+        if str(record.get("id") or "").startswith("MAL-"):
+            found += [{"id": record["id"], "name": str(a.get("name") or ""), "ecosystem": str(a.get("ecosystem") or ""), "all_versions": "0" in (a.get("introduced") or []), "published": str(record.get("published") or "")}
+                      for a in record.get("affected") or [] if isinstance(a, dict) and a.get("name")]
+    return found
+
+
+def _osv_known_ids(text: str) -> List[str]:
+    """IDs of advisories already stored on this computer whose name, ecosystem, alias, PURL, or text contains the search words."""
+    folder = os.path.join(persistent_snapshot.DATA_DIR, "osv_vulnerabilities", "latest")
+    if not _osv_known.get("at") or time.time() - _osv_known["at"] > 300:
+        records = {}
+        for path in glob.glob(os.path.join(folder, "*.json")):
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    record = json.load(handle).get("data") or {}
+            except (OSError, ValueError):
+                continue
+            rec_id = str(record.get("id") or "")
+            if rec_id.startswith("MAL-"):
+                names = " ".join(f"{a.get('name') or ''} {a.get('ecosystem') or ''} {a.get('purl') or ''}" for a in record.get("affected") or [] if isinstance(a, dict))
+                aliases = " ".join(str(a) for a in record.get("aliases") or [])
+                records[rec_id] = f"{rec_id} {names} {aliases} {osv_description(record)['finding']}".lower()
+        _osv_known.update(at=time.time(), records=records)
+    return [ident for ident, body in _osv_known["records"].items() if text in body]
+
+
+_osv_known: Dict[str, Any] = {}
+
+
+def _load_cached_osv_record(ident: str) -> Dict[str, Any]:
+    """Read a locally cached OSV advisory without making any outbound HTTP request."""
+    snap = persistent_snapshot.load("osv_vulnerabilities", {"id": ident})
+    data = (snap or {}).get("data") if isinstance(snap, dict) else None
+    if isinstance(data, dict) and data.get("id"):
+        return data
+    return {}
+
+
+def query_malicious_packages(
+    q: str = "",
+    ecosystem: str = "",
+    limit: int = 25,
+    offset: int = 0,
+    sort: str = "modified_desc",
+    include_withdrawn: bool = True,
+    live_lookup: bool = False,
+) -> Dict[str, Any]:
+    """Local-first page of malicious-package records. Sends no outbound OSV requests unless live_lookup=True."""
+    if not os.path.exists(OSV_INDEX_PATH):
+        if live_lookup:
+            build_osv_index()
+        return {"index": osv_index_status(), "items": [], "total": 0, "indexed": 0, "ecosystems": [], "search_mode": "live" if live_lookup else "local", "updated_at": ""}
+    q, limit, offset = (q or "").strip(), max(1, min(limit, 100)), max(0, offset)
+    where, args = [], []
+    if q:
+        if re.fullmatch(r"MAL-[\d-]*", q, re.I):
+            where.append("id LIKE ?")
+            args.append(f"{q.upper()}%")
+        else:
+            local_ids = _osv_known_ids(q.lower())
+            live_ids = _osv_package_ids(q) if live_lookup else []
+            ids = list(dict.fromkeys(live_ids + local_ids))[:900]
+            if ids:
+                where.append(f"(id IN ({','.join('?' * len(ids))}) OR id LIKE ?)")
+                args += ids + [f"%{q}%"]
+            else:
+                where.append("id LIKE ?")
+                args.append(f"%{q}%")
+    clause = f" WHERE {' AND '.join(where)}" if where else ""
+    with _osv_index_lock:
+        conn = _osv_index_connect()
+        try:
+            counts = {r[0]: r[1] for r in conn.execute(f"SELECT ecosystem, COUNT(*) FROM packages{clause} GROUP BY ecosystem", args)}
+            indexed = conn.execute("SELECT COUNT(*) FROM packages").fetchone()[0]
+            if ecosystem:
+                where.append("ecosystem = ?")
+                args.append(ecosystem)
+            clause = f" WHERE {' AND '.join(where)}" if where else ""
+            order_sql = "id DESC" if sort == "id_desc" else "modified DESC, id"
+            rows = [tuple(r) for r in conn.execute(f"SELECT modified, ecosystem, id FROM packages{clause} ORDER BY {order_sql} LIMIT ? OFFSET ?", args + [limit, offset])]
+        finally:
+            conn.close()
+
+    def detail(row: Tuple[str, str, str]) -> Dict[str, Any]:
+        modified, eco, ident = row
+        record = _load_cached_osv_record(ident)
+        if record.get("found"):
+            stale = bool(modified and str(record.get("modified") or "")[:19] < modified[:19])
+            if stale and live_lookup:
+                refreshed = query_osv_vulnerability(ident, force_refresh=True)
+                if refreshed.get("found"):
+                    return _osv_package_row(refreshed, modified, eco, ident, detail_status="live")
+            return _osv_package_row(record, modified, eco, ident, detail_status="stale" if stale else "cached")
+        if live_lookup:
+            refreshed = query_osv_vulnerability(ident, force_refresh=True)
+            return _osv_package_row(refreshed, modified, eco, ident, detail_status="live" if refreshed.get("found") else "unavailable")
+        return _osv_package_row({}, modified, eco, ident, detail_status="not_retrieved")
+
+    if live_lookup:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            items = list(pool.map(detail, rows))
+    else:
+        items = [detail(r) for r in rows]
+
+    if not include_withdrawn:
+        items = [it for it in items if not it.get("is_withdrawn")]
+    if sort == "published_desc":
+        items.sort(key=lambda x: str(x.get("published") or ""), reverse=True)
+    elif sort == "name_asc":
+        items.sort(key=lambda x: str(x.get("name") or x.get("id") or "").lower())
+
+    stats = (persistent_snapshot.load("osv_malicious_stats", {"key": "malicious_stats"}) or {}).get("data") or {}
+    return {
+        "index": osv_index_status(),
+        "items": items,
+        "total": counts.get(ecosystem, 0) if ecosystem else sum(counts.values()),
+        "indexed": indexed,
+        "ecosystems": [{"value": k, "count": n} for k, n in sorted(counts.items(), key=lambda x: -x[1])],
+        "updated_at": stats.get("last_modified") or "",
+        "search_mode": "live" if live_lookup else "local",
+    }
+
+
 def get_osv_malicious_stats(force_refresh: bool = False) -> Dict[str, Any]:
     cache_key = "malicious_stats"
     cached = state.get("osv_cache", {}).get(cache_key)
@@ -535,14 +848,26 @@ def get_osv_malicious_stats(force_refresh: bool = False) -> Dict[str, Any]:
     total_records = 0
     malicious_records = 0
     last_modified = ""
+    rows = []
     try:
         req = urllib.request.Request(_osv_recent_csv_url(), headers={'User-Agent': 'MANTIS'})
         with urllib.request.urlopen(req, timeout=90) as response:
             last_modified = response.headers.get("Last-Modified") or ""
+            read = 0
+            if _osv_index_run:
+                _osv_index_run["total"] = int(response.headers.get("Content-Length") or 0)
             for raw in response:
                 total_records += 1
                 if b",MAL-" in raw or b"/MAL-" in raw:
-                    malicious_records += 1
+                    row = _parse_osv_recent_line(raw.decode("utf-8", errors="replace"))
+                    if row.get("id", "").startswith("MAL-"):
+                        rows.append((row["modified"], row["ecosystem"], row["id"]))
+                read += len(raw)
+                if _osv_index_run and total_records % 20000 == 0:
+                    _osv_index_run["done"] = read
+        malicious_records = len({row[1:] for row in rows})
+        if rows:
+            _osv_index_write(rows)
         data = {
             "malicious_packages": malicious_records,
             "total_records": total_records,
@@ -888,15 +1213,10 @@ def finalize_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
             sources.add(field.upper())
     entry["_sources"] = sources
 
-    cve_meta = state.get("metadata", {}).get(cve, {})
-    cvss_val = cve_meta.get("cvss")
-    cvss_score = entry.get("_cvss", 0.0) or 0.0
-    if cvss_val is not None:
-        try:
-            cvss_score = float(cvss_val)
-        except Exception:
-            pass
+    cvss_score, version = cvss_vector(state.get("metadata", {}).get(cve, {}).get("cvss"))
+    cvss_score = cvss_score or entry.get("_cvss", 0.0) or 0.0
     entry["_cvss"] = cvss_score
+    entry["cvss"], entry["cvss_version"] = cvss_score or None, version or entry.get("cvss_version") or ""
 
     if cvss_score > 0:
         entry["severity"] = cvss_severity(cvss_score)
@@ -910,6 +1230,9 @@ def finalize_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
                 entry["severity"] = str(nuclei_rating).upper()
         else:
             entry["severity"] = entry.get("severity") or "UNKNOWN"
+
+    if entry["severity"] not in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):  # "NONE" or a typing mistake in a template
+        entry["severity"] = {"HIGHT": "HIGH", "CRETICAL": "CRITICAL"}.get(entry["severity"], "UNKNOWN")
 
     epss_entry = state.get("epss", {}).get(cve)
     if epss_entry:
@@ -1061,8 +1384,16 @@ def sync_official_epss(force: bool = False) -> bool:
 
         f = gzip.GzipFile(fileobj=io.BytesIO(gz_bytes))
         epss_map = {}
+        epss_meta = {}
         for line in f.read().decode("utf-8", errors="ignore").splitlines():
-            if line.startswith("CVE-"):
+            if line.startswith("#"):
+                for token in line.lstrip("#").split(","):
+                    if ":" in token:
+                        k, v = token.split(":", 1)
+                        k, v = k.strip().lower(), v.strip()
+                        if k in ("model_version", "score_date") and v:
+                            epss_meta[k] = v
+            elif line.startswith("CVE-"):
                 parts = line.split(",")
                 if len(parts) >= 3:
                     try:
@@ -1077,6 +1408,13 @@ def sync_official_epss(force: bool = False) -> bool:
                 os.remove(EPSS_JSON_PATH)
             os.rename(tmp_path, EPSS_JSON_PATH)
             state["epss"] = epss_map
+            if epss_meta:
+                state["epss_meta"] = epss_meta
+                try:
+                    with open(EPSS_META_PATH, "w", encoding="utf-8") as meta_out:
+                        json.dump(epss_meta, meta_out)
+                except OSError:
+                    pass
             logger.info("PoC Index: successfully indexed %d official EPSS scores.", len(epss_map))
             return True
         return False
@@ -1174,14 +1512,7 @@ def _legacy_prepare_dataset(raw: List[Dict[str, Any]]):
         entry["_sources"] = sources
         
         # Determine severity based on CVSS score
-        cvss_score = 0.0
-        if "metadata" in state and cve in state["metadata"]:
-            cvss_val = state["metadata"][cve].get("cvss")
-            if cvss_val is not None:
-                try:
-                    cvss_score = float(cvss_val)
-                except:
-                    pass
+        cvss_score, _ = cvss_vector(state.get("metadata", {}).get(cve, {}).get("cvss"))
         entry["_cvss"] = cvss_score
         
         if cvss_score >= 9.0:
@@ -1368,6 +1699,16 @@ def ensure_pocindex_loaded() -> bool:
     return bool(state.get("ready"))
 
 
+def wait_until_loaded(seconds: float) -> bool:
+    """Loads the disk cache, or waits while the startup task is loading it."""
+    end = time.monotonic() + seconds
+    while not ensure_pocindex_loaded():
+        if not _load_lock.locked() or time.monotonic() > end:
+            return bool(state.get("ready"))
+        time.sleep(0.5)
+    return True
+
+
 def _download_worker():
     """
     Background worker that:
@@ -1524,9 +1865,14 @@ def search_poc(query: str, severity_filter: list = None, source_filter: list = N
     terms = query.lower().split() if query else []
     matching_cves = None
     clean_q = (query or "").strip()
+    # The index holds groups of three characters, so shorter words are checked in the text of its results.
+    short_terms = [t for t in terms if len(t) < 3]
 
+    if re.fullmatch(r"cve-\d{4}-\d{4,}", clean_q.lower()):
+        # A complete CVE ID also names the longer IDs that start with it, as before.
+        matching_cves = {e["cve"] for e in _by_cve_prefix(clean_q.upper())}
     # Accelerate keyword search with SQLite FTS5 trigram index when available
-    if terms and len(clean_q) >= 3 and os.path.exists(POC_FTS_DB_PATH):
+    elif terms and len(clean_q) >= 3 and os.path.exists(POC_FTS_DB_PATH):
         try:
             conn = sqlite3.connect(POC_FTS_DB_PATH)
             escaped_terms = ['"' + t.replace('"', '""') + '"' for t in terms if len(t) >= 3]
@@ -1543,11 +1889,10 @@ def search_poc(query: str, severity_filter: list = None, source_filter: list = N
 
     results = []
 
-    for entry in state["dataset"]:
+    # Only the entries that the index found, in the order of the dataset.
+    entries = state["dataset"] if matching_cves is None else sorted((_by_cve()[c] for c in matching_cves if c in _by_cve()), key=lambda e: e["_position"])
+    for entry in entries:
         cve = entry["cve"]
-
-        if matching_cves is not None and cve not in matching_cves:
-            continue
 
         if kev_only and cve not in state["kev"]:
             continue
@@ -1569,10 +1914,10 @@ def search_poc(query: str, severity_filter: list = None, source_filter: list = N
                 else:
                     continue
 
-        if matching_cves is None and terms:
+        if terms and (matching_cves is None or short_terms):
             text = entry["_cveText"] + " " + entry["_descText"] + " " + entry["_titleText"] + " " + poc_text(entry)
             match = True
-            for t in terms:
+            for t in terms if matching_cves is None else short_terms:
                 if t not in text:
                     match = False
                     break
@@ -1582,11 +1927,13 @@ def search_poc(query: str, severity_filter: list = None, source_filter: list = N
         results.append(entry)
         
     if sort_by == "NEWEST":
-        results.sort(key=lambda x: (x.get("_year", 0), x.get("_num", 0)), reverse=True)
+        results.sort(key=lambda x: (str(x.get("published") or "")[:10], x.get("_year", 0), x.get("_num", 0)), reverse=True)
     elif sort_by == "POCS":
         results.sort(key=lambda x: (len(x.get("_allLinks", [])), x.get("_year", 0), x.get("_num", 0)), reverse=True)
     elif sort_by == "EPSS":
         results.sort(key=lambda x: (x.get("epss", 0.0) or 0.0, x.get("epss_percentile", 0.0) or 0.0, x.get("_year", 0), x.get("_num", 0)), reverse=True)
+    elif sort_by == "CVSS":
+        results.sort(key=lambda x: (float(x.get("cvss") or 0.0), float(x.get("epss") or 0.0), x.get("_year", 0), x.get("_num", 0)), reverse=True)
 
     page_items = results[offset : offset + limit]
     # Annotate matching CVEs with independent NetAPI honeypot telemetry (never overwrites CVSS/EPSS/KEV)
@@ -1594,23 +1941,20 @@ def search_poc(query: str, severity_filter: list = None, source_filter: list = N
         import netapi_service
         cve_ids = [str(e.get("cve") or "").upper() for e in page_items if e.get("cve")]
         activity_map = netapi_service.get_cve_activity_map(cve_ids)
-        if activity_map:
-            enriched = []
-            for e in page_items:
-                cid = str(e.get("cve") or "").upper()
-                if cid in activity_map:
-                    copy_e = dict(e)
-                    copy_e["netapi_honeypot"] = activity_map[cid]
-                    enriched.append(copy_e)
-                else:
-                    enriched.append(e)
-            page_items = enriched
     except Exception:
-        pass
+        activity_map = {}
+
+    cleaned = []
+    for e in page_items:
+        row = {k: v for k, v in e.items() if not k.startswith("_")}
+        cid = str(row.get("cve") or "").upper()
+        if cid in activity_map:
+            row["netapi_honeypot"] = activity_map[cid]
+        cleaned.append(row)
 
     return {
         "total": len(results),
-        "results": page_items
+        "results": cleaned
     }
 
 
@@ -1618,7 +1962,15 @@ def get_trending(limit: int = 20):
     if not state["ready"]:
         ensure_pocindex_loaded()
     if not state["ready"]: return []
-    return state["trending"][:limit]
+    known = {entry["cve"]: entry for entry in state.get("dataset") or []}
+    out = []
+    for item in state["trending"][:limit]:
+        entry = known.get(str(item.get("cve") or "").upper()) or {}
+        extra = {key: entry[key] for key in ("severity", "cvss", "cvss_version", "epss", "epss_percentile", "published", "kev_date_added") if entry.get(key)}
+        # The repository text describes the tool, so the CVE keeps its own description.
+        out.append({**{k: v for k, v in item.items() if not k.startswith("_")}, **extra, "desc_cve": entry.get("desc") or "",
+                    **{f: entry.get(f) or [] for f in POC_FIELDS}})
+    return out
 
 
 def get_cve_by_id(cve_id: str) -> Optional[Dict[str, Any]]:
@@ -1627,27 +1979,118 @@ def get_cve_by_id(cve_id: str) -> Optional[Dict[str, Any]]:
     cve_norm = (cve_id or "").strip().upper()
     if not cve_norm:
         return None
-    for entry in (state.get("dataset") or []):
-        if entry.get("cve", "").upper() == cve_norm:
-            return entry
-    return None
+    return _by_cve().get(cve_norm)
+
+
+_CVE_KEYS: Dict[str, Any] = {"dataset": None, "by_cve": {}, "sorted": []}
+
+
+def _by_cve() -> Dict[str, Dict[str, Any]]:
+    """Entries by CVE ID, built once for each loaded dataset."""
+    rows = state.get("dataset") or []
+    if _CVE_KEYS["dataset"] is not rows or len(_CVE_KEYS["by_cve"]) > len(rows):
+        found: Dict[str, Dict[str, Any]] = {}
+        for position, entry in enumerate(rows):
+            entry["_position"] = position
+            found.setdefault(entry.get("cve", "").upper(), entry)
+        _CVE_KEYS.update(dataset=rows, by_cve=found, sorted=sorted(found))
+    return _CVE_KEYS["by_cve"]
+
+
+def _by_cve_prefix(cve: str) -> List[Dict[str, Any]]:
+    found, keys = _by_cve(), _CVE_KEYS["sorted"]
+    at = bisect.bisect_left(keys, cve)
+    out = []
+    while at < len(keys) and keys[at].startswith(cve):
+        out.append(found[keys[at]])
+        at += 1
+    return out
+
+
+STALE_HOURS = 72
+_LOOKUP_FIELDS = ("cve", "title", "desc", "severity", "cvss", "cvss_version", "epss", "epss_percentile", "kev", "kev_date_added", "kev_due_date", "kev_vendor_project", "kev_product", "kev_vulnerability_name",
+                  "kev_required_action", "kev_known_ransomware_campaign_use", "kev_cwes", "kev_sources", "vendor", "product", "published", "modified", "updated", "cwe", "cwes", "references", "advisories", "netapi_honeypot")
+
+
+def lookup(query: str, limit: int = 100) -> Dict[str, Any]:
+    """Local vulnerability records for IOC Search. It never downloads, and it does not wait for a dataset that is still being read."""
+    names = ("CVE_list", "trending_poc", "kev")
+    present = all(os.path.exists(os.path.join(DATA_DIR, f"{name}.json")) for name in names)
+    if not state.get("ready") and present:
+        if not _load_lock.locked():
+            threading.Thread(target=ensure_pocindex_loaded, daemon=True, name="pocindex-lookup-load").start()
+        end = time.monotonic() + 1.5
+        while not state.get("ready") and time.monotonic() < end:
+            time.sleep(0.05)
+    if not state.get("ready"):
+        syncing = _sync_status.get("state") == "syncing"
+        return {"query": query, "total": 0, "results": [], "dataset": dataset(state="initializing" if present or syncing else "empty")}
+    clean = (query or "").strip()
+    out = search_poc(clean, limit=limit, offset=0, sort_by="NEWEST") if clean else {"total": 0, "results": []}
+    wanted, results = clean.upper(), []
+    for entry in out["results"]:
+        links = {field: [u for u in entry.get(field) or [] if isinstance(u, str)][:20] for field in POC_FIELDS if entry.get(field)}
+        row = {k: entry[k] for k in _LOOKUP_FIELDS if entry.get(k) not in (None, "", [], {})}
+        row["public_research"] = links
+        row["public_research_total"] = len(entry_links(entry))
+        title_hay = " ".join(str(x) for x in (entry.get("title") or "", entry.get("vendor") or "", entry.get("product") or "")).lower()
+        row["matched_on"] = "CVE ID" if entry["cve"] == wanted else "Part of a CVE ID" if wanted in entry["cve"] else "Title, vendor or product" if all(t in title_hay for t in clean.lower().split()) else "Description or link"
+        results.append(row)
+    results.sort(key=lambda r: r["matched_on"] != "CVE ID")
+    changed = max((os.path.getmtime(p) for name in names if os.path.exists(p := os.path.join(DATA_DIR, f"{name}.json"))), default=0)
+    return {"query": query, "total": out["total"], "results": results,
+            "dataset": dataset(changed, len(state["dataset"]), STALE_HOURS, syncing=_sync_status.get("state") == "syncing" or None)}
+
+
+def _epss_metadata() -> Dict[str, str]:
+    meta = dict(state.get("epss_meta") or {})
+    if not meta and os.path.exists(EPSS_META_PATH):
+        loaded = load_json_path(EPSS_META_PATH, {})
+        if isinstance(loaded, dict):
+            meta = {str(k): str(v) for k, v in loaded.items() if v}
+    if not meta.get("score_date") and os.path.exists(EPSS_JSON_PATH):
+        try:
+            meta["score_date"] = time.strftime("%Y-%m-%d", time.gmtime(os.path.getmtime(EPSS_JSON_PATH)))
+        except OSError:
+            pass
+    return meta
+
 
 def get_stats():
     if not state["ready"]:
         ensure_pocindex_loaded()
     if not state["ready"]: return {}
-    actual_total = len(state.get("dataset") or [])
+    dataset = state.get("dataset") or []
+    actual_total = len(dataset)
+    epss_meta = _epss_metadata()
+    epss_date = epss_meta.get("score_date", "")
+    epss_model = epss_meta.get("model_version", "")
+    epss_source = "FIRST.org / Cyentia EPSS" + (f" ({epss_model})" if epss_model else "")
+    dataset_mtime = max(
+        (os.path.getmtime(p) for p in (
+            os.path.join(DATA_DIR, "CVE_list.json"),
+            os.path.join(DATA_DIR, "cisa_kev.json"),
+            CVEPROJECT_LIST,
+            EPSS_JSON_PATH,
+        ) if os.path.exists(p)),
+        default=0,
+    )
+    dataset_updated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(dataset_mtime)) if dataset_mtime else ""
     return {
         "total_cves": actual_total or (state["index_meta"].get("total_cves", 0) if state["index_meta"] else 0),
-        "with_pocs": state["index_meta"].get("with_pocs", 0) if state["index_meta"] else 0,
+        "with_pocs": sum(1 for entry in dataset if entry_links(entry)),
         "kev_count": len(state["kev"]),
         "kev_source": "CISA KEV + PoCIndex KEV" if state.get("cisa_kev_meta") else "PoCIndex KEV",
         "kev_catalog_version": (state.get("cisa_kev_meta") or {}).get("catalogVersion", ""),
         "kev_date_released": (state.get("cisa_kev_meta") or {}).get("dateReleased", ""),
         "cveproject_loaded": bool(state.get("cveproject_meta")),
         "cveproject_tag": (state.get("cveproject_meta") or {}).get("tag", ""),
-        "epss_count": len(state.get("epss") or {}),
-        "epss_source": "FIRST.org / Cyentia EPSS v2026.06"
+        "epss_count": sum(1 for entry in dataset if entry.get("epss")),
+        "severity_count": sum(1 for entry in dataset if entry.get("severity") != "UNKNOWN"),
+        "epss_source": epss_source,
+        "epss_date": epss_date,
+        "epss_model_version": epss_model,
+        "dataset_updated_at": dataset_updated_at,
     }
 
 

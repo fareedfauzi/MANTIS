@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import uuid
 import zlib
@@ -23,9 +25,12 @@ from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
+import deployment_config
 from deployment_config import DATA_DIR
 from sample_similarity import extract, scoring, vt
 from sample_similarity.scoring import FUNCTION_LIKE_KINDS
+
+SIM_EXTRACT_TIMEOUT = float(os.environ.get("MANTIS_SIM_EXTRACT_TIMEOUT", "90"))
 
 # MANTIS_SIMILARITY_DB lets tests use a scratch database; production uses DATA_DIR.
 DB_PATH = os.environ.get("MANTIS_SIMILARITY_DB") or os.path.join(DATA_DIR, "sample_similarity.db")
@@ -120,10 +125,57 @@ def init_db(path: Optional[str] = None, *, force: bool = False) -> None:
         conn = _connect(target)
         try:
             conn.executescript(SCHEMA)
+            # Additive ownership / visibility columns for Team Server isolation (SIM-02)
+            fam_cols = {r[1] for r in conn.execute("PRAGMA table_info(families)").fetchall()}
+            if "owner_id" not in fam_cols:
+                conn.execute("ALTER TABLE families ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''")
+            if "visibility" not in fam_cols:
+                conn.execute("ALTER TABLE families ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'")
+            comp_cols = {r[1] for r in conn.execute("PRAGMA table_info(comparisons)").fetchall()}
+            if "owner_id" not in comp_cols:
+                conn.execute("ALTER TABLE comparisons ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''")
+            vt_cols = {r[1] for r in conn.execute("PRAGMA table_info(vt_snapshots)").fetchall()}
+            if "key_scope" not in vt_cols:
+                conn.execute("ALTER TABLE vt_snapshots ADD COLUMN key_scope TEXT NOT NULL DEFAULT ''")
             conn.commit()
             _INITIALIZED_PATHS.add(target)
         finally:
             conn.close()
+
+
+def _is_admin(actor: Optional[dict]) -> bool:
+    if not deployment_config.is_server_mode():
+        return True
+    return bool(actor and str(actor.get("role") or "").lower() == "admin")
+
+
+def _actor_id(actor: Optional[dict]) -> str:
+    if not deployment_config.is_server_mode():
+        return ""
+    if not actor:
+        return ""
+    return str(actor.get("id") or actor.get("username") or "").strip()
+
+
+def _can_read_family(row, actor: Optional[dict]) -> bool:
+    if not deployment_config.is_server_mode():
+        return True
+    if _is_admin(actor):
+        return True
+    uid = _actor_id(actor)
+    owner = str(row["owner_id"] or "") if "owner_id" in row.keys() else ""
+    vis = str(row["visibility"] or "private") if "visibility" in row.keys() else "private"
+    return (owner != "" and owner == uid) or vis == "shared"
+
+
+def _can_mutate_family(row, actor: Optional[dict]) -> bool:
+    if not deployment_config.is_server_mode():
+        return True
+    if _is_admin(actor):
+        return True
+    uid = _actor_id(actor)
+    owner = str(row["owner_id"] or "") if "owner_id" in row.keys() else ""
+    return owner != "" and owner == uid
 
 
 def _db() -> sqlite3.Connection:
@@ -226,23 +278,26 @@ def _family_summary(conn, row) -> dict:
     }
 
 
-def list_families() -> dict:
+def list_families(actor: Optional[dict] = None) -> dict:
     with _LOCK:
         conn = _db()
         try:
             rows = conn.execute("SELECT * FROM families ORDER BY LOWER(name)").fetchall()
-            return {"families": [_family_summary(conn, r) for r in rows]}
+            visible = [r for r in rows if _can_read_family(r, actor)]
+            return {"families": [_family_summary(conn, r) for r in visible]}
         finally:
             conn.close()
 
 
-def get_family(family_id: int) -> dict:
+def get_family(family_id: int, actor: Optional[dict] = None) -> dict:
     with _LOCK:
         conn = _db()
         try:
             row = _family_row(conn, family_id)
             if not row:
                 raise LookupError("Family not found")
+            if not _can_read_family(row, actor):
+                raise PermissionError("Not authorized to view this family")
             out = _family_summary(conn, row)
             samples = conn.execute(
                 "SELECT id, sha256, md5, file_name, file_type, file_size, entropy, packer, tlsh, extractor_version, summary, added_at "
@@ -275,8 +330,10 @@ def _clean_name(name: str) -> str:
     return name
 
 
-def create_family(name: str, description: str = "") -> dict:
+def create_family(name: str, description: str = "", actor: Optional[dict] = None, visibility: str = "private") -> dict:
     name = _clean_name(name)
+    vis = "shared" if (visibility == "shared" and _is_admin(actor)) else "private"
+    owner = _actor_id(actor)
     with _LOCK:
         conn = _db()
         try:
@@ -284,22 +341,24 @@ def create_family(name: str, description: str = "") -> dict:
                 raise ValueError("A family with this name already exists")
             now = _now()
             cur = conn.execute(
-                "INSERT INTO families(name, description, created_at, updated_at) VALUES (?,?,?,?)",
-                (name, (description or "").strip()[:500], now, now),
+                "INSERT INTO families(name, description, created_at, updated_at, owner_id, visibility) VALUES (?,?,?,?,?,?)",
+                (name, (description or "").strip()[:500], now, now, owner, vis),
             )
             conn.commit()
-            return get_family(cur.lastrowid)
+            return get_family(cur.lastrowid, actor=actor)
         finally:
             conn.close()
 
 
-def update_family(family_id: int, name: Optional[str], description: Optional[str]) -> dict:
+def update_family(family_id: int, name: Optional[str], description: Optional[str], actor: Optional[dict] = None) -> dict:
     with _LOCK:
         conn = _db()
         try:
             row = _family_row(conn, family_id)
             if not row:
                 raise LookupError("Family not found")
+            if not _can_mutate_family(row, actor):
+                raise PermissionError("Not authorized to modify this family")
             new_name = _clean_name(name) if name is not None else row["name"]
             if new_name.lower() != row["name"].lower() and conn.execute(
                 "SELECT 1 FROM families WHERE name=? AND id<>?", (new_name, family_id)
@@ -309,18 +368,20 @@ def update_family(family_id: int, name: Optional[str], description: Optional[str
             conn.execute("UPDATE families SET name=?, description=?, updated_at=? WHERE id=?",
                          (new_name, new_desc, _now(), family_id))
             conn.commit()
-            return get_family(family_id)
+            return get_family(family_id, actor=actor)
         finally:
             conn.close()
 
 
-def delete_family(family_id: int) -> dict:
+def delete_family(family_id: int, actor: Optional[dict] = None) -> dict:
     with _LOCK:
         conn = _db()
         try:
             row = _family_row(conn, family_id)
             if not row:
                 raise LookupError("Family not found")
+            if not _can_mutate_family(row, actor):
+                raise PermissionError("Not authorized to delete this family")
             conn.execute("DELETE FROM families WHERE id=?", (family_id,))
             conn.commit()
             return {"deleted": True, "name": row["name"]}
@@ -328,16 +389,21 @@ def delete_family(family_id: int) -> dict:
             conn.close()
 
 
-def delete_sample(family_id: int, sample_id: int) -> dict:
+def delete_sample(family_id: int, sample_id: int, actor: Optional[dict] = None) -> dict:
     with _LOCK:
         conn = _db()
         try:
+            row = _family_row(conn, family_id)
+            if not row:
+                raise LookupError("Family not found")
+            if not _can_mutate_family(row, actor):
+                raise PermissionError("Not authorized to modify samples in this family")
             cur = conn.execute("DELETE FROM family_samples WHERE id=? AND family_id=?", (sample_id, family_id))
             if cur.rowcount == 0:
                 raise LookupError("Sample not found in this family")
             _rebuild_profile(conn, family_id)
             conn.commit()
-            return get_family(family_id)
+            return get_family(family_id, actor=actor)
         finally:
             conn.close()
 
@@ -365,41 +431,55 @@ def _job_new(kind: str, meta: dict) -> dict:
     return job
 
 
-def get_job(job_id: str) -> dict:
+def get_job(job_id: str, actor: Optional[dict] = None) -> dict:
     with _LOCK:
         job = _JOBS.get(job_id)
         if not job:
             raise LookupError("Job not found")
+        if deployment_config.is_server_mode() and not _is_admin(actor):
+            if str(job.get("_owner_id") or "") != _actor_id(actor):
+                raise PermissionError("Not authorized to view this job")
         return {k: v for k, v in job.items() if not k.startswith("_")}
 
 
-def _analyse_file(path: str, name: str, use_floss: bool = True) -> dict:
-    with open(path, "rb") as fh:
-        data = fh.read()
-    if not data:
-        raise ValueError("File is empty")
-    feats = extract.extract_features(data, name)
-    if use_floss:
-        fl = extract.floss_strings(data)
-        feats["floss_strings"] = fl["strings"]
-        feats["floss"] = {"status": fl["status"], "count": fl["count"], "truncated": fl.get("truncated", False)}
-        feats["statuses"]["floss"] = fl["status"]
-    else:
-        feats["floss_strings"] = []
-        feats["floss"] = {"status": "off", "count": 0}
-        feats["statuses"]["floss"] = "off"
-    return feats
+def _analyse_file(path: str, name: str, use_floss: bool = True, timeout: Optional[float] = None) -> dict:
+    """Run static feature extraction inside a bounded, isolated subprocess (SIM-01).
 
-
-def _attach_vt(conn, feats: dict, use_vt: bool) -> dict:
-    """Look up VirusTotal by hash (cached) and attach the labels as a profile feature.
-
-    Returns a status dict shown beside the result. Never raises: a VT problem
-    must not stop the local analysis.
+    Never executes the uploaded binary. Kills the worker if it exceeds timeout or crashes.
     """
+    if not os.path.isfile(path) or os.path.getsize(path) == 0:
+        raise ValueError("File is empty")
+    backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = os.environ.copy()
+    env["PYTHONPATH"] = backend_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    limit = SIM_EXTRACT_TIMEOUT if timeout is None else float(timeout)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "sample_similarity._worker", path, name, "1" if use_floss else "0"],
+            capture_output=True,
+            text=True,
+            timeout=limit,
+            cwd=backend_dir,
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Static feature extraction timed out after {limit:.0f}s") from exc
+    if proc.returncode != 0:
+        err = (proc.stderr or "").strip().splitlines()
+        detail = err[-1][:200] if err else f"Worker exited with code {proc.returncode}"
+        raise RuntimeError(f"Feature extraction failed safely: {detail}")
+    try:
+        return json.loads(proc.stdout)
+    except Exception as exc:
+        raise RuntimeError("Feature extraction worker returned invalid output") from exc
+
+
+def _attach_vt(conn, feats: dict, use_vt: bool, actor: Optional[dict] = None) -> dict:
+    """Look up VirusTotal by hash (key-scoped cache) and attach labels as a profile feature."""
     if not use_vt:
         return {"status": "off"}
-    key = vt.resolve_key()
+    uid = _actor_id(actor) if actor else None
+    key = vt.resolve_key(user_id=uid)
     if not key:
         feats["vt_items"] = []
         return {"status": "no_key"}
@@ -445,42 +525,37 @@ def _store_sample(conn, family_id: int, feats: dict) -> str:
     return "added"
 
 
-def start_ingest(family_id: int, files: List[tuple], use_vt: bool = False) -> dict:
+def start_ingest(family_id: int, files: List[tuple], use_vt: bool = False, actor: Optional[dict] = None) -> dict:
     """files: list of (display_name, temp_path). Temp files are deleted after analysis."""
     with _LOCK:
         conn = _db()
         try:
-            if not _family_row(conn, family_id):
+            row = _family_row(conn, family_id)
+            if not row:
                 raise LookupError("Family not found")
+            if not _can_mutate_family(row, actor):
+                raise PermissionError("Not authorized to add samples to this family")
         finally:
             conn.close()
-    job = _job_new("ingest", {"family_id": family_id, "total": len(files), "message": "Analysing samples"})
-    threading.Thread(target=_run_ingest, args=(job["id"], files, use_vt), daemon=True).start()
+    job = _job_new("ingest", {"family_id": family_id, "total": len(files), "message": "Analysing samples", "_owner_id": _actor_id(actor)})
+    threading.Thread(target=_run_ingest, args=(job["id"], files, use_vt, actor), daemon=True).start()
     return {"job_id": job["id"]}
 
 
 def _has_comparable_content(feats: dict) -> bool:
-    """False when extraction found nothing to compare against.
-
-    A file of the wrong type (or a truncated one) still extracts "successfully"
-    with every feature empty. Storing it would count as a family member, which
-    makes shared items look less rare and weakens every later comparison.
-    """
-    if feats.get("strings") or feats.get("imports") or feats.get("code_functions"):
+    if feats.get("strings") or feats.get("imports") or (feats.get("code") or {}).get("function_hashes"):
         return True
     if (feats.get("go") or {}).get("names") or (feats.get("lang") or {}).get("names"):
         return True
     return bool(feats.get("py_modules") or feats.get("py_symbols"))
 
 
-def _run_ingest(job_id: str, files: List[tuple], use_vt: bool = False) -> None:
+def _run_ingest(job_id: str, files: List[tuple], use_vt: bool = False, actor: Optional[dict] = None) -> None:
     _set(job_id, status="running")
     conn = _db()
     added = 0
     try:
         for index, (name, path) in enumerate(files, 1):
-            # Large native and Go binaries take tens of seconds here; say which
-            # file is running so the UI does not look stuck.
             _set(job_id, message=f"Analysing {index} of {len(files)}: {name}")
             item = {"file": name, "status": "", "message": ""}
             try:
@@ -490,7 +565,7 @@ def _run_ingest(job_id: str, files: List[tuple], use_vt: bool = False) -> None:
                     item["message"] = f"Nothing to compare in this file (detected as {feats['file_type']})"
                     _append_item(job_id, item)
                     continue
-                item["vt"] = _attach_vt(conn, feats, use_vt)
+                item["vt"] = _attach_vt(conn, feats, use_vt, actor=actor)
                 with _LOCK:
                     result = _store_sample(conn, _job_family(job_id), feats)
                     conn.commit()
@@ -552,33 +627,34 @@ def _remove(path: str) -> None:
             pass
 
 
-def start_compare(name: str, path: str, use_vt: bool = False) -> dict:
-    job = _job_new("compare", {"total": 1, "message": "Analysing the sample (large Go and Mach-O files take a minute)"})
-    threading.Thread(target=_run_compare, args=(job["id"], name, path, use_vt), daemon=True).start()
+def start_compare(name: str, path: str, use_vt: bool = False, actor: Optional[dict] = None) -> dict:
+    job = _job_new("compare", {"total": 1, "message": "Analysing the sample (large Go and Mach-O files take a minute)", "_owner_id": _actor_id(actor)})
+    threading.Thread(target=_run_compare, args=(job["id"], name, path, use_vt, actor), daemon=True).start()
     return {"job_id": job["id"]}
 
 
-def _run_compare(job_id: str, name: str, path: str, use_vt: bool = False) -> None:
+def _run_compare(job_id: str, name: str, path: str, use_vt: bool = False, actor: Optional[dict] = None) -> None:
     _set(job_id, status="running")
     try:
         feats = _analyse_file(path, name)
         with _LOCK:
             vt_conn = _db()
             try:
-                vt_status = _attach_vt(vt_conn, feats, use_vt)
+                vt_status = _attach_vt(vt_conn, feats, use_vt, actor=actor)
             finally:
                 vt_conn.close()
-        result = compare_features(feats)
+        result = compare_features(feats, actor=actor)
         result["vt"] = vt_status
+        owner = _actor_id(actor)
         with _LOCK:
             conn = _db()
             try:
                 conn.execute(
-                    "INSERT INTO comparisons(created_at, file_name, sha256, file_type, best_family, best_label, best_score, result) "
-                    "VALUES (?,?,?,?,?,?,?,?)",
+                    "INSERT INTO comparisons(created_at, file_name, sha256, file_type, best_family, best_label, best_score, result, owner_id) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
                     (_now(), name, feats["sha256"], feats["file_type"],
                      (result.get("best") or {}).get("name", ""), (result.get("best") or {}).get("label", "NO MATCH"),
-                     float((result.get("best") or {}).get("overall", 0.0)), json.dumps(result)),
+                     float((result.get("best") or {}).get("overall", 0.0)), json.dumps(result), owner),
                 )
                 conn.commit()
             finally:
@@ -641,15 +717,16 @@ def _short(x: str) -> str:
     return x if len(x) <= 120 else x[:117] + "..."
 
 
-def compare_features(feats: dict) -> dict:
-    """Score one analysed sample against every family. Pure read, nothing is stored."""
+def compare_features(feats: dict, actor: Optional[dict] = None) -> dict:
+    """Score one analysed sample against every authorized family. Pure read, nothing is stored."""
     sample = sample_items(feats)
     sha = feats.get("sha256", "")
     with _LOCK:
         conn = _db()
         try:
-            total_families = conn.execute("SELECT COUNT(*) FROM families").fetchone()[0]
-            fams = conn.execute("SELECT id, name FROM families").fetchall()
+            all_fams = conn.execute("SELECT * FROM families").fetchall()
+            fams = [r for r in all_fams if _can_read_family(r, actor)]
+            total_families = len(fams)
             df_all = _evidence_items(conn)
             out_fams = []
             exact = []
@@ -825,42 +902,69 @@ def compare_features(feats: dict) -> dict:
     }
 
 
-def list_comparisons(limit: int = 50) -> dict:
+def list_comparisons(limit: int = 50, actor: Optional[dict] = None) -> dict:
     with _LOCK:
         conn = _db()
         try:
-            rows = conn.execute(
-                "SELECT id, created_at, file_name, sha256, file_type, best_family, best_label, best_score "
-                "FROM comparisons ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 200)),)
-            ).fetchall()
+            lim = max(1, min(int(limit), 200))
+            if deployment_config.is_server_mode() and not _is_admin(actor):
+                uid = _actor_id(actor)
+                rows = conn.execute(
+                    "SELECT id, created_at, file_name, sha256, file_type, best_family, best_label, best_score "
+                    "FROM comparisons WHERE owner_id=? ORDER BY id DESC LIMIT ?",
+                    (uid, lim),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, created_at, file_name, sha256, file_type, best_family, best_label, best_score "
+                    "FROM comparisons ORDER BY id DESC LIMIT ?", (lim,)
+                ).fetchall()
             return {"comparisons": [dict(r) for r in rows]}
         finally:
             conn.close()
 
 
-def get_comparison(comparison_id: int) -> dict:
+def get_comparison(comparison_id: int, actor: Optional[dict] = None) -> dict:
     with _LOCK:
         conn = _db()
         try:
-            row = conn.execute("SELECT result FROM comparisons WHERE id=?", (comparison_id,)).fetchone()
+            row = conn.execute("SELECT result, owner_id FROM comparisons WHERE id=?", (comparison_id,)).fetchone()
             if not row:
                 raise LookupError("Comparison not found")
+            if deployment_config.is_server_mode() and not _is_admin(actor):
+                if str(row["owner_id"] or "") != _actor_id(actor):
+                    raise PermissionError("Not authorized to view this comparison")
             return json.loads(row["result"])
         finally:
             conn.close()
 
 
-def dashboard() -> dict:
+def dashboard(actor: Optional[dict] = None) -> dict:
     with _LOCK:
         conn = _db()
         try:
-            fams = conn.execute("SELECT COUNT(*) FROM families").fetchone()[0]
-            samples = conn.execute("SELECT COUNT(*) FROM family_samples").fetchone()[0]
-            comps = conn.execute("SELECT COUNT(*) FROM comparisons").fetchone()[0]
-            size = conn.execute("SELECT COALESCE(SUM(LENGTH(payload)),0) FROM family_samples").fetchone()[0]
-            recent = conn.execute(
-                "SELECT id, created_at, file_name, best_label, best_score FROM comparisons ORDER BY id DESC LIMIT 5"
-            ).fetchall()
+            all_fams = conn.execute("SELECT * FROM families").fetchall()
+            vis_fams = [r for r in all_fams if _can_read_family(r, actor)]
+            vis_ids = [r["id"] for r in vis_fams]
+            fams = len(vis_ids)
+            if vis_ids:
+                ph = ",".join("?" for _ in vis_ids)
+                samples = conn.execute(f"SELECT COUNT(*) FROM family_samples WHERE family_id IN ({ph})", vis_ids).fetchone()[0]
+                size = conn.execute(f"SELECT COALESCE(SUM(LENGTH(payload)),0) FROM family_samples WHERE family_id IN ({ph})", vis_ids).fetchone()[0]
+            else:
+                samples, size = 0, 0
+            if deployment_config.is_server_mode() and not _is_admin(actor):
+                uid = _actor_id(actor)
+                comps = conn.execute("SELECT COUNT(*) FROM comparisons WHERE owner_id=?", (uid,)).fetchone()[0]
+                recent = conn.execute(
+                    "SELECT id, created_at, file_name, best_label, best_score FROM comparisons WHERE owner_id=? ORDER BY id DESC LIMIT 5",
+                    (uid,),
+                ).fetchall()
+            else:
+                comps = conn.execute("SELECT COUNT(*) FROM comparisons").fetchone()[0]
+                recent = conn.execute(
+                    "SELECT id, created_at, file_name, best_label, best_score FROM comparisons ORDER BY id DESC LIMIT 5"
+                ).fetchall()
             return {
                 "families": fams,
                 "samples": samples,

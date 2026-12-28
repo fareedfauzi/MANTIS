@@ -34,8 +34,8 @@ SOURCE_PRIORITY = {
     ],
     "keyword": [
         "offensive_ai_intel", "cti_articles", "threat_actor_knowledge", "malware_tools_knowledge", "misp_galaxy",
-        "orkl", "cb", "malware_news", "rss_intel", "github_repos", "github", "tweetfeed",
-        "x_monitor", "twitter", "vulnerability_intel", "ransomlook", "rwlive", "netapi",
+        "orkl", "malware_news", "rss_intel", "github_repos", "github", "tweetfeed",
+        "x_monitor", "vulnerability_intel", "ransomlook", "rwlive", "netapi",
     ],
     "infra": [
         "offensive_ai_intel", "silentpush", "validin", "shodan", "censys", "fofa", "driftnet", "urlscan",

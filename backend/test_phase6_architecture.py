@@ -117,7 +117,7 @@ class Phase6ArchitectureTests(unittest.TestCase):
         self.assertIn("securityLevel: 'strict'", md_js)
 
         app_js = (FRONTEND_DIR / "app.js").read_text(encoding="utf-8")
-        self.assertEqual(app_js.count("function renderRansomPager(pagination)"), 1)
+        self.assertNotIn("function renderRansomPager(", app_js)  # Ransomware Intelligence uses the shared pager
         html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn("app-utils.js", html)
         self.assertTrue((FRONTEND_DIR / "app-utils.js").is_file())

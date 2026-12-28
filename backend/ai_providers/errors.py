@@ -32,6 +32,12 @@ class AIAuthError(AIProviderError):
     error_code = "auth_error"
 
 
+class AIConnectionError(AIProviderError):
+    """Raised when the provider endpoint cannot be reached (DNS, refused, TLS, network)."""
+
+    error_code = "connection_error"
+
+
 class AIRateLimitError(AIProviderError):
     """Raised on provider rate limit / quota exhaustion (HTTP 429)."""
 

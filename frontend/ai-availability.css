@@ -1,0 +1,47 @@
+/* MANTIS AI availability: dimmed controls, and the popover shown when one is used. */
+[data-ai-blocked], [data-ai-blocked]:hover { opacity: 0.5; cursor: not-allowed; }
+label:has(> input[data-ai-blocked]) { opacity: 0.6; cursor: not-allowed; }
+
+.ai-popover {
+    position: fixed;
+    z-index: 100000;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-sizing: border-box;
+    width: min(360px, calc(100vw - 16px));
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+    padding: 14px 16px;
+    border: 1px solid var(--border-light);
+    border-radius: 10px;
+    background: #161b24;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    color: #A3B1C6;
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    text-align: left;
+}
+.ai-popover p { margin: 0; overflow-wrap: anywhere; }
+.ai-popover-head { display: flex; align-items: center; gap: 8px; }
+.ai-popover-head strong { flex: 1; min-width: 0; color: var(--text-main); font-size: 0.85rem; font-weight: 600; }
+.ai-popover-head .material-symbols-outlined { font-size: 18px; color: #94A3B8; }
+.ai-popover-close { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: pointer; }
+.ai-popover-close:hover { background: rgba(148, 163, 184, 0.14); }
+.ai-popover-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ai-popover-actions button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: auto;
+    min-height: 32px;
+    padding: 5px 12px;
+    font-size: 0.78rem;
+    white-space: nowrap;
+}
+.ai-popover-actions .material-symbols-outlined { font-size: 16px; }
+.ai-popover-actions [aria-disabled="true"] { opacity: 0.6; cursor: progress; }
+.ai-popover details { font-size: 0.75rem; }
+.ai-popover details p { margin-top: 6px; padding: 8px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.25); }

@@ -1,479 +1,396 @@
 /**
- * Open Directory Hunting UI. Talks only to /api/opendir/*.
- * Discovered URLs point at hostile infrastructure, so they are rendered as plain text
- * with a copy button and are never turned into clickable links.
+ * OpenDir Hunt: Directories, Artifacts, Hunt History and Bookmarks. Talks only to /api/opendir/*.
+ * It shows the contract opendir-2 (docs/planning/opendir-hunt-revamp/RESULT-CONTRACT.md).
+ * Only a new hunt can ask a provider. Tabs, filters, pages, details, comparisons and earlier hunts read saved records.
+ * Addresses can belong to hostile servers, so they are shown and copied defanged and are never links.
+ * Names in listings are written by strangers: all of them are escaped, and the page stays out of AI requests.
  */
-(function () {
-    const VIEWS = [
-        ['overview', 'Overview', 'fa-gauge'],
-        ['explorer', 'Directory Explorer', 'fa-folder-tree'],
-        ['files', 'File Search', 'fa-magnifying-glass'],
-        ['jobs', 'Hunting Jobs', 'fa-bullseye'],
-        ['watchlist', 'Watchlist', 'fa-eye'],
-        ['settings', 'Settings', 'fa-sliders'],
-    ];
-    const state = {
-        view: 'overview', error: '', busy: false, detailId: null, detail: null,
-        providers: null, overview: null, dirs: null, files: null, jobs: null, watch: null,
-        scoring: null, activeJob: null,
-        dirFilter: { status: 'verified', classification: '', min_score: 0, host: '' },
-        fileFilter: { name: '', extension: '', min_score: 0 },
-        jobForm: { mode: 'global', query: '', providers: [], country: '', max_depth: '', max_dirs: '' },
-        notice: '',
-    };
-    let pollTimer = null;
+(() => {
+    'use strict';
+    const M = window.MantisUtils, O = window.IocObservations, { rows, table, copyBtn } = window.IocVirusTotal.ui;
+    const { escapeHtml: esc, icon, badge, stateHtml, menuHtml, openModal, safeUrl, formatBytes, defangIoc } = M;
+    const TABS = { directories: 'Directories', artifacts: 'Artifacts', hunts: 'Hunt History', bookmarks: 'Bookmarks', evidence: 'Evidence Collection' };
+    const LOAD = 500, FILES = 1000;
+    const fresh = () => ({ tab: 'directories', part: 'brief', lists: {}, files: null, fileScope: 'threat', hunts: null, marks: null, status: null, detail: null, hunt: null, compared: null, back: null });
+    let state = fresh(), turn = 0, timer = 0, asked = 0;
 
     const pane = () => document.getElementById('opendir-pane');
-    const esc = v => escapeHtml(String(v == null ? '' : v));
+    const visible = () => { const p = pane(); return p && p.style.display !== 'none'; };
+    const plural = (n, one, many = `${one}s`) => `${Number(n).toLocaleString()} ${Number(n) === 1 ? one : many}`;
+    const words = value => String(value ?? '').replaceAll('_', ' ');
+    const sentence = value => { const text = words(value); return text.charAt(0).toUpperCase() + text.slice(1); };
+    const muted = text => `<span class="vtr-muted">${esc(text)}</span>`;
+    const note = text => `<p class="vtr-note">${esc(text)}</p>`;
+    const when = value => value ? `<span title="${esc(value)}">${esc(O.time(value))}</span>` : '';
+    const compare = (a, b) => String(a ?? '').localeCompare(String(b ?? ''), undefined, { numeric: true });
+    const button = (act, label, symbol, more = '') => `<button type="button" class="sigma-btn-secondary hd-small" data-od="${act}" ${more}>${symbol ? icon(symbol) : ''} ${esc(label)}</button>`;
+    const act = (name, label, symbol, more = '') => `<button type="button" class="sgm-icon-btn" data-od="${name}" ${more} title="${esc(label)}" aria-label="${esc(label)}">${icon(symbol)}</button>`;
+    const head = (title, text, extra = '') => `<div class="infra-head"><div><h4>${esc(title)}</h4>${text ? note(text) : ''}</div>${extra}</div>`;
+    const notice = (symbol, title, text, tone = '') => `<div class="infra-notice ${tone}">${icon(symbol)}<p><strong>${esc(title)}</strong> ${esc(text)}</p></div>`;
+    const empty = (kind, title, text, extra) => `<div class="infra-empty">${stateHtml(kind, title, text, extra)}</div>`;
+    const list = values => `<ul class="infra-list">${values.map(v => `<li>${v}</li>`).join('')}</ul>`;
 
-    async function api(path, opts) {
-        const res = await fetch('/api/opendir' + path, opts);
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-            const d = data.detail;
-            throw new Error(typeof d === 'string' ? d : (Array.isArray(d) ? d.map(x => x.msg).join('; ') : `Request failed (${res.status})`));
-        }
-        return data;
+    async function api(path, method = 'GET', body) {
+        const mine = turn;
+        let response;
+        try {
+            response = await fetch(`/api/opendir${path}`, { method, credentials: 'same-origin', ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+        } catch { throw new Error('MANTIS could not be reached. Check that it is running, then try again.'); }
+        const data = await response.json().catch(() => ({}));
+        if (mine !== turn) throw new Error('signed out');
+        if (response.ok) return data;
+        const detail = data.detail;
+        throw new Error(typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map(d => d.msg).join(' ') : `The request failed (HTTP ${response.status}).`);
     }
-    const send = (path, method, body) => api(path, {
-        method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
-    });
-    const qs = obj => {
-        const p = new URLSearchParams();
-        Object.entries(obj).forEach(([k, v]) => { if (v !== '' && v != null && v !== 0) p.set(k, v); });
-        const s = p.toString();
-        return s ? '?' + s : '';
+
+    // ---- Labels ----
+    const SCOPE_TONE = { threat: 'high', association: 'medium', review: 'neutral', excluded: 'neutral' };
+    const STATUS_TONE = { confirmed: 'valid', reported: 'low', not_a_listing: 'neutral', not_reachable: 'medium', check_failed: 'medium' };
+    const CLASSES = { provider_reported: 'Reported by a provider', observed_metadata: 'Read from the listing', local_intelligence: 'Local intelligence', unverified_association: 'Only the name is equal', analyst_assessment: 'Analyst', unknown: 'Unknown' };
+    const KINDS = { campaign: 'Incident', toolkit: 'Tool', threat_actor: 'Threat actor', research: 'Report', cve: 'Vulnerability', malware: 'Malware or tool', provider_report: 'Provider label' };
+    const FOUND = { listed: ['Listed', 'valid'], no_longer_listed: ['No longer listed', 'neutral'], unknown: ['Unknown since the last check', 'medium'] };
+    const HUNT = { queued: ['Waiting', 'neutral'], running: ['Running', 'low'], completed: ['Completed', 'valid'], failed: ['Failed', 'critical'], cancelled: ['Cancelled', 'neutral'], interrupted: ['Interrupted', 'medium'] };
+    const MODES = { keyword: 'Name on a listing page', global: 'Listing patterns', targeted: 'Direct check' };
+    const own = (map, key, other) => Object.hasOwn(map, key) ? map[key] : other;
+    const running = job => ['queued', 'running'].includes(job?.status);
+    const lastSeen = d => d.history.last_observed || d.history.provider_reports.map(r => r.observed_at).filter(Boolean).sort().at(-1) || '';
+    const filesCell = d => ({ available: plural(d.artifacts.files, 'file'), partial: `${plural(d.artifacts.files, 'file')}, not complete`, earlier: `${plural(d.artifacts.files, 'file')}, earlier check`, empty: 'Empty listing' }[d.artifacts.state] || null);
+    const address = d => `<div class="infra-value"><button type="button" class="ti-linkbtn hd-mono od-address" data-od="open" data-id="${esc(d.id ?? '')}"${d.id == null ? ' disabled title="Not saved, so it has no record to open"' : ''}>${esc(d.identity.defanged)}</button>${copyBtn(d.identity.defanged, 'defanged address')}</div>`;
+    const why = d => d.relevance.basis.length ? `${d.relevance.basis.slice(0, 2).map(b => `<div>${esc(b.text)}</div>`).join('')}<small>${esc(own(CLASSES, d.relevance.basis[0].evidence_class, 'Unknown'))}${d.relevance.basis_total > 2 ? `, ${d.relevance.basis_total - 2} more` : ''}</small>` : muted(d.role.label);
+
+    // ---- Directory lists ----
+    const DIRECTORY = {
+        many: 'directories', always: true, heads: ['Directory', 'Why it is here', 'Status', 'Artifacts', 'Last observed', 'Actions'],
+        text: d => [d.identity.defanged, d.identity.url, d.identity.title, d.identity.ip, d.role.label, d.bookmark?.notes, d.review.note, ...d.relevance.basis.map(b => b.text)].join(' '),
+        filters: [{ key: 'role', label: 'Roles', of: d => [d.role.label] }, { key: 'status', label: 'States', of: d => [d.verification.label] }, { key: 'review', label: 'Reviews', of: d => [d.review.label] }],
+        sort: { seen: ['Last observed', (a, b) => compare(lastSeen(b), lastSeen(a))], host: ['Address', (a, b) => compare(a.identity.host, b.identity.host)], files: ['Number of files', (a, b) => b.artifacts.files - a.artifacts.files] },
+        date: d => lastSeen(d).slice(0, 10),
+        row: (d, toggle) => `<tr><td class="infra-kind"><div class="od-first">${toggle}${address(d)}</div>${d.identity.title ? `<small>${esc(d.identity.title)}</small>` : ''}</td><td>${why(d)}</td>
+            <td>${badge(own(STATUS_TONE, d.verification.status, 'neutral'), d.verification.label, d.verification.statement)}${d.review.value ? `<small>${esc(d.review.label)}</small>` : ''}</td><td>${esc(filesCell(d) || '') || muted('Not read')}</td><td>${when(lastSeen(d)) || muted('Unknown')}</td>
+            <td>${d.id == null ? muted('Not saved') : `<div class="sgm-row-actions">${act('open', 'Open directory', 'visibility', `data-id="${d.id}"`)}${act('mark', d.bookmark ? 'Edit bookmark' : 'Bookmark', d.bookmark ? 'star' : 'star_border', `data-id="${d.id}"`)}</div>`}</td></tr>`,
+        detail: d => `<div class="infra-detail">${note(d.relevance.statement)}${d.relevance.basis.length ? list(d.relevance.basis.map(b => `<strong>${esc(b.text)}.</strong> ${esc(b.statement)}`)) : ''}${rows([['Role', d.role.label], ['Role, basis', d.role.statement], ['Bookmark note', d.bookmark?.notes], ['Review note', d.review.note]])}</div>`,
     };
+    /** Records that a source closes are only counted, never listed as rows. */
+    const directories = (id, items, extra) => { const open = items.filter(d => !d.restricted), closed = items.length - open.length; return `${open.length ? O.grid(id, open, { ...DIRECTORY, ...extra }) : ''}${closed ? note(`${plural(closed, 'record is', 'records are')} not shown, because the terms of the source do not clearly allow saving them.`) : ''}`; };
 
-    function fmtSize(n) {
-        if (n == null) return '';
-        const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-        let i = 0, v = Number(n);
-        while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-        return (i ? v.toFixed(1) : v) + ' ' + u[i];
+    function metrics(summary) {
+        const fact = (label, value, title) => `<div title="${esc(title)}"><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`;
+        return `<dl class="od-metrics">${fact('Threat-related directories', summary.scopes.threat.toLocaleString(), 'Threat intelligence or a provider reports malicious activity for the address')}${fact('Listing confirmed', summary.confirmed.toLocaleString(), 'MANTIS read the listing of these threat-related directories')}
+            ${fact('Listed artifacts', summary.artifacts.toLocaleString(), 'Files in the listings of threat-related directories')}${fact('Reviewed', summary.reviewed.toLocaleString(), 'Threat-related directories with an assessment of an analyst')}${fact('Unverified associations', summary.scopes.association.toLocaleString(), 'Not part of the numbers before')}</dl>`;
     }
-    const fmtTs = s => (s ? esc(String(s).replace('T', ' ').replace(/\.\d+/, '').replace('+00:00', 'Z')) : '');
-
-    function badge(cls) {
-        const c = cls || 'low';
-        return `<span class="od-badge od-${esc(c)}">${esc(c)}</span>`;
+    function group(scope, title, text, count) {
+        const loaded = state.lists[scope];
+        return `<details class="od-group" data-od-group="${scope}"${loaded?.open ? ' open' : ''}><summary><strong>${esc(title)}</strong> <span>${count.toLocaleString()}</span></summary><div class="infra-pane">${note(text)}${!loaded?.data ? stateHtml('loading', 'Loading directories') : directories(`od-${scope}`, loaded.data.items)}</div></details>`;
     }
-    function score(n, cls) {
-        return `<span class="od-score od-${esc(cls || 'low')}">${esc(n)}</span>`;
-    }
-    function copyBtn(text) {
-        return `<button type="button" class="od-copy" data-od-copy="${esc(text)}" title="Copy URL"><i class="fa-regular fa-copy"></i></button>`;
-    }
-    function urlText(url) {
-        return `<span class="od-url">${esc(url)}</span>${copyBtn(url)}`;
-    }
-
-    // ----------------------------------------------------------------- views
-    function overviewView() {
-        const o = state.overview;
-        if (!o) return '<p class="od-muted">Loading…</p>';
-        const d = o.directories || {};
-        const c = o.verified_by_class || {};
-        const jobs = o.jobs || {};
-        const total = Object.values(d).reduce((a, b) => a + b, 0);
-        const tile = (label, val) => `<div class="od-tile"><b>${esc(val)}</b><span>${esc(label)}</span></div>`;
-        const top = (o.top_directories || []).map(r => `
-            <tr data-od-open="${r.id}"><td>${score(r.interest_score, r.interest_class)}</td>
-            <td>${urlText(r.url)}</td><td class="od-num">${esc(r.file_count)}</td><td>${fmtTs(r.last_seen)}</td></tr>`).join('');
-        const noProv = state.providers && !state.providers.some(p => p.status === 'ready');
-        return `
-            ${noProv ? `<div class="od-warn"><i class="fa-solid fa-triangle-exclamation"></i>
-                No discovery provider is ready. Global and keyword hunts need a FOFA, ZoomEye, Shodan or Censys key in Settings → API keys.
-                Targeted hunts of a known URL still work.</div>` : ''}
-            <div class="od-tiles">
-                ${tile('Directories tracked', total)}
-                ${tile('Verified', d.verified || 0)}
-                ${tile('High interest', c.high || 0)}
-                ${tile('Medium interest', c.medium || 0)}
-                ${tile('Files indexed', o.active_files || 0)}
-                ${tile('Watching', o.watchlist_enabled || 0)}
-                ${tile('Jobs running', (jobs.running || 0) + (jobs.queued || 0))}
-            </div>
-            <h4>Top directories by interest score</h4>
-            ${top ? `<div class="od-table-wrap"><table class="od-table"><thead><tr><th>Score</th><th>Directory</th><th class="od-num">Files</th><th>Last seen</th></tr></thead><tbody>${top}</tbody></table></div>`
-                  : '<p class="od-muted">No verified directories yet. Start a hunt from Hunting Jobs.</p>'}`;
+    function directoriesTab() {
+        const data = state.lists.threat?.data;
+        if (!data) return stateHtml('loading', 'Loading directories');
+        const { scopes } = data.summary, rest = scopes.association + scopes.review + scopes.excluded;
+        return `${metrics(data.summary)}${data.scan_limited ? notice('info', 'Not everything is counted.', `Lists and numbers cover the ${data.scan_limit.toLocaleString()} newest directories.`) : ''}
+            <section>${head('Threat-related directories', 'Documented by threat intelligence or reported by a provider as malicious. MANTIS did not verify these reports independently.')}
+            ${data.items.length ? directories('od-threat', data.items) : empty('empty', 'No threat-related directories', rest ? `No source documents a threat for the ${plural(rest, 'saved directory', 'saved directories')}. They are in the groups below.` : 'A hunt asks the search indexes that you select. MANTIS then compares each address with its local threat intelligence.', button('new', 'New Hunt', 'add'))}
+            ${data.total > data.items.length ? note(`The newest ${data.items.length} of ${data.total.toLocaleString()} are loaded.`) : ''}</section>
+            ${scopes.association ? group('association', 'Unverified associations', 'A name, a tool with many legitimate users, an older record or a mark of an analyst. None of these documents a threat at this address.', scopes.association) : ''}
+            ${scopes.review ? group('review', 'Review area: not classified', 'No source connects these records with a threat. File names, types and exposed private files alone do not make a directory threat-related.', scopes.review) : ''}
+            ${scopes.excluded ? group('excluded', 'Review area: excluded', 'Software mirrors, public repositories and directories that an analyst marked as false positive. The records are kept.', scopes.excluded) : ''}
+            ${scopes.restricted ? note(`${plural(scopes.restricted, 'record is', 'records are')} in no group, because the terms of the source do not clearly allow saving them.`) : ''}`;
     }
 
-    function explorerView() {
-        const f = state.dirFilter;
-        const sel = (name, opts, val) => `<select class="od-input" data-od-dirf="${name}">${opts.map(([v, l]) =>
-            `<option value="${v}" ${String(val) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-        const items = (state.dirs && state.dirs.items) || [];
-        const rows = items.map(r => `
-            <tr data-od-open="${r.id}">
-                <td>${score(r.interest_score, r.effective_class)}</td>
-                <td>${urlText(r.url)}</td>
-                <td>${esc(r.listing_type || '')}</td>
-                <td>${esc(r.server || '')}</td>
-                <td class="od-num">${esc(r.file_count)}</td>
-                <td><span class="od-status od-st-${esc(r.status)}">${esc(r.status)}</span>${r.override ? ` <span class="od-tag">${esc(r.override.replace('_', ' '))}</span>` : ''}</td>
-                <td>${fmtTs(r.last_seen)}</td></tr>`).join('');
-        return `
-            <div class="od-filters">
-                ${sel('status', [['', 'Any status'], ['verified', 'Verified'], ['discovered', 'Discovered'], ['rejected', 'Rejected'], ['inaccessible', 'Inaccessible'], ['error', 'Error']], f.status)}
-                ${sel('classification', [['', 'Any class'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], f.classification)}
-                <input class="od-input" data-od-dirf="min_score" type="number" min="0" max="100" placeholder="Min score" value="${f.min_score || ''}">
-                <input class="od-input" data-od-dirf="host" placeholder="Host contains…" value="${esc(f.host)}">
-                <button type="button" class="od-btn" data-od-act="dirs-load">Apply</button>
-                <span class="od-muted">${state.dirs ? state.dirs.total : 0} matching${state.dirs && state.dirs.total > items.length ? ` (showing ${items.length})` : ''}</span>
-            </div>
-            <details class="dc-panel od-score-hist" id="od-score-hist" ${state.histOpen ? 'open' : ''}>
-                <summary><b>Score distribution</b> <span class="od-muted">verified directories by interest score</span></summary>
-                <div class="dc-chart dc-short" id="od-score-hist-chart"></div>
-                <div class="dc-note" id="od-score-hist-note"></div>
-            </details>
-            ${rows ? `<div class="od-table-wrap"><table class="od-table"><thead><tr><th>Score</th><th>Directory</th><th>Listing</th><th>Server</th><th class="od-num">Files</th><th>Status</th><th>Last seen</th></tr></thead><tbody>${rows}</tbody></table></div>`
-                   : '<p class="od-muted">No directories match these filters.</p>'}`;
+    // ---- Artifacts ----
+    const reported = f => f.reported_hash ? `<code>${esc(`${f.reported_hash.type} ${f.reported_hash.value}`)}</code><small>${esc(f.reported_hash.source || 'Unknown source')}</small>` : muted('None reported');
+    const ARTIFACT = {
+        many: 'artifacts', always: true, date: f => String(f.last_recorded || '').slice(0, 10),
+        text: f => [f.name, f.category_label, f.hash_in_name?.value, f.directory?.defanged].join(' '),
+        sort: { seen: ['Last observed', (a, b) => compare(b.last_recorded, a.last_recorded) || compare(a.name, b.name)], name: ['Name', (a, b) => compare(a.name, b.name)], size: ['Size', (a, b) => (b.size ?? -1) - (a.size ?? -1)], listed: ['Listed date', (a, b) => compare(b.listed_modified, a.listed_modified)] },
+        detail: f => `<div class="infra-detail">${rows([['Type', f.category === 'unknown' ? 'Unknown' : `${f.category_label}, from the ${f.category_basis}`], ['Reported hash', { html: reported(f) }], ['Hash in the name', f.hash_in_name ? `${f.hash_in_name.type.toUpperCase()} ${f.hash_in_name.value}. ${f.hash_in_name.status}` : ''], ['Listed date', f.listed_modified ? `${f.listed_modified.replace('T', ' ')}. ${f.listed_modified_note}` : 'Not stated'],
+            ['First observed', O.time(f.first_recorded)], ['Last observed', O.time(f.last_recorded)], ['No longer listed since', O.time(f.no_longer_listed_since)], ['Sources', f.sources?.map(s => `${s.label} (${s.about})`).join(', ')], ['Handling', 'Metadata only. MANTIS did not read, download or run this file.'], ['Private data', f.sensitive?.reason]])}</div>`,
+    };
+    const artifactRow = place => (f, toggle) => { const [label, tone] = own(FOUND, f.verification, ['Unknown', 'neutral']); return `<tr><td class="infra-kind"><div class="od-first">${toggle}<div><code>${esc(f.name)}</code>${f.sensitive ? `<small>${esc(f.sensitive.reason)}</small>` : ''}</div></div></td><td>${esc(f.category_label)}</td><td>${f.size == null ? muted('Not stated') : esc(formatBytes(f.size))}</td><td>${reported(f)}</td><td>${badge(tone, label)}</td><td>${when(f.last_recorded)}</td>
+        ${place ? `<td><button type="button" class="ti-linkbtn hd-mono od-address" data-od="open" data-id="${f.directory.id}">${esc(f.directory.defanged)}</button><small>${esc(f.directory.scope_label)}</small></td>` : `<td>${act('case', 'Add to case', 'work_outline', `data-kind="artifact" data-key="${esc(f.id)}" data-label="${esc(f.name)}"`)}</td>`}</tr>`; };
+    const ARTIFACT_HEADS = ['Name', 'Type', 'Size', 'Reported hash', 'State', 'Last observed'];
+    const artifactFilters = [{ key: 'category', label: 'Types', of: f => [f.category_label] }, { key: 'state', label: 'States', of: f => [own(FOUND, f.verification, ['Unknown'])[0]] }];
+    function artifactsTab() {
+        const data = state.files, names = { threat: 'Threat-related', association: 'Unverified associations', review: 'Not classified', excluded: 'Excluded' };
+        const pick = `<label class="od-pick">Directories <select class="sigma-filter-select" data-od-field="fileScope">${Object.entries(names).map(([k, l]) => `<option value="${k}"${k === state.fileScope ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`;
+        if (!data) return `<section>${head('Artifacts', '', pick)}${stateHtml('loading', 'Loading artifacts')}</section>`;
+        const a = data.availability, parts = [[a.available, 'with a complete listing'], [a.partial, 'with an incomplete listing'], [a.earlier, 'with files from an earlier check only'], [a.empty, 'with an empty listing'], [a.unavailable, 'without any listing, so the files are unknown']].filter(p => p[0]);
+        const cover = a.directories ? notice(a.unavailable || a.partial || a.earlier ? 'info' : 'check_circle', `${plural(a.directories, 'directory', 'directories')}:`, `${parts.map(([n, text]) => `${n.toLocaleString()} ${text}`).join(', ')}. ${a.unavailable ? a.note : ''}`) : '';
+        return `<section>${head('Artifacts', 'Names and metadata that a listing shows. A name does not show what a file does.', pick)}${cover}
+            ${data.items.length ? O.grid(`od-files-${state.fileScope}`, data.items, { ...ARTIFACT, heads: [...ARTIFACT_HEADS, 'Directory'], row: artifactRow(true), filters: [...artifactFilters, { key: 'source', label: 'Sources', of: f => f.sources.map(s => s.label) }] })
+                : !a.directories ? empty('empty', 'No directories in this group', 'Artifacts appear when a directory of this group has a listing.') : a.unavailable + a.earlier === a.directories ? empty('empty', 'The files are unknown', 'No listing of these directories was read. This is not the same as an empty directory.') : empty('empty', 'No files were listed', 'The listings that were read contain no files.')}
+            ${data.total > data.items.length ? note(`${data.items.length.toLocaleString()} of ${data.total.toLocaleString()} artifacts are loaded, the newest first.`) : ''}</section>`;
     }
 
-    async function loadScoreHistogram() {
-        const box = document.getElementById('od-score-hist-chart');
-        if (!box || !window.MantisCharts) return;
-        const det = document.getElementById('od-score-hist');
-        if (det && !det.dataset.wired) {
-            det.dataset.wired = '1';
-            det.addEventListener('toggle', () => { state.histOpen = det.open; if (det.open) loadScoreHistogram(); });
-        }
-        if (det && !det.open) return;
-        try {
-            const h = await api('/score-histogram');
-            const note = document.getElementById('od-score-hist-note');
-            if (note) note.textContent = `${h.total} verified · ${h.above_threshold} above the score-10 threshold (explorer lists only these)`;
-            window.MantisCharts.bar(box, {
-                labels: h.buckets.map(b => b.label),
-                datasets: [{ label: 'Directories', data: h.buckets.map(b => b.count) }],
-                emptyText: 'No verified directories scored yet.',
-            });
-        } catch (e) {
-            box.innerHTML = `<div class="dc-empty">Score distribution unavailable: ${esc(e.message || e)}</div>`;
-        }
+    // ---- Hunts ----
+    const query = j => j.mode === 'targeted' ? defangIoc(j.query) : j.query || 'Built-in listing patterns';
+    const SOURCES = { fofa: 'FOFA', zoomeye: 'ZoomEye', offensive_ai_intel: 'AOF Intelligence', c2_exposure: 'C2 & Tool Exposure', cti_articles: 'CTI Articles', vulnerability_intel: 'Vulnerability Intel', malware_tools_knowledge: 'Malware & Tools KB', c2_hunting_catalog: 'C2 Hunting Catalog', user: 'Direct check' };
+    const provider = name => own(SOURCES, name, sentence(name));
+    const saidOf = j => { const n = j.counters.reported; return j.mode === 'targeted' ? (j.counters.verified ? 'Listing confirmed' : running(j) ? '' : 'No listing confirmed') : typeof n === 'number' ? `${plural(n, 'address', 'addresses')} reported` : ''; };
+    const requests = j => { const n = j.mode === 'targeted' ? j.counters.contacts : j.counters.requests; return n === null ? 'Not measured' : typeof n === 'number' ? n.toLocaleString() : 'Not recorded'; };
+    const HUNTS = {
+        many: 'hunts', always: true, heads: ['Hunt', 'Result', 'Saved records', 'Requests', 'Status', 'Started', 'Actions'], text: j => [j.query, query(j), MODES[j.mode], ...j.providers.map(provider)].join(' '),
+        filters: [{ key: 'found', label: 'Hunts', of: j => [j.scopes.threat ? 'With threat-related records' : 'Without threat-related records'] }, { key: 'mode', label: 'Kinds', of: j => [own(MODES, j.mode, j.mode)] }, { key: 'status', label: 'States', of: j => [own(HUNT, j.status, [j.status])[0]] }],
+        sort: { newest: ['Newest', (a, b) => compare(b.created_at, a.created_at)], threats: ['Threat-related records', (a, b) => b.scopes.threat - a.scopes.threat] }, date: j => j.created_at.slice(0, 10),
+        row: j => { const [label, tone] = own(HUNT, j.status, [j.status, 'neutral']); return `<tr><td class="infra-kind"><button type="button" class="ti-linkbtn hd-mono od-address" data-od="hunt" data-id="${esc(j.id)}">${esc(query(j))}</button><small>${esc(own(MODES, j.mode, j.mode))}${j.providers.length ? `: ${esc(j.providers.map(provider).join(', '))}` : ''}</small></td><td>${esc(saidOf(j)) || muted('Not recorded')}</td>
+            <td>${j.saved ? `${plural(j.scopes.threat, 'threat-related', 'threat-related')}<small>${esc([[j.scopes.association, 'unverified'], [j.scopes.review + j.scopes.excluded, 'in the review area'], [j.scopes.restricted, 'not shown']].filter(p => p[0]).map(p => p.join(' ')).join(', '))}</small>` : muted('None')}</td><td>${esc(requests(j))}</td><td>${badge(tone, label)}</td><td>${when(j.created_at)}</td>
+            <td><div class="sgm-row-actions">${act('hunt', 'Open hunt', 'visibility', `data-id="${esc(j.id)}"`)}${running(j) ? act('cancel', 'Cancel hunt', 'cancel', `data-id="${esc(j.id)}"`) : ''}</div></td></tr>`; },
+    };
+    function huntsTab() {
+        const data = state.hunts;
+        if (!data) return stateHtml('loading', 'Loading hunts');
+        return `<section>${head('Hunt history', 'Opening a hunt shows what MANTIS saved. It asks no provider.')}${data.items.length ? O.grid('od-hunts', data.items, HUNTS) : empty('empty', 'No hunts yet', 'Every hunt appears here, also one without findings.', button('new', 'New Hunt', 'add'))}
+            ${data.total > data.items.length ? note(`The newest ${data.items.length} of ${data.total.toLocaleString()} hunts are loaded.`) : ''}</section>`;
+    }
+    const COVER = { reported: ['Answered', 'valid'], partial: ['Answered in part', 'medium'], no_records: ['No records', 'neutral'], failed: ['Failed', 'critical'], cancelled: ['Not asked', 'neutral'] };
+    function huntPage() {
+        const { job, results, groups } = state.hunt, [label, tone] = own(HUNT, job.status, [job.status, 'neutral']), scopes = results?.scopes;
+        const part = (scope, title) => !scopes?.[scope] ? '' : `<details class="od-group" data-od-found="${scope}"${groups[scope] ? ' open' : ''}><summary><strong>${title}</strong> <span>${scopes[scope].toLocaleString()}</span></summary><div class="infra-pane">${groups[scope] ? directories(`od-hunt-${scope}`, groups[scope].items) : stateHtml('loading', 'Loading directories')}</div></details>`;
+        return `<div>${button('back', 'Back', 'arrow_back')}</div>
+            <div class="infra-seed"><div class="infra-seed-title"><code>${esc(query(job))}</code>${badge(tone, label)}${running(job) ? button('cancel', 'Cancel Hunt', 'cancel', `data-id="${esc(job.id)}"`) : ''}<span class="infra-at">Started ${when(job.created_at)}</span></div>
+            ${rows([['Kind', own(MODES, job.mode, job.mode)], ['Result', saidOf(job)], ['Requests', requests(job)], ['Answers from the cache', job.counters.from_cache || ''], ['Refused addresses', job.counters.rejected || ''], ['Country', job.options.country]])}</div>
+            ${job.error ? notice('error', 'The hunt did not finish.', job.error, 'is-warning') : ''}${running(job) ? notice('progress_activity', 'The hunt is running.', `${sentence(job.stage)}. This page updates itself.`) : ''}
+            ${results ? `${notice(results.state === 'restored' ? 'history' : 'info', results.state === 'restored' ? 'Restored from saved records.' : 'Answers of this hunt.', results.note)}
+            <section>${head('Threat-related directories')}${results.items.length ? directories('od-hunt-threat', results.items) : empty('empty', 'No threat-related directories in this hunt', scopes.association + scopes.review + scopes.excluded ? 'No source documents a threat for the addresses that were found. They are in the groups below.' : results.not_saved ? 'The reported addresses could not be saved.' : 'Nothing was found or saved.')}</section>
+            ${part('association', 'Unverified associations')}${part('review', 'Review area: not classified')}${part('excluded', 'Review area: excluded')}` : ''}
+            ${job.coverage.length ? `<section>${head('Providers')}${table(['Provider', 'State', 'Records', 'Requests', 'From the cache', 'Saved'], job.coverage.map(c => { const [text, color] = own(COVER, c.status, [c.status, 'neutral']); return `<tr><td>${esc(c.label)}</td><td>${badge(color, text)}${c.error ? `<small>${esc(c.error)}</small>` : ''}</td><td>${esc(c.records)}${c.available > c.records ? `<small>of ${c.available.toLocaleString()} at the provider</small>` : ''}</td><td>${c.requests === null ? muted('Not measured') : esc(c.requests)}</td><td>${esc(c.cached)}</td><td>${c.may_store ? 'Yes' : muted('No, the terms do not clearly allow it')}</td></tr>`; }).join(''))}</section>` : job.mode !== 'targeted' && !running(job) ? note('Which providers answered was not recorded for this older hunt.') : ''}
+            <details class="od-group"><summary><strong>Events</strong> <span>${job.events.length}</span></summary><div class="infra-pane">${table(['Time', 'Event'], job.events.map(e => `<tr><td>${when(e.ts)}</td><td>${esc(e.message)}</td></tr>`).join(''))}</div></details>`;
     }
 
-    function filesView() {
-        const f = state.fileFilter;
-        const items = (state.files && state.files.items) || [];
-        const rows = items.map(r => `
-            <tr data-od-open="${r.directory_id}">
-                <td>${score(r.interest_score, r.interest_class)}</td>
-                <td class="od-fname">${esc(r.name)}</td>
-                <td>${esc(r.extension)}</td>
-                <td class="od-num">${esc(fmtSize(r.size))}</td>
-                <td>${fmtTs(r.modified_at)}</td>
-                <td>${esc(r.host)}</td>
-                <td>${copyBtn(r.url)}</td></tr>`).join('');
-        return `
-            <div class="od-filters">
-                <input class="od-input" data-od-filef="name" placeholder="File name contains…" value="${esc(f.name)}">
-                <input class="od-input" data-od-filef="extension" placeholder="Extension (exe)" value="${esc(f.extension)}">
-                <input class="od-input" data-od-filef="min_score" type="number" min="0" max="100" placeholder="Min dir score" value="${f.min_score || ''}">
-                <button type="button" class="od-btn" data-od-act="files-load">Search</button>
-                <span class="od-muted">${state.files ? state.files.total : 0} files${state.files && state.files.total > items.length ? ` (showing ${items.length})` : ''}</span>
-            </div>
-            ${rows ? `<div class="od-table-wrap"><table class="od-table"><thead><tr><th>Dir score</th><th>Name</th><th>Ext</th><th class="od-num">Size</th><th>Modified</th><th>Host</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
-                   : '<p class="od-muted">No files indexed match. Files appear after a hunt enumerates a verified directory.</p>'}`;
+    function bookmarksTab() {
+        const data = state.marks;
+        if (!data) return stateHtml('loading', 'Loading bookmarks');
+        const extra = { heads: ['Directory', 'Group', 'Note', 'Status', 'Bookmarked', 'Actions'], filters: [{ key: 'group', label: 'Groups', of: d => [d.relevance.label] }, ...DIRECTORY.filters], sort: { newest: ['Newest bookmark', (a, b) => compare(b.bookmark.created_at, a.bookmark.created_at)], host: DIRECTORY.sort.host }, date: undefined, many: 'bookmarks',
+            row: (d, toggle) => `<tr><td class="infra-kind"><div class="od-first">${toggle}${address(d)}</div></td><td>${badge(own(SCOPE_TONE, d.relevance.value, 'neutral'), d.relevance.label, d.relevance.statement)}</td><td class="infra-note">${d.bookmark.notes ? esc(d.bookmark.notes) : muted('No note')}</td><td>${esc(d.verification.label)}<small>${esc(d.review.label)}</small></td><td>${when(d.bookmark.created_at)}</td>
+                <td><div class="sgm-row-actions">${act('open', 'Open directory', 'visibility', `data-id="${d.id}"`)}${menuHtml(`<button type="button" data-od="mark" data-id="${d.id}">${icon('edit')} Edit Note</button><button type="button" class="danger" data-od="unmark" data-id="${d.id}">${icon('delete')} Remove Bookmark</button>`)}</div></td></tr>` };
+        return `<section>${head('Bookmarks', 'Only you see your bookmarks and notes. MANTIS does not check bookmarked directories by itself.')}${data.items.length ? directories('od-marks', data.items, extra) : empty('empty', 'No bookmarks yet', 'Open a directory and select Bookmark to keep it here with a note.')}</section>`;
     }
 
-    function jobFormView() {
-        const j = state.jobForm;
-        const ready = (state.providers || []).filter(p => p.status === 'ready');
-        const provBoxes = (state.providers || []).map(p => {
-            const ok = p.status === 'ready';
-            const why = p.status === 'missing_key' ? 'no key' : (p.status === 'missing_config' ? 'Censys org ID not configured' : p.status);
-            return `<label class="od-check ${ok ? '' : 'od-disabled'}"><input type="checkbox" data-od-prov="${esc(p.provider)}"
-                ${ok ? '' : 'disabled'} ${j.providers.includes(p.provider) ? 'checked' : ''}> ${esc(p.label)}${ok ? '' : ` <i class="od-muted">(${esc(why)})</i>`}</label>`;
-        }).join('');
-        const needsProv = j.mode !== 'targeted';
-        const queryLabel = { global: 'Query (optional — leave empty for built-in open-directory patterns)', targeted: 'Directory URL', keyword: 'Keyword (file or directory name)' }[j.mode];
-        return `
-            <div class="od-card">
-                <h4>New hunt</h4>
-                <div class="od-seg">${['global', 'targeted', 'keyword'].map(m =>
-                    `<button type="button" class="${j.mode === m ? 'active' : ''}" data-od-mode="${m}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}</div>
-                <label class="od-lbl">${queryLabel}
-                    <input class="od-input od-wide" data-od-jf="query" value="${esc(j.query)}" placeholder="${j.mode === 'targeted' ? 'http://203.0.113.5:8080/files/' : (j.mode === 'keyword' ? 'loader.exe' : '')}"></label>
-                ${needsProv ? `<div class="od-lbl">Providers<div class="od-checks">${provBoxes}</div>
-                    ${ready.length ? '' : '<span class="od-muted">No provider is ready.</span>'}</div>
-                    <label class="od-lbl">Country (optional, 2-letter)
-                        <input class="od-input" data-od-jf="country" maxlength="2" value="${esc(j.country)}" style="width:80px"></label>` : ''}
-                <div class="od-row">
-                    <label class="od-lbl">Max depth <input class="od-input" data-od-jf="max_depth" type="number" min="0" max="6" value="${esc(j.max_depth)}" style="width:80px" placeholder="default"></label>
-                    <label class="od-lbl">Max directories <input class="od-input" data-od-jf="max_dirs" type="number" min="1" max="500" value="${esc(j.max_dirs)}" style="width:100px" placeholder="default"></label>
-                </div>
-                <button type="button" class="od-btn od-primary" data-od-act="job-start" ${state.busy ? 'disabled' : ''}><i class="fa-solid fa-play"></i> Start hunt</button>
-            </div>`;
+    // ---- One directory ----
+    const PARTS = { brief: 'Brief', artifacts: 'Artifacts', intelligence: 'Intelligence', timeline: 'Timeline', sources: 'Sources' };
+    const ITEM = { fact: 'Observed', provider_claim: 'Reported', interpretation: 'Interpretation' };
+    const briefPart = d => `${d.brief.sections.map(s => `<section>${head(s.title)}<ul class="infra-list od-brief">${s.items.map(i => `<li>${esc(i.text)}<small>${esc(own(ITEM, i.kind, ''))}${i.sources.filter(Boolean).length ? `: ${esc(i.sources.filter(Boolean).slice(0, 4).join(', '))}` : ''}</small></li>`).join('')}</ul></section>`).join('')}
+        ${d.brief.questions.length ? `<section>${head('Open questions')}${list(d.brief.questions.map(esc))}</section>` : ''}<section>${head('Limitations')}${list(d.limitations.map(esc))}${note(`Method: ${d.brief.method}.`)}</section>`;
+    function artifactsPart(d) {
+        const a = d.artifacts, warn = { partial: ['info', 'The listing is not complete.', 'Names that are missing here can still exist.'], earlier: ['history', 'These files are from an earlier check.', 'The last check did not read a listing, so the current state is unknown.'] }[a.state];
+        return `<section>${head('Artifacts', 'Names and metadata from the listing. MANTIS did not open any file.')}${warn ? notice(...warn) : ''}${a.items.length ? O.grid(`od-detail-files-${d.id}`, a.items, { ...ARTIFACT, heads: [...ARTIFACT_HEADS, 'Actions'], row: artifactRow(false), filters: artifactFilters })
+            : a.state === 'empty' ? empty('empty', 'The listing was empty', `MANTIS read it on ${O.time(d.verification.checked_at)} and found no files.`) : empty('empty', 'The files are unknown', 'No listing was read. Search indexes report the address and no file list. This does not mean that the directory is empty.')}</section>`;
     }
-
-    function jobsView() {
-        const items = (state.jobs && state.jobs.items) || [];
-        const rows = items.map(r => `
-            <tr data-od-job="${esc(r.id)}">
-                <td><span class="od-status od-st-${esc(r.status)}">${esc(r.status)}</span></td>
-                <td>${esc(r.mode)}</td>
-                <td class="od-trunc">${esc(r.query || '—')}</td>
-                <td>${esc((r.providers || []).join(', ') || '—')}</td>
-                <td>${esc(r.stage || '')}</td>
-                <td class="od-muted">${esc(Object.entries(r.counters || {}).map(([k, v]) => `${k}:${v}`).join(' '))}</td>
-                <td>${fmtTs(r.created_at)}</td></tr>`).join('');
-        const aj = state.activeJob;
-        const active = aj ? `
-            <div class="od-card">
-                <div class="od-row od-between"><h4>Job ${esc(aj.id.slice(0, 8))} · <span class="od-status od-st-${esc(aj.status)}">${esc(aj.status)}</span> · ${esc(aj.stage || '')}</h4>
-                    <span>${['queued', 'running'].includes(aj.status) ? `<button type="button" class="od-btn" data-od-act="job-cancel" data-od-id="${esc(aj.id)}">Cancel</button>` : ''}
-                    <button type="button" class="od-btn" data-od-act="job-close">Close</button></span></div>
-                ${aj.error ? `<div class="od-warn">${esc(aj.error)}</div>` : ''}
-                <div class="od-muted">${esc(Object.entries(aj.counters || {}).map(([k, v]) => `${k}: ${v}`).join(' · ') || 'no counters yet')}</div>
-                <ul class="od-events">${(aj.events || []).map(e => `<li class="od-ev-${esc(e.level)}"><span class="od-muted">${fmtTs(e.ts)}</span> ${esc(e.message)}</li>`).join('') || '<li class="od-muted">No events yet.</li>'}</ul>
-            </div>` : '';
-        return `${jobFormView()}${active}
-            <h4>Recent jobs</h4>
-            ${rows ? `<div class="od-table-wrap"><table class="od-table"><thead><tr><th>Status</th><th>Mode</th><th>Query</th><th>Providers</th><th>Stage</th><th>Counters</th><th>Created</th></tr></thead><tbody>${rows}</tbody></table></div>`
-                   : '<p class="od-muted">No jobs yet.</p>'}`;
+    const RECORD = { offensive_ai_intel: 'aof-intel', c2_exposure: 'exposure-monitor', c2_hunting_catalog: 'c2-hunting-catalog', cti_articles: 'cti', vulnerability_intel: 'poc-index' };
+    /** Opens the record in the module that holds it. No provider is asked. */
+    function openRecord(ref) {
+        const key = ref.detail.knowledge_record || (ref.source === 'malware_tools_knowledge' ? ref.detail.record : '');
+        if (key) return window.KnowledgeBase.openEntity(key);
+        document.querySelector(`.nav-item[data-tab="${RECORD[ref.source]}"]`)?.click();
+        if (ref.source === 'vulnerability_intel') window.openPocIndexPane(ref.name);
+        if (ref.source === 'cti_articles' && ref.detail.article) window.ctiOpenArticle(ref.detail.article);
     }
-
-    function watchlistView() {
-        const items = (state.watch && state.watch.items) || [];
-        const rows = items.map(r => `
-            <tr data-od-open="${r.directory_id}">
-                <td>${score(r.interest_score, r.interest_class)}</td>
-                <td>${urlText(r.url)}</td>
-                <td>${r.enabled ? 'enabled' : 'paused'}</td>
-                <td class="od-num">${Math.round(r.interval_minutes / 60)} h</td>
-                <td>${fmtTs(r.last_scan_at)}</td>
-                <td>${fmtTs(r.next_scan_at)}</td>
-                <td><button type="button" class="od-btn" data-od-act="unwatch" data-od-id="${r.directory_id}">Remove</button></td></tr>`).join('');
-        return rows ? `<div class="od-table-wrap"><table class="od-table"><thead><tr><th>Score</th><th>Directory</th><th>State</th><th class="od-num">Every</th><th>Last scan</th><th>Next scan</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
-                    : '<p class="od-muted">Nothing is watched. Open a directory and choose “Watch” to rescan it on a schedule and record added, removed and changed files.</p>';
+    function refRow(r) {
+        const facts = [r.detail.publisher, r.detail.category, r.detail.status, r.detail.severity, r.detail.kev ? 'Known to be exploited' : '', r.detail.context].filter(v => typeof v === 'string' && v), link = r.source === 'offensive_ai_intel' ? safeUrl(r.url) : '';
+        const target = r.detail.knowledge_record ? 'Threat Actor KB' : r.source_label;
+        return `<tr><td class="infra-kind"><strong>${esc(r.name)}</strong><small>${esc(own(KINDS, r.kind, sentence(r.kind)))}${facts.length ? `, ${esc(facts.join(', ').slice(0, 300))}` : ''}</small></td><td>${esc(r.source_label)}${r.providers?.length ? `<small>From ${esc(r.providers.map(provider).join(', '))}</small>` : ''}</td>
+            <td>${esc(sentence(r.matched_on))}${r.matched_value ? `<small class="hd-mono">${esc(r.matched_on === 'address' ? defangIoc(r.matched_value) : r.matched_value)}</small>` : ''}</td><td class="infra-note">${esc(r.statement)}</td><td>${r.reported_at ? when(r.reported_at) : muted('Not stated')}</td>
+            <td><div class="sgm-row-actions">${r.detail.knowledge_record || Object.hasOwn(RECORD, r.source) || r.detail.record ? act('record', `Open in ${target}`, 'visibility', `data-key="${esc(r.id)}"`) : ''}${link ? `<a class="sgm-icon-btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer" title="Open the published report" aria-label="Open the published report">${icon('open_in_new')}</a>` : ''}${act('case', 'Add to case', 'work_outline', `data-kind="reference" data-key="${esc(r.id)}" data-label="${esc(r.name)}"`)}</div></td></tr>`;
     }
-
-    function settingsView() {
-        const provs = (state.providers || []).map(p => `<tr><td>${esc(p.label)}</td>
-            <td><span class="od-status od-st-${p.status === 'ready' ? 'completed' : 'error'}">${esc(p.status)}</span></td>
-            <td>${esc(p.key_source || '—')}</td><td>${p.country_filter ? 'yes' : 'no'}</td><td class="od-num">${esc(p.max_page_size)}</td></tr>`).join('');
-        const s = state.scoring;
-        let scoring = '<p class="od-muted">Loading…</p>';
-        if (s) {
-            const w = Object.entries(s.weights || {}).map(([k, v]) => `<tr><td>${esc(k.replace(/_/g, ' '))}</td><td class="od-num">+${esc(v)}</td></tr>`).join('');
-            const cats = Object.entries(s.categories || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc((v || []).join(' '))}</td></tr>`).join('');
-            scoring = `<div class="od-two">
-                <div><h4>Weights (score capped at 100)</h4><table class="od-table"><tbody>${w}</tbody></table>
-                <p class="od-muted">High ≥ ${esc(s.thresholds && s.thresholds.high)} · Medium ≥ ${esc(s.thresholds && s.thresholds.medium)}</p></div>
-                <div><h4>File categories</h4><table class="od-table"><tbody>${cats}</tbody></table>
-                <h4>Suspicious name patterns</h4><p class="od-pats">${(s.name_patterns || []).map(p => `<span class="od-tag">${esc(p)}</span>`).join(' ')}</p></div></div>`;
-        }
-        return `
-            <h4>Discovery providers</h4>
-            <div class="od-table-wrap"><table class="od-table"><thead><tr><th>Provider</th><th>Status</th><th>Key source</th><th>Country filter</th><th class="od-num">Page size</th></tr></thead><tbody>${provs}</tbody></table></div>
-            <p class="od-muted">Provider keys are managed under Settings → API keys (FOFA, ZoomEye, Shodan, Censys). A server environment key is used when you have not saved your own. Censys also needs its organization ID in the server environment.</p>
-            <h4>Interest scoring</h4>
-            <p class="od-muted">Read-only. The scoring rules are applied server-side; every directory lists the rules that fired. Analysts can override a directory’s class from its detail view.</p>
-            ${scoring}`;
+    function intelligencePart(d) {
+        const of = (...names) => d.references.filter(r => names.includes(r.evidence_class)), show = (id, items) => O.grid(`od-refs-${id}-${d.id}`, items, { many: 'references', heads: ['Name', 'Source', 'Matched on', 'What it means', 'Reported', 'Actions'], row: refRow, text: r => [r.name, r.source_label, r.statement].join(' '), filters: [{ key: 'kind', label: 'Kinds', of: r => [own(KINDS, r.kind, r.kind)] }, { key: 'source', label: 'Sources', of: r => [r.source_label] }], sort: { kind: ['Kind', (a, b) => compare(a.kind, b.kind)], date: ['Reported', (a, b) => compare(b.reported_at, a.reported_at)] } });
+        const block = (id, title, text, items) => items.length ? `<section>${head(title, text)}${show(id, items)}</section>` : '';
+        const failed = d.coverage.filter(c => c.kind === 'local' && c.status === 'unavailable').map(c => c.label);
+        return `${notice('info', 'None of this is independently verified evidence.', 'It shows what sources state about the address, or which names are equal.')}${failed.length ? notice('warning', 'Not every source could be read.', `${failed.join(', ')}. No match there is unknown.`, 'is-warning') : ''}
+            ${block('provider', 'Reported by providers', 'Labels that a search index gives the host.', of('provider_reported'))}${block('local', 'Records with this exact address', 'Local intelligence lists the address. The record can be about another service or an earlier user of the host.', of('local_intelligence'))}${block('name', 'Only a name or an identifier is equal', 'A file can have any name. An equal name identifies neither malware nor an actor.', of('unverified_association', 'observed_metadata'))}
+            ${d.references.length ? '' : empty('empty', 'No references', 'No readable local source lists this address, and no name is equal to a known one. This does not show that the directory is harmless.')}`;
     }
-
-    function detailView() {
+    const CHANGE = { added: ['Added', 'low'], removed: ['Removed', 'medium'], changed: ['Changed', 'medium'], unknown: ['Unknown', 'neutral'] };
+    const value = (f, v) => v == null ? 'not stated' : f.field === 'Size' ? formatBytes(v) : O.time(v);
+    function comparison() {
+        const c = state.compared;
+        if (!c) return note('Comparing the two checks.');
+        if (c.error) return `${notice('error', 'The comparison failed.', c.error, 'is-warning')}<div class="od-tools">${button('compare', 'Try Again', 'refresh')}</div>`;
+        const row = i => { const [label, tone] = CHANGE[i.state]; return `<tr><td class="infra-kind"><code>${esc(i.name)}</code><small>${esc(i.category_label)}</small></td><td>${badge(tone, label)}</td><td>${i.fields.map(f => `<div>${esc(f.field)}: ${esc(value(f, f.before))} to ${esc(value(f, f.after))}</div>`).join('') || (i.size == null ? muted('No size stated') : esc(formatBytes(i.size)))}${i.note ? `<small>${esc(i.note)}</small>` : ''}</td></tr>`; };
+        return `<div class="od-compared">${c.counts ? `<p class="vtr-note">${esc(['added', 'removed', 'changed', 'unknown', 'unchanged'].map(k => `${(c.counts[k] || 0).toLocaleString()} ${k}`).join(', '))}</p>` : ''}${c.note ? notice('info', '', c.note) : ''}
+            ${c.items.length ? O.grid('od-compare', c.items, { many: 'differences', heads: ['Name', 'State', 'Details'], row, text: i => i.name, filters: [{ key: 'state', label: 'States', of: i => [CHANGE[i.state][0]] }] }) : c.counts ? note('Both listings show the same names, sizes and dates.') : ''}</div>`;
+    }
+    function timelinePart(d) {
+        const h = d.history, option = (s, on) => `<option value="${s.id}"${on ? ' selected' : ''}>${esc(O.time(s.taken_at))}, ${esc(s.status === 'verified' ? plural(s.file_count, 'file') : s.status === 'incomplete' ? `${plural(s.file_count, 'file')}, not complete` : 'no listing')}</option>`;
+        const [after, before] = state.pair || h.snapshots.slice(0, 2).map(s => s.id), select = (name, chosen) => `<label class="od-pick">${name === 'before' ? 'Earlier' : 'Later'} <select class="sigma-filter-select" data-od-compare="${name}">${h.snapshots.map(s => option(s, s.id === chosen)).join('')}</select></label>`;
+        return `<section>${head('Compare two checks', 'Reads two saved listings. Nothing is requested again.', h.snapshots.length > 1 ? `<div class="od-tools">${select('before', before)}${select('after', after)}</div>` : '')}${h.snapshots.length > 1 ? comparison() : note(h.snapshots.length ? 'There is one saved check. A comparison needs two.' : 'MANTIS has not saved a listing of this directory. Only a direct check creates one.')}</section>
+            <section>${head('Timeline', h.note)}${h.timeline.length ? O.grid(`od-timeline-${d.id}`, h.timeline, { many: 'events', heads: ['Time', 'Event', 'Details', 'Source'], text: e => [e.label, e.text, e.source].join(' '), filters: [{ key: 'source', label: 'Sources', of: e => [e.source] }], row: e => `<tr><td>${when(e.at)}</td><td>${esc(e.label)}</td><td class="infra-note">${esc(e.text)}</td><td>${esc(e.source)}</td></tr>` }) : note('No event is recorded.')}</section>`;
+    }
+    const READ = { match: 'Match', no_match: 'No match', unavailable: 'Could not be read', not_used: 'Not used', reported: 'Reported', confirmed: 'Listing confirmed' };
+    const sourcesPart = d => `<section>${head('Where the record comes from')}${table(['Source', 'Kind', 'Search', 'Recorded'], d.provenance.map(p => `<tr><td>${esc(p.label)}</td><td>${esc(sentence(p.kind))}</td><td class="infra-kind"><code>${esc(p.kind === 'targeted' ? defangIoc(p.query) : p.query) || ''}</code></td><td>${when(p.recorded_at)}</td></tr>`).join(''))}</section>
+        <section>${head('Sources that were read')}${table(['Source', 'State', 'Records', 'Data from'], d.coverage.map(c => `<tr><td>${esc(c.label)}</td><td>${esc(own(READ, c.status, sentence(c.status)))}</td><td>${c.status === 'unavailable' ? muted('Unknown') : esc(c.records)}</td><td>${when(c.as_of) || muted('Not stated')}</td></tr>`).join(''))}</section>
+        <section>${head('Data governance', d.data_usage.note)}${rows([['Storage', d.data_usage.store ? 'Allowed' : 'Not clearly allowed'], ['Export', d.data_usage.export ? 'Allowed' : 'Not clearly allowed'], ['AI services', 'Never'], ['Sources without a clear permission', d.data_usage.closed.map(provider).join(', ')]])}</section>`;
+    function detailPage() {
         const d = state.detail;
-        if (!d) return '<p class="od-muted">Loading…</p>';
-        const dir = d.directory;
-        const reasons = (dir.interest_reasons || []).map(r => `<li><b>+${esc(r.points)}</b> ${esc(r.label)}</li>`).join('') || '<li class="od-muted">No scoring rules fired.</li>';
-        const files = (d.files || []).map(f => `<tr class="${f.removed_at ? 'od-removed' : ''}">
-            <td>${f.is_dir ? '<i class="fa-regular fa-folder"></i> ' : ''}<span class="od-fname">${esc(f.name)}</span></td><td>${esc(f.extension)}</td>
-            <td class="od-num">${esc(fmtSize(f.size))}</td><td>${fmtTs(f.modified_at)}</td><td>${fmtTs(f.first_seen)}</td><td>${f.removed_at ? 'removed ' + fmtTs(f.removed_at) : ''}</td><td>${copyBtn(f.url)}</td></tr>`).join('');
-        const src = (d.sources || []).map(s => `<li>${esc(s.provider)} · ${esc(s.source_kind)} · <span class="od-muted">${esc(s.query || '')} · ${fmtTs(s.discovered_at)}</span></li>`).join('') || '<li class="od-muted">None.</li>';
-        const changes = (d.changes || []).map(c => `<tr><td>${fmtTs(c.detected_at)}</td><td>${esc(c.change_type)}</td><td class="od-fname">${esc(c.subject)}</td><td class="od-muted">${esc([c.old_value, c.new_value].filter(Boolean).join(' → '))}</td></tr>`).join('');
-        const watched = !!d.watch;
-        return `
-            <button type="button" class="od-back" data-od-act="back">← Back</button>
-            <div class="od-row od-between od-detail-head">
-                <h3 class="od-dtitle">${urlText(dir.url)}</h3>
-                <span>${score(dir.interest_score, dir.effective_class)} ${badge(dir.effective_class)}</span>
-            </div>
-            <div class="od-meta">
-                <span>Status <b>${esc(dir.status)}</b></span><span>Listing <b>${esc(dir.listing_type || '—')}</b> (${esc(dir.listing_confidence == null ? '—' : dir.listing_confidence)}%)</span>
-                <span>Server <b>${esc(dir.server || '—')}</b></span><span>IP <b>${esc(dir.ip || '—')}</b></span>
-                <span>Files <b>${esc(dir.file_count)}</b></span><span>Subdirs <b>${esc(dir.subdir_count)}</b></span>
-                <span>First seen <b>${fmtTs(dir.first_seen)}</b></span><span>Last checked <b>${fmtTs(dir.last_checked)}</b></span>
-            </div>
-            ${dir.error ? `<div class="od-warn">${esc(dir.error)}</div>` : ''}
-            <div class="od-actions">
-                <button type="button" class="od-btn" data-od-act="${watched ? 'unwatch' : 'watch'}" data-od-id="${dir.id}">${watched ? 'Stop watching' : 'Watch (daily rescan)'}</button>
-                <button type="button" class="od-btn" data-od-act="override" data-od-id="${dir.id}" data-od-val="confirmed_interest" ${dir.override === 'confirmed_interest' ? 'disabled' : ''}>Mark confirmed</button>
-                <button type="button" class="od-btn" data-od-act="override" data-od-id="${dir.id}" data-od-val="false_positive" ${dir.override === 'false_positive' ? 'disabled' : ''}>Mark false positive</button>
-                ${dir.override ? `<button type="button" class="od-btn" data-od-act="override" data-od-id="${dir.id}" data-od-val="">Clear override</button>` : ''}
-            </div>
-            <div class="od-two">
-                <div><h4>Why this score</h4><ul class="od-list">${reasons}</ul></div>
-                <div><h4>Discovered via</h4><ul class="od-list">${src}</ul></div>
-            </div>
-            <h4>Files (${esc(d.files_total == null ? (d.files || []).length : d.files_total)})</h4>
-            ${files ? `<div class="od-table-wrap"><table class="od-table"><thead><tr><th>Name</th><th>Ext</th><th class="od-num">Size</th><th>Modified</th><th>First seen</th><th></th><th></th></tr></thead><tbody>${files}</tbody></table></div>` : '<p class="od-muted">No files recorded.</p>'}
-            <h4>Changes</h4>
-            ${changes ? `<div class="od-table-wrap"><table class="od-table"><thead><tr><th>When</th><th>Type</th><th>Item</th><th>Detail</th></tr></thead><tbody>${changes}</tbody></table></div>`
-                      : '<p class="od-muted">No changes recorded. Watch this directory to track changes between scans.</p>'}`;
+        if (d.restricted) return `<div>${button('back', 'Back', 'arrow_back')}</div>${empty('empty', 'This record is not shown', d.reason)}`;
+        const numbers = { artifacts: d.artifacts.files, intelligence: d.references.length, timeline: d.history.timeline.length }, indexed = d.history.provider_reports.map(r => r.observed_at).filter(Boolean).sort().at(-1);
+        const parts = { brief: briefPart, artifacts: artifactsPart, intelligence: intelligencePart, timeline: timelinePart, sources: sourcesPart };
+        return `<div class="od-tools">${button('back', 'Back', 'arrow_back')}<span class="od-space"></span>${d.artifacts.items?.length ? button('save-listing', 'Save Listing as Evidence', 'inventory_2', `data-id="${d.id}" title="Saves names, sizes and dates in Evidence Collection. No file is downloaded"`) : ''}${button('case', 'Add to Case', 'work_outline', `data-kind="directory" data-label="${esc(d.identity.defanged)}"`)}${d.editable ? `${button('mark', d.bookmark ? 'Edit Bookmark' : 'Bookmark', d.bookmark ? 'star' : 'star_border', `data-id="${d.id}"`)}${button('review', d.review.value ? 'Edit Review' : 'Review', 'edit_note')}` : ''}</div>
+            <div class="infra-seed"><div class="infra-seed-title"><code>${esc(d.identity.defanged)}</code>${copyBtn(d.identity.defanged, 'defanged address')}${badge(own(SCOPE_TONE, d.relevance.value, 'neutral'), d.relevance.label, d.relevance.statement)}${badge(own(STATUS_TONE, d.verification.status, 'neutral'), d.verification.label, d.verification.statement)}${d.review.value ? badge('neutral', d.review.label) : ''}</div>
+            ${rows([['Reported role', `${d.role.label}${d.role.evidence_class === 'unknown' ? '' : `. ${own(CLASSES, d.role.evidence_class, 'Unknown')}`}`], ['Independently verified', 'No'], ['First observed by MANTIS', O.time(d.history.first_observed) || 'Never'], ['Last observed by MANTIS', O.time(d.history.last_observed) || 'Never'], ['Last investigated', O.time(d.history.last_investigated) || 'Never'], ['Newest provider observation', O.time(indexed) || 'Not stated'],
+                ['Artifacts', filesCell(d) || 'Unknown, no listing was read'], ['IP address', d.identity.ip ? defangIoc(d.identity.ip) : 'Unknown'], ['Web server', d.identity.server], ['Country', d.identity.country], ['Page title', d.identity.title]])}
+            ${d.review.note || d.bookmark ? `<div class="od-notes">${d.review.note ? `<p><strong>Review note</strong> ${esc(d.review.note)}</p>` : ''}${d.bookmark ? `<p><strong>Bookmark</strong> ${esc(d.bookmark.notes || 'No note')}</p>` : ''}</div>` : ''}</div>
+            ${d.editable ? '' : notice('lock', 'Read only.', 'This record comes from an older version and has no owner. Find the address in an own hunt to review or bookmark it.')}
+            <div class="pdr-switch infra-tabs" role="group" aria-label="Views of the directory">${Object.entries(PARTS).map(([id, label]) => `<button type="button" data-od="part" data-id="${id}" aria-pressed="${id === state.part}">${label}${numbers[id] === undefined ? '' : ` <span>${numbers[id].toLocaleString()}</span>`}</button>`).join('')}</div>
+            <div class="infra-pane">${parts[state.part](d)}</div>`;
     }
 
-    // ----------------------------------------------------------------- render
+    // ---- Page ----
     function render() {
-        const el = pane();
-        if (!el) return;
-        const keepScroll = el.scrollTop;
-        const focus = document.activeElement;
-        const fid = focus && focus.dataset ? (focus.dataset.odJf || focus.dataset.odDirf || focus.dataset.odFilef) : null;
-        let body;
-        if (state.detailId != null) body = detailView();
-        else body = ({ overview: overviewView, explorer: explorerView, files: filesView, jobs: jobsView, watchlist: watchlistView, settings: settingsView })[state.view]();
-        const nav = state.detailId != null ? '' : `<div class="od-tabs">${VIEWS.map(([k, l, i]) =>
-            `<button type="button" class="${state.view === k ? 'active' : ''}" data-od-view="${k}"><i class="fa-solid ${i}"></i> ${l}</button>`).join('')}</div>`;
-        el.innerHTML = `<div class="od-wrap">
-            <div class="od-header"><div><h2 class="od-title">Open Directory Hunting</h2>
-                <p class="od-sub">Find, verify and track exposed web directory listings. Discovered URLs are untrusted: nothing here fetches or opens a file.</p></div></div>
-            ${nav}
-            ${state.notice ? `<div class="od-note">${esc(state.notice)}</div>` : ''}
-            ${state.error ? `<div class="od-warn">${esc(state.error)}</div>` : ''}
-            ${body}</div>`;
-        el.scrollTop = keepScroll;
-        if (fid) {
-            const sel = `[data-od-jf="${fid}"],[data-od-dirf="${fid}"],[data-od-filef="${fid}"]`;
-            const n = el.querySelector(sel);
-            if (n && n !== document.activeElement) { n.focus(); try { n.setSelectionRange(n.value.length, n.value.length); } catch (_) { /* number input */ } }
-        }
+        const root = pane();
+        if (!root) return;
+        const inside = state.detail || state.hunt, views = { directories: directoriesTab, artifacts: artifactsTab, hunts: huntsTab, bookmarks: bookmarksTab };
+        root.setAttribute('data-ai-withheld', '');
+        const evidence = state.tab === 'evidence' && !inside;
+        root.innerHTML = `${window.MantisPageHeader.render({ tab: 'opendir', title: 'OpenDir Hunt & Evidence Collection', description: 'Open Directory Intelligence and authorized local Evidence Collection workbench.', actionsHtml: `<button type="button" class="sigma-btn-primary" data-od="${evidence ? 'collect' : 'new'}">${icon('add')} ${evidence ? 'New Collection' : 'New Hunt'}</button>` })}
+            <div class="pdr-switch infra-tabs od-tabs" role="group" aria-label="OpenDir Hunt views">${Object.entries(TABS).map(([id, label]) => `<button type="button" data-od="tab" data-id="${id}" aria-pressed="${id === state.tab}">${label}</button>`).join('')}</div>
+            <div class="vtr infra-view od-view" aria-live="polite">${state.error ? empty('error', 'The records could not be loaded', state.error, button('retry', 'Try Again', 'refresh')) : state.loading ? stateHtml('loading', 'Loading') : inside ? (state.detail ? detailPage() : huntPage()) : evidence ? '<div id="od-evidence"></div>' : `<div class="infra-pane">${views[state.tab]()}</div>`}</div>`;
+        if (evidence) window.OpenDirEvidence.mount(document.getElementById('od-evidence'));
     }
-
-    // ----------------------------------------------------------------- data
-    async function guard(fn) {
+    /** Runs a load. An answer that a newer action has replaced is dropped. */
+    async function load(work, quiet = false) {
+        const mine = ++asked;
         state.error = '';
-        try { await fn(); } catch (e) { state.error = e.message || String(e); }
+        state.loading = !quiet;
         render();
+        // On a narrow window an outer element scrolls instead of the page area.
+        for (let box = quiet ? null : pane(); box; box = box.parentElement) box.scrollTop = 0;
+        try { const apply = await work(); if (mine !== asked) return; apply(); } catch (error) { if (mine !== asked || error.message === 'signed out') return; state.error = error.message; }
+        state.loading = false;
+        render();
+        watch();
     }
-    const loadProviders = async () => { state.providers = (await api('/status')).providers; };
-    const loadOverview = async () => { state.overview = await api('/overview'); };
-    const loadDirs = async () => { state.dirs = await api('/directories' + qs({ ...state.dirFilter, limit: 200 })); };
-    const loadFiles = async () => { state.files = await api('/files' + qs({ ...state.fileFilter, limit: 300 })); };
-    const loadJobs = async () => { state.jobs = await api('/jobs'); };
-    const loadWatch = async () => { state.watch = await api('/watchlist'); };
-    const loadScoring = async () => { state.scoring = await api('/settings/scoring'); };
-
-    async function loadView() {
-        const v = state.view;
-        await loadProviders().catch(() => { /* shown by the view that needs it */ });
-        if (v === 'overview') await loadOverview();
-        else if (v === 'explorer') { await loadDirs(); loadScoreHistogram(); }
-        else if (v === 'files') await loadFiles();
-        else if (v === 'jobs') { await loadJobs(); startPolling(); }
-        else if (v === 'watchlist') await loadWatch();
-        else if (v === 'settings') await loadScoring();
-    }
-
-    async function openDirectory(id) {
-        state.detailId = id; state.detail = null; render();
-        const [d, files, changes] = await Promise.all([
-            api('/directories/' + id), api(`/directories/${id}/files?limit=500&include_removed=true`), api(`/directories/${id}/changes?limit=100`),
-        ]);
-        state.detail = { ...d, files: files.items, files_total: files.total, changes: changes.items };
-    }
-
-    async function openJob(id) {
-        state.activeJob = await api('/jobs/' + id);
-        startPolling();
+    const show = {
+        directories: () => load(async () => { const open = ['association', 'review', 'excluded'].filter(s => state.lists[s]?.open), all = await Promise.all(['threat', ...open].map(s => api(`/directories?scope=${s}&limit=${LOAD}`))); return () => ['threat', ...open].forEach((s, i) => { state.lists[s] = { open: true, data: all[i] }; }); }, !!state.lists.threat),
+        artifacts: () => load(async () => { const data = await api(`/files?scope=${state.fileScope}&limit=${FILES}`); return () => { state.files = data; }; }, true),
+        hunts: () => load(async () => { const data = await api(`/jobs?limit=${LOAD}`); return () => { state.hunts = data; }; }, !!state.hunts),
+        evidence: () => { asked += 1; clearTimeout(timer); Object.assign(state, { error: '', loading: false }); render(); },
+        bookmarks: () => load(async () => { const data = await api('/watchlist'); return () => { state.marks = data; }; }, !!state.marks),
+    };
+    const openDirectory = (id, quiet = false) => load(async () => { const { directory } = await api(`/directories/${id}`); return () => { if (state.detail?.id !== directory.id) Object.assign(state, { part: 'brief', compared: null, pair: null }); state.detail = directory; }; }, quiet);
+    const openHunt = (id, quiet = false) => load(async () => {
+        const job = await api(`/jobs/${id}`), open = Object.keys(state.hunt?.job.id === id ? state.hunt.groups : {}), results = running(job) ? null : await api(`/jobs/${id}/results?limit=${LOAD}`), found = results ? await Promise.all(open.map(s => api(`/jobs/${id}/results?scope=${s}&limit=${LOAD}`))) : [];
+        return () => { state.hunt = { job, results, groups: Object.fromEntries(found.map((f, i) => [open[i], f])) }; };
+    }, quiet);
+    const reload = () => state.detail ? openDirectory(state.detail.id, true) : state.hunt ? openHunt(state.hunt.job.id, true) : show[state.tab]();
+    /** Asks MANTIS again while a hunt runs. */
+    function watch() {
+        clearTimeout(timer);
+        const active = state.detail ? false : state.hunt ? running(state.hunt.job) : state.tab === 'hunts' && state.hunts?.items.some(running);
+        if (active && visible() && !state.error) timer = setTimeout(() => { if (visible() && !state.detail) reload(); }, 3000);
     }
 
-    function startPolling() {
-        stopPolling();
-        pollTimer = setInterval(async () => {
-            const p = pane();
-            if (!p || p.style.display === 'none' || state.view !== 'jobs' || state.detailId != null) return stopPolling();
-            const active = state.activeJob && ['queued', 'running'].includes(state.activeJob.status);
-            const anyRunning = state.jobs && state.jobs.items.some(j => ['queued', 'running'].includes(j.status));
-            if (!active && !anyRunning) return stopPolling();
-            try {
-                await loadJobs();
-                if (state.activeJob) state.activeJob = await api('/jobs/' + state.activeJob.id);
-                render();
-            } catch (_) { /* transient; next tick retries */ }
-        }, 3000);
-    }
-    function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+    // ---- Dialogs ----
+    const field = (label, control) => `<label class="od-field"><span>${esc(label)}</span>${control}</label>`;
+    const dialog = options => { const modal = openModal(options); modal.classList.add('od-modal'); modal.setAttribute('data-ai-withheld', ''); return modal; };
+    const { button: formButton, submit } = window.CaseTools;
+    const error = '<p class="cm-error" role="alert" hidden></p>', done = text => window.showNotification?.(text);
+    const known = id => [state.detail, ...Object.values(state.lists).flatMap(l => l.data?.items || []), ...(state.marks?.items || []), ...(state.hunt?.results?.items || []), ...Object.values(state.hunt?.groups || {}).flatMap(g => g.items)].find(d => d && d.id === id);
 
-    async function startJob() {
-        const j = state.jobForm;
-        const body = { mode: j.mode, query: j.query.trim(), providers: j.mode === 'targeted' ? [] : j.providers };
-        if (j.mode === 'targeted' && !body.query) throw new Error('Enter the directory URL to hunt.');
-        if (j.mode === 'keyword' && !body.query) throw new Error('Enter a keyword.');
-        if (j.mode !== 'targeted' && !body.providers.length) throw new Error('Select at least one ready provider.');
-        if (j.country.trim()) body.country = j.country.trim().toUpperCase();
-        if (j.max_depth !== '') body.max_depth = Number(j.max_depth);
-        if (j.max_dirs !== '') body.max_dirs = Number(j.max_dirs);
-        state.busy = true; render();
-        try {
-            const out = await send('/jobs', 'POST', body);
-            state.notice = out.deduplicated ? 'An identical hunt is already running; showing it.' : 'Hunt started.';
-            await loadJobs();
-            await openJob(out.id);
-        } finally { state.busy = false; }
+    function markDialog(id) {
+        const mark = known(id)?.bookmark;
+        const modal = dialog({ title: mark ? 'Edit Bookmark' : 'Add Bookmark', body: `${error}${field('Note, optional', `<textarea class="hd-input" rows="4" maxlength="2000" autofocus>${esc(mark?.notes || '')}</textarea>`)}${note('Only you see the bookmark and the note.')}`, footer: `${mark ? formButton('Remove', 'delete', 'data-remove') : ''}${formButton('Save', '', 'data-save', 'primary')}` });
+        modal.querySelector('[data-save]').addEventListener('click', event => submit(modal, event.currentTarget, async () => { await api(`/directories/${id}/watch`, 'POST', { notes: modal.querySelector('textarea').value }); modal.mantisClose(true); done('Bookmark saved.'); reload(); }));
+        modal.querySelector('[data-remove]')?.addEventListener('click', () => { modal.mantisClose(true); unmark(id); });
+    }
+    async function unmark(id) {
+        if (!await window.mantisConfirm({ title: 'Remove Bookmark', message: 'Remove the bookmark and its note? The directory record stays.', confirmText: 'Remove', danger: true })) return;
+        try { await api(`/directories/${id}/watch`, 'DELETE'); done('Bookmark removed.'); } catch (problem) { window.showNotification?.(problem.message, 'error'); }
+        reload();
+    }
+    function reviewDialog() {
+        const { id, review } = state.detail, options = [['', 'Not reviewed'], ['confirmed_interest', 'Relevant'], ['false_positive', 'False positive']];
+        const modal = dialog({ title: 'Review Directory', body: `${error}${field('Assessment', `<select class="hd-input" autofocus>${options.map(([v, l]) => `<option value="${v}"${v === (review.value || '') ? ' selected' : ''}>${l}</option>`).join('')}</select>`)}${field('Note, optional', `<textarea class="hd-input" rows="4" maxlength="500">${esc(review.note)}</textarea>`)}${note('A false positive moves to the review area. "Relevant" does not make a directory threat-related, because that needs a source.')}`, footer: formButton('Save Review', '', 'data-save', 'primary') });
+        modal.querySelector('[data-save]').addEventListener('click', event => submit(modal, event.currentTarget, async () => { await api(`/directories/${id}/override`, 'POST', { override: modal.querySelector('select').value || null, note: modal.querySelector('textarea').value }); modal.mantisClose(true); done('Review saved.'); reload(); }));
+    }
+    function caseDialog({ kind, key, label }) {
+        const { id, identity } = state.detail;
+        window.CaseTools.addToCase({ open: 'evidence', items: [{ part: 'items', label, detail: kind === 'directory' ? '' : identity.defanged, data: { kind, id: key || '' } }], notice: 'MANTIS adds the source, the times and the limitations. The record stays unverified until an analyst confirms it in the case.', send: body => api(`/directories/${id}/case`, 'POST', body) });
+    }
+    /** Keys that the settings keep in this browser. IOC Search and Infra Search send them in the same way. */
+    const browserKeys = (names = ['fofa', 'zoomeye', 'censys', 'shodan']) => Object.fromEntries(names.map(name => [name, (localStorage.getItem(`ioc_${name}_key`) || '').trim()]).filter(([, key]) => key));
+    const KEY_STATES = { missing_key: 'No API key. Add it in Settings, API Keys', unreadable_key: 'The saved key cannot be read. Enter it again in Settings', browser_only: 'The key is only in this browser. Enter it again in Settings to save it for your account',
+        missing_config: 'The key is set, but the server has no Censys organization ID (CENSYS_ORG_ID) for it' };
+    const KEY_NOTES = { rejected: 'The provider did not accept this key', no_permission: 'The plan of this key did not allow the search' };
+    const keyText = p => p.status !== 'ready' ? own(KEY_STATES, p.status, 'Not available') : `${p.key_note ? `${own(KEY_NOTES, p.key_note.problem, 'Problem with this key')} on ${O.time(p.key_note.at)}. ` : p.key_accepted_at ? `The provider accepted this key on ${O.time(p.key_accepted_at)}. ` : 'Key not verified. '}${p.key_source === 'server' ? 'Uses the key of the server. ' : ''}${p.may_store ? 'Records can be saved' : 'Not saved, available for one hour'}`;
+    async function huntDialog() {
+        const keys = browserKeys();
+        try { state.status = await api('/status', 'POST', { keys }); } catch (problem) { return window.showNotification?.(problem.message, 'error'); }
+        const { providers, direct_checks: direct } = state.status, form = { mode: 'keyword' }, modal = dialog({ title: 'New Hunt', body: '<div class="od-form"></div>', footer: formButton('Start Hunt', 'play_arrow', 'data-start', 'primary') }), box = modal.querySelector('.od-form');
+        const TEXT = { keyword: 'Name of a file or folder on a listing page', global: 'Search text in the syntax of the provider. Empty uses the built-in listing patterns', targeted: 'Address of the directory' };
+        const total = () => { const out = modal.querySelector('.od-cost'); if (out) { const n = [...modal.querySelectorAll('[data-provider]:checked')].reduce((sum, i) => sum + providers.find(p => p.provider === i.value).requests[form.mode === 'global' && !modal.querySelector('[name=query]').value.trim() ? 'global' : 'keyword'], 0); out.textContent = n ? `Up to ${plural(n, 'provider request')}. MANTIS does not contact the hosts in the answers.` : 'Select at least one provider.'; } };
+        const choice = p => `<label class="od-choice"><input type="checkbox" data-provider value="${esc(p.provider)}"${p.status === 'ready' ? '' : ' disabled'}><span>${esc(p.label)}<small>${esc(keyText(p))}</small></span></label>`;
+        const draw = () => { box.innerHTML = `${error}<div class="pdr-switch" role="group" aria-label="Kind of hunt">${Object.entries(MODES).filter(([m]) => direct || m !== 'targeted').map(([m, l]) => `<button type="button" data-od-mode="${m}" aria-pressed="${m === form.mode}">${l}</button>`).join('')}</div>${field(TEXT[form.mode], '<input class="hd-input" name="query" maxlength="2000" autocomplete="off">')}
+            ${form.mode === 'targeted' ? `${field('Levels of subfolders, 0 to 6', '<input class="hd-input od-short" name="depth" type="number" min="0" max="6" value="0">')}<label class="od-choice"><input type="checkbox" name="confirm"><span>MANTIS may contact this server now<small>The server sees the address of this MANTIS. Only the listing is read, no file.</small></span></label>`
+                : `<fieldset class="od-choices"><legend>Providers</legend>${providers.map(choice).join('')}</fieldset>${field('Country, two letters, optional', '<input class="hd-input od-short" name="country" maxlength="2">')}<p class="vtr-note od-cost"></p>`}`; total(); };
+        draw();
+        box.addEventListener('click', event => { const mode = event.target.closest('[data-od-mode]')?.dataset.odMode; if (mode && mode !== form.mode) { form.mode = mode; draw(); } });
+        box.addEventListener('input', event => { if (event.target.name === 'query' && form.mode === 'targeted') box.querySelector('[name=confirm]').checked = false; total(); });
+        modal.querySelector('[data-start]').addEventListener('click', event => submit(modal, event.currentTarget, async () => {
+            const read = name => box.querySelector(`[name=${name}]`)?.value.trim() || '', targeted = form.mode === 'targeted', body = { mode: form.mode, query: read('query'), providers: [...box.querySelectorAll('[data-provider]:checked')].map(i => i.value) };
+            if (!body.query && form.mode !== 'global') throw new Error(targeted ? 'Enter the address of the directory.' : 'Enter a name to search for.');
+            if (targeted && !box.querySelector('[name=confirm]').checked) throw new Error('Confirm that MANTIS may contact this server.');
+            if (!targeted && !body.providers.length) throw new Error('Select at least one provider.');
+            if (targeted) Object.assign(body, { confirm_contact: true, max_depth: Number(read('depth')) || 0, query: body.query.replace(/^hxxp/i, 'http').replace(/\[\.\]/g, '.') });
+            else if (read('country')) body.country = read('country').toUpperCase();
+            if (!targeted) body.keys = browserKeys(body.providers);
+            const job = await api('/jobs', 'POST', body);
+            modal.mantisClose(true);
+            done(job.deduplicated ? 'The same hunt is already running.' : 'Hunt started.');
+            Object.assign(state, { tab: 'hunts', detail: null, hunt: null, back: null });
+            openHunt(job.id);
+        }));
     }
 
-    // ----------------------------------------------------------------- events
-    function bind() {
-        const el = pane();
-        if (!el || el.dataset.odBound) return;
-        el.dataset.odBound = '1';
-        el.addEventListener('click', e => {
-            const t = e.target.closest('[data-od-view],[data-od-act],[data-od-copy],[data-od-open],[data-od-job],[data-od-mode]');
-            if (!t) return;
-            if (t.dataset.odCopy != null) {
-                e.stopPropagation();
-                navigator.clipboard && navigator.clipboard.writeText(t.dataset.odCopy).then(() => { t.classList.add('done'); setTimeout(() => t.classList.remove('done'), 900); });
-                return;
+    // ---- Events ----
+    const actions = {
+        tab: ({ id }) => { if (id === 'evidence' && state.tab === id) window.OpenDirEvidence.leave(); Object.assign(state, { tab: id, detail: null, hunt: null }); show[id](); },
+        part: ({ id }) => { state.part = id; render(); if (id === 'timeline' && !state.compared && state.detail.history.snapshots.length > 1) actions.compare(); },
+        open: ({ id }) => openDirectory(Number(id)), hunt: ({ id }) => openHunt(id),
+        back: () => { if (state.detail) { state.detail = null; state.compared = null; if (state.hunt) return openHunt(state.hunt.job.id, true); } state.hunt = null; show[state.tab](); },
+        retry: () => reload(), new: huntDialog, collect: () => window.OpenDirEvidence.start(),
+        'save-listing': async ({ id }) => { if (await window.OpenDirEvidence.listing(Number(id))) actions.tab({ id: 'evidence' }); }, mark: ({ id }) => markDialog(Number(id)), unmark: ({ id }) => unmark(Number(id)), review: reviewDialog, case: caseDialog,
+        record: ({ key }) => { const ref = state.detail.references.find(r => r.id === key); if (ref) openRecord(ref); },
+        cancel: async ({ id }) => { try { await api(`/jobs/${encodeURIComponent(id)}/cancel`, 'POST'); done('The hunt stops after the current request.'); } catch (problem) { window.showNotification?.(problem.message, 'error'); } reload(); },
+        compare: async () => {
+            const pick = name => Number(pane().querySelector(`[data-od-compare="${name}"]`).value), { id } = state.detail;
+            const pair = state.pair = [pick('after'), pick('before')];
+            let answer;
+            try { answer = await api(`/directories/${id}/compare?before=${pair[1]}&after=${pair[0]}`); } catch (problem) { answer = { error: problem.message }; }
+            if (state.detail?.id !== id || state.pair !== pair) return; // a newer choice is on its way
+            const at = document.activeElement?.dataset.odCompare;
+            state.compared = answer;
+            if (state.part !== 'timeline') return;
+            render();
+            if (at) pane().querySelector(`[data-od-compare="${at}"]`)?.focus({ preventScroll: true });
+        },
+    };
+    function bind(root) {
+        if (root.dataset.odBound) return;
+        root.dataset.odBound = '1';
+        root.addEventListener('click', event => { const target = event.target.closest('[data-od]'); if (target && !target.disabled) actions[target.dataset.od]?.(target.dataset); });
+        root.addEventListener('change', event => { if (event.target.dataset.odField === 'fileScope') { state.fileScope = event.target.value; state.files = null; show.artifacts(); } else if (event.target.dataset.odCompare) actions.compare(); });
+        // `toggle` does not bubble. A group is loaded when it is opened for the first time.
+        root.addEventListener('toggle', async event => {
+            const { odGroup: scope, odFound: found } = event.target.dataset || {}, open = event.target.open;
+            if (scope && open !== !!state.lists[scope]?.open) {
+                state.lists[scope] = { ...state.lists[scope], open };
+                if (open && !state.lists[scope].data) { try { state.lists[scope].data = await api(`/directories?scope=${scope}&limit=${LOAD}`); } catch (problem) { state.lists[scope].open = false; window.showNotification?.(problem.message, 'error'); } if (state.tab === 'directories' && !state.detail && !state.hunt) render(); }
             }
-            if (t.dataset.odView) { state.view = t.dataset.odView; state.notice = ''; stopPolling(); guard(loadView); return; }
-            if (t.dataset.odMode) { state.jobForm.mode = t.dataset.odMode; state.jobForm.query = ''; render(); return; }
-            if (t.dataset.odOpen && !t.dataset.odAct) { state.notice = ''; guard(() => openDirectory(Number(t.dataset.odOpen))); return; }
-            if (t.dataset.odJob) { guard(() => openJob(t.dataset.odJob)); return; }
-            const id = t.dataset.odId, act = t.dataset.odAct;
-            if (act === 'back') { state.detailId = null; state.detail = null; guard(loadView); }
-            else if (act === 'dirs-load') guard(loadDirs);
-            else if (act === 'files-load') guard(loadFiles);
-            else if (act === 'job-start') guard(startJob);
-            else if (act === 'job-close') { state.activeJob = null; render(); }
-            else if (act === 'job-cancel') guard(async () => { await send(`/jobs/${id}/cancel`, 'POST'); await openJob(id); await loadJobs(); });
-            else if (act === 'watch') guard(async () => { await send(`/directories/${id}/watch`, 'POST', { interval_minutes: 1440, enabled: true }); state.notice = 'Watching; first rescan runs shortly.'; await openDirectory(Number(id)); });
-            else if (act === 'unwatch') guard(async () => {
-                await send(`/directories/${id}/watch`, 'DELETE');
-                if (state.detailId != null) await openDirectory(Number(id)); else await loadWatch();
-            });
-            else if (act === 'override') guard(async () => { await send(`/directories/${id}/override`, 'POST', { override: t.dataset.odVal || null }); await openDirectory(Number(id)); });
-        });
-        el.addEventListener('input', e => {
-            const t = e.target;
-            if (t.dataset.odJf) state.jobForm[t.dataset.odJf] = t.value;
-            else if (t.dataset.odDirf) state.dirFilter[t.dataset.odDirf] = t.value;
-            else if (t.dataset.odFilef) state.fileFilter[t.dataset.odFilef] = t.value;
-        });
-        el.addEventListener('change', e => {
-            const t = e.target;
-            if (t.dataset.odProv) {
-                const set = new Set(state.jobForm.providers);
-                t.checked ? set.add(t.dataset.odProv) : set.delete(t.dataset.odProv);
-                state.jobForm.providers = [...set];
-            } else if (t.dataset.odDirf && t.tagName === 'SELECT') { state.dirFilter[t.dataset.odDirf] = t.value; guard(loadDirs); }
-        });
-        el.addEventListener('keydown', e => {
-            if (e.key !== 'Enter') return;
-            const t = e.target;
-            if (t.dataset.odDirf) guard(loadDirs);
-            else if (t.dataset.odFilef) guard(loadFiles);
-            else if (t.dataset.odJf) guard(startJob);
-        });
+            const hunt = state.hunt;
+            if (found && open && hunt && !hunt.groups[found]) { try { hunt.groups[found] = await api(`/jobs/${hunt.job.id}/results?scope=${found}&limit=${LOAD}`); } catch (problem) { window.showNotification?.(problem.message, 'error'); } if (state.hunt === hunt && !state.detail) render(); }
+        }, true);
     }
-
-    async function init() {
-        bind();
-        stopPolling();
-        render();
-        await guard(loadView);
-    }
-    window.initOpenDir = init;
+    /** Opens one saved record from another module, for example from Infra Search. */
+    window.openOpenDirRecord = id => { Object.assign(state, { hunt: null, back: null }); document.querySelector('.nav-item[data-tab="opendir"]')?.click(); openDirectory(Number(id)); };
+    window.initOpenDir = () => { const root = pane(); if (!root) return; bind(root); reload(); };
+    // Nothing of the previous person stays on the page or in memory.
+    document.addEventListener('mantis:user-changed', () => {
+        turn += 1; asked += 1;
+        clearTimeout(timer);
+        state = fresh();
+        document.querySelector('.od-modal')?.mantisClose(true);
+        document.querySelectorAll('#opendir-pane [data-obs-grid]').forEach(grid => grid.remove());
+        const root = pane();
+        if (root) { root.innerHTML = ''; if (visible()) window.initOpenDir(); }
+    });
 })();

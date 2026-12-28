@@ -2,26 +2,33 @@
 
 Threat Knowledge holds reference material: threat actors, malware and tools, the Kaspersky TIP view, a hunting-query library, and the malware sample repository.
 
-Sidebar: **Threat Actor** (`ta`), **Kaspersky** (`ktip-ta`), **Malware & Tools** (`mwtools`), **Threat Hunting Library** (`hunting-library`), and **Malware Repository** (`malware-db`, under Reverse Engineering).
+Sidebar: **Threat Actors** (`ta`), **Malware & Tools** (`mwtools`), **Threat Hunting Library** (`hunting-library`), and **Malware Repository** (`malware-db`, under Reverse Engineering).
 
-## Threat Actor and Malware & Tools
+## Threat Actors and Malware & Tools
 
-Both views are built from MISP galaxy data (`/api/misp-galaxy/categories`, `/api/misp-galaxy/search`). Each entry shows aliases, description, references and linked clusters.
+Both pages search local copies of public sources and keep every record's origin.
 
-- Use the search to find an actor or tool by name or alias.
-- Use the category list to move between galaxy sections.
-- **Refresh** (`POST /api/misp-galaxy/refresh`) reloads the galaxy data from upstream.
+| Page | Sources | Filters |
+| --- | --- | --- |
+| Threat Actors | MISP Galaxy, 360.net, Microsoft, Tidal Cyber, Kaspersky TIP | Type, suspected origin; for Kaspersky also targeted sector and region |
+| Malware & Tools | MISP Galaxy, Malpedia | Type, platform |
+
+- Choose a source above the search, then narrow the list with the other filters. Each filter shows how many records are left.
+- Select a card for its dossier. Related entities open their own dossier, and **Back** returns to the previous one.
+- **Same name in other sources** lists records that share a name. MANTIS does not merge them, because they may describe different entities.
+- **Technical Metadata** holds the UUID, the original record name and the unchanged source fields.
+- `POST /api/misp-galaxy/refresh` reloads the data from upstream.
 
 ### Tutorial: profile an actor
 
-1. Open **Threat Actor** and search for the name or an alias.
+1. Open **Threat Actors** and search for the name or an alias.
 2. Read the description and aliases. Check the references before you rely on an alias match.
 3. Open the linked malware and tools, then open them in **Malware & Tools** for their own profiles.
 4. To find recent activity, take the actor name to [IOC Search](ioc-search.md) as a keyword, or to [Threat Intelligence](threat-intelligence.md) for the CTI corpus.
 
 ## Kaspersky
 
-Sidebar: **Kaspersky** (`ktip-ta`). Kaspersky TIP data, when a Kaspersky TIP key is configured in **Settings -> API Keys**.
+Open **Threat Actors** and select the **Kaspersky TIP** source. It needs a Kaspersky TIP key in **Settings -> API Keys**. Links to the former `ktip-ta` page open this source.
 
 - **Actors** list (`/api/ktip/actors`) and actor detail (`/api/ktip/actors/{id}`).
 - **Samples** for an actor (`/api/ktip/actors/{id}/samples`).
@@ -29,7 +36,7 @@ Sidebar: **Kaspersky** (`ktip-ta`). Kaspersky TIP data, when a Kaspersky TIP key
 - **Lookup** of an indicator (`/api/ktip/lookup`).
 - **Sandbox** outputs for a task (`/api/ktip/sandbox/{task_id}/{kind}/{md5}`).
 
-The **Reset Filters** control clears the actor filters. Without a key, the page shows the configuration state instead of data.
+Regions and countries in a Kaspersky profile describe activity, not origin, so they are not part of the origin filter.
 
 ## Threat Hunting Library
 
@@ -52,12 +59,14 @@ A library of hunting rules and VirusTotal hunting notifications.
 
 Sidebar: **Malware Repository** (`malware-db`).
 
+**Static Triage** on a sample shows its hashes, sections, imports, addresses and other facts. It reads the file and never runs it.
+
 A local store of malware samples (`backend/data/malware_db.db`), keyed by SHA-256.
 
-- **Upload** (`POST /api/malware-db/upload`) adds a sample. Upload only files you are allowed to handle, and handle them in an isolated VM.
-- **Stage** (`POST /api/malware-db/sample/{sha256}/stage`) prepares a sample for analysis.
-- **Download** (`GET /api/malware-db/sample/{sha256}/download`) returns the file.
-- Delete a sample with `DELETE /api/malware-db/sample/{sha256}`.
+- **Upload** (`POST /api/malware-db/upload`) adds up to 512 MB per file and reports each file as added, duplicate, rejected or failed. A duplicate keeps its recorded name and details; only empty fields are filled. Upload only files you are allowed to handle, in an isolated VM.
+- **Inspect** shows all hashes and metadata. The menu beside it edits, downloads, opens in Binary Lab or deletes the sample.
+- **Download** (`GET /api/malware-db/sample/{sha256}/download`) returns a ZIP protected with the password `infected`.
+- Malware family, threat actor and tags are separate fields with separate filters.
 
 Samples are stored as-is. MANTIS does not execute them.
 
@@ -72,7 +81,9 @@ Samples are stored as-is. MANTIS does not execute them.
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
-| `/api/misp-galaxy/categories`, `/api/misp-galaxy/search` | GET | Galaxy browse and search. |
+| `/api/knowledge/threat-actor`, `/api/knowledge/malware-tools` | GET | Search with `q`, `source`, `type`, `platform`, `country`, `sector`, `region`, `limit`, `offset`. |
+| `/api/knowledge-entity?key=` | GET | One record with its relationships resolved. |
+| `/api/misp-galaxy/categories`, `/api/misp-galaxy/search` | GET | Galaxy search by category. |
 | `/api/misp-galaxy/refresh` | POST | Refresh galaxy data. |
 | `/api/ktip/actors`, `/api/ktip/actors/{id}`, `/api/ktip/actors/{id}/samples` | GET | Kaspersky actors and samples. |
 | `/api/ktip/reports/search`, `/api/ktip/lookup` | GET, POST | Kaspersky reports and lookups. |
@@ -87,6 +98,6 @@ Samples are stored as-is. MANTIS does not execute them.
 
 | Symptom | Check |
 | --- | --- |
-| Kaspersky page is empty | Add the Kaspersky TIP key in **Settings -> API Keys**. |
+| Kaspersky source is empty | Add the Kaspersky TIP key in **Settings -> API Keys**. |
 | Hunting status says not available | The VirusTotal key lacks hunting access. |
 | Galaxy entry out of date | Run **Refresh** on the galaxy data. |

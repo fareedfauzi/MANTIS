@@ -31,6 +31,9 @@ ELASTIC_YARA_TREE_API = "https://api.github.com/repos/elastic/protections-artifa
 ELASTIC_YARA_RAW_BASE = "https://raw.githubusercontent.com/elastic/protections-artifacts/main/"
 ELASTIC_YARA_EXTRACT = os.path.join(YARA_RULES_DIR, "elastic")
 
+THREATDEFENCE_YARA_EXTRACT = os.path.join(YARA_RULES_DIR, "threatdefence-agentic")
+MALWAREMUSTDIE_YARA_EXTRACT = os.path.join(YARA_RULES_DIR, "malwaremustdie-artex")
+
 # Skip re-downloading the (large) bundles when a fresh copy already exists.
 # Override with MANTIS_YARA_MAX_AGE_SECONDS (default 24h); 0 forces refresh.
 YARA_MAX_AGE_SECONDS = 24 * 3600
@@ -276,10 +279,112 @@ def download_elastic_yara():
         return "failed"
 
 
+def _sync_github_yara_repo(
+    display_name: str,
+    github_repo: str,
+    ref: str,
+    extract_dir: str,
+    progress_key: str,
+    subpath: str = "",
+    force: bool = False,
+) -> str:
+    """Extract valid .yar/.yara files (never YARA-L .yaral) from a shared GitHub archive."""
+    import io
+    import re
+    import github_repo_cache
+
+    t0 = time.monotonic()
+    if not force and _is_fresh(extract_dir):
+        logger.info("%s YARA rules are fresh, skipping (dir=%s)", display_name, extract_dir)
+        progress.skip(progress_key, "Already up to date (cached)")
+        return "skipped-fresh"
+    progress.start(progress_key, message=f"Syncing {display_name} YARA rules")
+    os.makedirs(YARA_RULES_DIR, exist_ok=True)
+    staging_dir = extract_dir + ".staging"
+    sub_prefix = (subpath or "").strip().strip("/")
+    skip_dirs = {".github", "tests", "test", "fixtures", "generated", "deploy", "lab", "tools", "vendor"}
+    rule_re = re.compile(r"(?m)^\s*(?:(?:private|global)\s+)*rule\s+[A-Za-z_][A-Za-z0-9_]*")
+    try:
+        payload, _ = github_repo_cache.fetch_github_archive(
+            github_repo,
+            ref,
+            progress_cb=lambda done, total: progress.set_bytes(progress_key, done, total),
+        )
+        if not payload:
+            raise RuntimeError("Empty archive payload")
+        if os.path.isdir(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        os.makedirs(staging_dir, exist_ok=True)
+        count = 0
+        with zipfile.ZipFile(io.BytesIO(payload), "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                parts = info.filename.replace("\\", "/").split("/")
+                if len(parts) < 2 or any(p in ("", ".", "..") for p in parts):
+                    continue
+                rel = "/".join(parts[1:])
+                if sub_prefix:
+                    if not rel.startswith(sub_prefix + "/"):
+                        continue
+                    rel = rel[len(sub_prefix) + 1:]
+                low_parts = [p.lower() for p in rel.split("/")[:-1]]
+                if any(p in skip_dirs for p in low_parts):
+                    continue
+                low_name = rel.lower()
+                if not (low_name.endswith(".yar") or low_name.endswith(".yara")):
+                    continue
+                raw = zf.read(info)
+                text = raw.decode("utf-8", errors="replace")
+                if not rule_re.search(text):
+                    continue
+                dest = os.path.join(staging_dir, *rel.split("/"))
+                os.makedirs(os.path.dirname(dest) or staging_dir, exist_ok=True)
+                with open(dest, "wb") as out_f:
+                    out_f.write(raw)
+                count += 1
+        if count == 0:
+            raise RuntimeError(f"No valid YARA rule files found in {github_repo}")
+        _replace_dir(staging_dir, extract_dir)
+        purge_tombstoned_rules()
+        logger.info("%s YARA rules ready in %.2fs (%d files)", display_name, time.monotonic() - t0, count)
+        progress.finish(progress_key, f"{count} rule files ready")
+        return "downloaded"
+    except Exception as e:
+        logger.warning("%s YARA sync failed after %.2fs: %s", display_name, time.monotonic() - t0, e)
+        progress.fail(progress_key, f"Sync failed: {e}")
+        if os.path.isdir(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        return "failed"
+
+
+def download_threatdefence_yara(force: bool = False):
+    return _sync_github_yara_repo(
+        "ThreatDefence Agentic",
+        "ThreatDefence/agentic-attack-detections",
+        "main",
+        THREATDEFENCE_YARA_EXTRACT,
+        "yara-threatdefence-agentic",
+        force=force,
+    )
+
+
+def download_malwaremustdie_yara(force: bool = False):
+    return _sync_github_yara_repo(
+        "MalwareMustDie ARTEX",
+        "unixfreaxjp/malwaremustdie",
+        "a5a1752963211b20f0100a67754c1cf87890161b",
+        MALWAREMUSTDIE_YARA_EXTRACT,
+        "yara-malwaremustdie-artex",
+        subpath="etc/artex-stix-osquery-sigma-kql-snort-suricata-yara",
+        force=force,
+    )
+
+
 def download_all_yara(max_workers: int = 2):
     """Download managed rule sources in parallel threads (used at startup)."""
     t0 = time.monotonic()
-    logger.info("YARA rules refresh started (4 sources, %d threads)", max_workers)
+    logger.info("YARA rules refresh started (6 sources, %d threads)", max_workers)
     jobs = [
         ("Yara-Forge", YARA_FORGE_URL, YARA_FORGE_ZIP, YARA_FORGE_EXTRACT),
         ("Yaraify", YARAIFY_URL, YARAIFY_ZIP, YARAIFY_EXTRACT),
@@ -289,6 +394,8 @@ def download_all_yara(max_workers: int = 2):
     with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="mantis-yara") as pool:
         futures = {pool.submit(_download_and_extract, *job): job[0] for job in jobs}
         futures[pool.submit(download_elastic_yara)] = "Elastic"
+        futures[pool.submit(download_threatdefence_yara)] = "ThreatDefence Agentic"
+        futures[pool.submit(download_malwaremustdie_yara)] = "MalwareMustDie ARTEX"
         for future in as_completed(futures):
             name = futures[future]
             try:

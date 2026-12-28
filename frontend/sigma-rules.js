@@ -42,6 +42,7 @@
     let dom = {};
 
     function init() {
+        if (dom.pane) return;
         cacheDom();
         bindEvents();
         loadRepositories();
@@ -49,8 +50,8 @@
 
     function cacheDom() {
         dom.pane = document.getElementById('sigma-pane');
-        dom.tabs = document.querySelectorAll('.sigma-nav-tab');
-        dom.views = document.querySelectorAll('.sigma-view');
+        dom.tabs = document.querySelectorAll('#sigma-pane .sigma-nav-tab');
+        dom.views = document.querySelectorAll('#sigma-pane .sigma-view');
         dom.syncBtn = document.getElementById('sigma-btn-sync');
         
         // Stats elements
@@ -204,6 +205,9 @@
 
         function updateAIModeUI() {
             if (!dom.convertAIControls) return;
+            // Lets the AI availability gate block Convert in the AI modes only.
+            document.getElementById('sigma-view-convert')?.toggleAttribute('data-ai-mode', state.convertMode !== 'standard');
+            window.MantisAIGate?.apply();
             if (state.convertMode === 'ai') {
                 dom.convertAIControls.style.display = 'flex';
                 if (dom.convertAIPanelBadgeTitle) dom.convertAIPanelBadgeTitle.textContent = 'AI Conversion Engine';
@@ -300,7 +304,7 @@
 
         dom.convertCopyBtn?.addEventListener('click', () => {
             const text = dom.convertOutput ? dom.convertOutput.textContent : '';
-            copyTextRobust(text, dom.convertCopyBtn, '<i class="fa-solid fa-check"></i> Copied!');
+            copyTextRobust(text, dom.convertCopyBtn, '<span class="material-symbols-outlined" aria-hidden="true">check</span> Copied!');
         });
 
         // Modal bindings
@@ -316,7 +320,7 @@
             const text = (dom.modalCode && dom.modalCode.value) || 
                          (state.currentModalRule && state.currentModalRule.raw_yaml) || 
                          (dom.modalCodeHl && dom.modalCodeHl.textContent) || '';
-            copyTextRobust(text, dom.modalCopyBtn, '<i class="fa-solid fa-check"></i> Copied!');
+            copyTextRobust(text, dom.modalCopyBtn, '<span class="material-symbols-outlined" aria-hidden="true">check</span> Copied!');
         });
 
         dom.modalCode?.addEventListener('input', () => {
@@ -330,6 +334,38 @@
 
         dom.modalSaveBtn?.addEventListener('click', saveModalRule);
         dom.modalDeleteBtn?.addEventListener('click', deleteModalRule);
+
+        document.getElementById('sigma-btn-modal-case')?.addEventListener('click', () => {
+            const rule = state.currentModalRule, meta = rule?.metadata || {}, T = window.CaseTools;
+            if (!rule) return;
+            const rights = meta.rights || {};
+            const restricted = Boolean(rights.restricted);
+            const fp = Array.isArray(meta.falsepositives) ? meta.falsepositives.filter(Boolean) : (meta.falsepositives ? [String(meta.falsepositives)] : []);
+            T.addToCase({
+                open: 'evidence',
+                onOpen: closeModal,
+                notice: restricted ? 'This Sigma rule has sharing restrictions (TLP). Its YAML body will not be copied into the case.' : '',
+                items: [T.evidenceItem({
+                    kind: 'detection_rule',
+                    title: meta.title || rule.filename,
+                    source: `SIGMA, ${meta.repo_name || rule.repo_id}`,
+                    record_id: `sigma:${rule.repo_id}/${rule.filename}`,
+                    published_at: meta.date,
+                    snapshot: Object.fromEntries(Object.entries({
+                        description: meta.description,
+                        author: meta.author,
+                        level: meta.level,
+                        status: meta.status,
+                        modified: meta.modified,
+                        version: meta.version,
+                        license: rights.license || 'Not stated',
+                        sharing_level: rights.sharing_tlp || '',
+                        falsepositives: fp.length ? fp : null,
+                        rule: restricted ? 'Not copied. The author limits the sharing of this rule.' : rule.raw_yaml
+                    }).filter(([, v]) => v))
+                })]
+            });
+        });
 
         dom.modalSendConvertBtn?.addEventListener('click', () => {
             const yml = (dom.modalCode && dom.modalCode.value) || (state.currentModalRule && state.currentModalRule.raw_yaml) || '';
@@ -375,6 +411,8 @@
             }
         });
 
+        window.dispatchEvent(new Event('mantis:subtab'));
+
         // Trigger view loads
         if (tabId === 'sigma-rules') {
             loadRules();
@@ -399,6 +437,7 @@
 
     // Global open function called by app.js tab switcher
     window.openSigmaTab = function (tabId) {
+        init(); // after a reload, app.js can restore a SIGMA tab before this module has started
         ['ioc-search-pane', 'history-pane', 'welcome-overlay', 'm-home-hud', 'mantis-home-pane'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.style.display = 'none';
@@ -408,6 +447,17 @@
         const pane = document.getElementById('sigma-pane');
         if (pane) pane.style.display = 'flex';
         switchSubTab(tabId || 'sigma-rules');
+    };
+
+    /** Shows one rule from another module. */
+    window.openSigmaRule = (repoId, filename) => { init(); openViewModal(repoId, filename); };
+
+    /** Opens the converter with a rule from another module. */
+    window.openSigmaConverter = yaml => {
+        document.querySelector('.nav-item[data-tab="sigma-rules"]')?.click();
+        window.openSigmaTab('sigma-convert');
+        dom.convertInput.value = yaml;
+        runConversion();
     };
 
     // -------------------------------------------------------------
@@ -429,55 +479,54 @@
     }
 
     function renderRepoPills() {
-        if (!dom.reposFilterBar) return;
-        dom.reposFilterBar.innerHTML = '<span class="sigma-repos-label"><i class="fa-solid fa-database"></i> Repositories:</span>';
-
-        state.repos.forEach(repo => {
-            const pill = document.createElement('div');
-            pill.className = `sigma-repo-pill ${state.selectedRepos.has(repo.id) ? 'active' : ''}`;
-            pill.textContent = `${repo.name} (${repo.count})`;
-            pill.addEventListener('click', () => {
-                if (state.selectedRepos.has(repo.id)) {
-                    state.selectedRepos.delete(repo.id);
-                } else {
-                    state.selectedRepos.add(repo.id);
-                }
-                pill.classList.toggle('active');
-                state.currentPage = 1;
-                loadRules();
-            });
-            dom.reposFilterBar.appendChild(pill);
-        });
-
-        // Select All / Clear All
-        const actions = document.createElement('div');
-        actions.style.marginLeft = 'auto';
-        actions.innerHTML = `
-            <button type="button" class="pill-action" id="sigma-pill-select-all">Select All</button>
-            <span style="color: #475569; margin: 0 4px;">|</span>
-            <button type="button" class="pill-action" id="sigma-pill-clear-all">Clear All</button>
-        `;
-        dom.reposFilterBar.appendChild(actions);
-
-        actions.querySelector('#sigma-pill-select-all').addEventListener('click', () => {
-            state.repos.forEach(r => state.selectedRepos.add(r.id));
-            dom.reposFilterBar.querySelectorAll('.sigma-repo-pill').forEach(p => p.classList.add('active'));
-            state.currentPage = 1;
-            loadRules();
-        });
-
-        actions.querySelector('#sigma-pill-clear-all').addEventListener('click', () => {
-            state.selectedRepos.clear();
-            dom.reposFilterBar.querySelectorAll('.sigma-repo-pill').forEach(p => p.classList.remove('active'));
+        renderRepoFilter(dom.reposFilterBar, state.repos, state.selectedRepos, () => {
             state.currentPage = 1;
             loadRules();
         });
     }
 
+    /**
+     * Repository selection shared by SIGMA, YARA, and the Threat Hunting Library.
+     * `selected` is a Set of repository ids. An empty Set means no filter, unless `emptyNote` says otherwise.
+     */
+    function renderRepoFilter(bar, repos, selected, onChange, emptyNote = 'showing all') {
+        if (!bar) return;
+        const icon = name => `<span class="material-symbols-outlined" aria-hidden="true">${name}</span>`;
+        const total = repos.length;
+        bar.innerHTML = `<div class="sigma-repos-head"><span class="sigma-repos-label">Repositories</span><span class="sigma-repos-count" role="status"></span>
+                <button type="button" class="sigma-repos-toggle"></button></div>
+            <div class="sigma-repos-pills">${repos.map(r => `<button type="button" class="sigma-repo-pill" data-repo="${escapeHtml(r.id)}">${icon('check')}<span>${escapeHtml(r.name)}</span>${r.count === undefined || r.count === null ? '' : `<small>${Number(r.count).toLocaleString()}</small>`}</button>`).join('')}</div>`;
+        const toggle = bar.querySelector('.sigma-repos-toggle');
+        const chosen = () => repos.filter(r => selected.has(r.id)).length;
+        const sync = () => {
+            const count = chosen(), all = total > 0 && count === total;
+            bar.querySelectorAll('.sigma-repo-pill').forEach(p => {
+                const on = selected.has(p.dataset.repo);
+                p.classList.toggle('active', on);
+                p.setAttribute('aria-pressed', String(on));
+            });
+            bar.querySelector('.sigma-repos-count').textContent = `${count} of ${total} ${total === 1 ? 'repository' : 'repositories'} selected${count || !total ? '' : `, ${emptyNote}`}`;
+            toggle.innerHTML = all ? `${icon('close')} Clear All` : `${icon('done_all')} Select All`;
+            toggle.disabled = !total;
+        };
+        bar.onclick = event => {
+            const pill = event.target.closest('.sigma-repo-pill');
+            if (pill) { if (!selected.delete(pill.dataset.repo)) selected.add(pill.dataset.repo); }
+            else if (event.target.closest('.sigma-repos-toggle')) {
+                if (chosen() === total) selected.clear();
+                else repos.forEach(r => selected.add(r.id));
+            } else return;
+            sync();
+            onChange();
+        };
+        sync();
+    }
+    window.renderRepoFilter = renderRepoFilter;
+
     async function syncRepositories() {
         if (!dom.syncBtn) return;
         const orig = dom.syncBtn.innerHTML;
-        dom.syncBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Syncing All...';
+        dom.syncBtn.innerHTML = '<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Syncing All...';
         dom.syncBtn.disabled = true;
 
         if (typeof window.showStartupProgress === 'function') {
@@ -491,14 +540,14 @@
             });
             await loadRepositories();
             await loadRules();
-            dom.syncBtn.innerHTML = '<i class="fa-solid fa-check"></i> Synced!';
+            dom.syncBtn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">check</span> Synced!';
             setTimeout(() => {
                 dom.syncBtn.innerHTML = orig;
                 dom.syncBtn.disabled = false;
             }, 2000);
         } catch (err) {
             console.error('Error syncing Sigma repos:', err);
-            dom.syncBtn.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Error';
+            dom.syncBtn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">warning</span> Error';
             setTimeout(() => {
                 dom.syncBtn.innerHTML = orig;
                 dom.syncBtn.disabled = false;
@@ -511,7 +560,7 @@
     // -------------------------------------------------------------
     async function loadRules() {
         if (!dom.rulesGrid) return;
-        dom.rulesGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: #94a3b8;"><i class="fa-solid fa-spinner fa-spin fa-2x"></i><p style="margin-top:10px;">Loading detection signatures...</p></div>';
+        dom.rulesGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: #94a3b8;"><span class="material-symbols-outlined ms-empty ms-spin" aria-hidden="true">progress_activity</span><p style="margin-top:10px;">Loading detection signatures...</p></div>';
 
         const params = new URLSearchParams({
             q: state.searchQuery,
@@ -539,7 +588,7 @@
             populateRuleSelects();
         } catch (err) {
             console.error('Error loading Sigma rules:', err);
-            dom.rulesGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: #f87171;"><i class="fa-solid fa-triangle-exclamation fa-2x"></i><p style="margin-top:10px;">Failed to load rules.</p></div>';
+            dom.rulesGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: #f87171;"><span class="material-symbols-outlined ms-empty" aria-hidden="true">warning</span><p style="margin-top:10px;">Failed to load rules.</p></div>';
         }
     }
 
@@ -548,7 +597,7 @@
         if (state.rules.length === 0) {
             dom.rulesGrid.innerHTML = `
                 <div style="grid-column: 1/-1; text-align: center; padding: 60px; background: #0f172a; border: 1px dashed #334155; border-radius: 12px;">
-                    <i class="fa-solid fa-folder-open fa-3x" style="color: #64748b; margin-bottom: 12px;"></i>
+                    <span class="material-symbols-outlined ms-empty" style="color: #64748b; margin-bottom: 12px;" aria-hidden="true">folder_open</span>
                     <h3 style="color: #f1f5f9; margin: 0 0 6px 0;">No Detection Rules Found</h3>
                     <p style="color: #94a3b8; margin: 0;">Try adjusting your search criteria, clearing repository filters, or create a new custom rule.</p>
                 </div>
@@ -569,19 +618,19 @@
             let tagsHtml = '';
             if (rule.cves && rule.cves.length > 0) {
                 rule.cves.slice(0, 2).forEach(cve => {
-                    tagsHtml += `<span class="sigma-card-tag cve"><i class="fa-solid fa-bug"></i> ${escapeHtml(cve)}</span>`;
+                    tagsHtml += `<span class="sigma-card-tag cve"><span class="material-symbols-outlined" aria-hidden="true">bug_report</span> ${escapeHtml(cve)}</span>`;
                 });
             }
             if (rule.mitre_techniques && rule.mitre_techniques.length > 0) {
                 rule.mitre_techniques.slice(0, 2).forEach(tec => {
-                    tagsHtml += `<span class="sigma-card-tag mitre"><i class="fa-solid fa-bullseye"></i> ${escapeHtml(tec)}</span>`;
+                    tagsHtml += `<span class="sigma-card-tag mitre"><span class="material-symbols-outlined" aria-hidden="true">track_changes</span> ${escapeHtml(tec)}</span>`;
                 });
             }
             if (rule.is_ransomware) {
-                tagsHtml += `<span class="sigma-card-tag" style="color:#f43f5e; border-color: rgba(244,63,94,0.3);"><i class="fa-solid fa-skull"></i> Ransomware</span>`;
+                tagsHtml += `<span class="sigma-card-tag" style="color:#f43f5e; border-color: rgba(244,63,94,0.3);"><span class="material-symbols-outlined" aria-hidden="true">dangerous</span> Ransomware</span>`;
             }
             if (rule.is_lolbas) {
-                tagsHtml += `<span class="sigma-card-tag" style="color:#FFCC00; border-color: rgba(56,189,248,0.3);"><i class="fa-solid fa-screwdriver-wrench"></i> LOLBAS</span>`;
+                tagsHtml += `<span class="sigma-card-tag" style="color:#FFCC00; border-color: rgba(56,189,248,0.3);"><span class="material-symbols-outlined" aria-hidden="true">build</span> LOLBAS</span>`;
             }
 
             card.innerHTML = `
@@ -595,15 +644,15 @@
                     </div>
                     <p class="sigma-rule-card-desc">${escapeHtml(rule.description || 'No description provided for this detection signature.')}</p>
                     <div class="sigma-card-meta-row">
-                        <span class="sigma-card-repo-pill"><i class="fa-solid fa-layer-group"></i> ${escapeHtml(rule.repo_name)}</span>
-                        <span class="sigma-card-logsource"><i class="fa-solid fa-desktop"></i> ${escapeHtml(rule.logsource.product)} / ${escapeHtml(rule.logsource.category)}</span>
+                        <span class="sigma-card-repo-pill"><span class="material-symbols-outlined" aria-hidden="true">layers</span> ${escapeHtml(rule.repo_name)}</span>
+                        <span class="sigma-card-logsource"><span class="material-symbols-outlined" aria-hidden="true">desktop_windows</span> ${escapeHtml(rule.logsource.product)} / ${escapeHtml(rule.logsource.category)}</span>
                     </div>
                     <div class="sigma-card-tags">${tagsHtml}</div>
                 </div>
                 <div class="sigma-card-footer">
-                    <span><i class="fa-solid fa-user-pen"></i> ${escapeHtml(rule.author || 'Community')}</span>
+                    <span><span class="material-symbols-outlined" aria-hidden="true">manage_accounts</span> ${escapeHtml(rule.author || 'Community')}</span>
                     <button type="button" class="sigma-card-inspect-btn" title="Inspect & Edit Rule" aria-label="Inspect & Edit Rule">
-                        <i class="fa-solid fa-arrow-right"></i>
+                        <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
                     </button>
                 </div>
             `;
@@ -630,60 +679,38 @@
     }
 
     function renderPagination() {
-        if (!dom.paginationBar || !dom.paginationControls) return;
-        if (state.totalRules === 0) {
-            dom.paginationBar.style.display = 'none';
-            return;
-        }
-
-        dom.paginationBar.style.display = 'flex';
-        const start = (state.currentPage - 1) * state.pageSize + 1;
-        const end = Math.min(state.currentPage * state.pageSize, state.totalRules);
-        dom.paginationInfo.textContent = `Showing ${start}-${end} of ${state.totalRules} rules`;
-
-        dom.paginationControls.innerHTML = '';
-
-        // Prev btn
-        const prevBtn = document.createElement('button');
-        prevBtn.className = 'sigma-page-btn';
-        prevBtn.innerHTML = '<i class="fa-solid fa-chevron-left"></i> Prev';
-        prevBtn.disabled = state.currentPage <= 1;
-        prevBtn.addEventListener('click', () => {
-            if (state.currentPage > 1) {
-                state.currentPage--;
-                loadRules();
-            }
+        renderPager(dom.paginationBar, {
+            page: state.currentPage, pageSize: state.pageSize, total: state.totalRules, noun: 'rules',
+            onGo: page => { state.currentPage = page; loadRules(); },
         });
-        dom.paginationControls.appendChild(prevBtn);
-
-        // Page buttons (current, +/- 2)
-        const startPage = Math.max(1, state.currentPage - 2);
-        const endPage = Math.min(state.totalPages, state.currentPage + 2);
-
-        for (let p = startPage; p <= endPage; p++) {
-            const pBtn = document.createElement('button');
-            pBtn.className = `sigma-page-btn ${p === state.currentPage ? 'active' : ''}`;
-            pBtn.textContent = p;
-            pBtn.addEventListener('click', () => {
-                state.currentPage = p;
-                loadRules();
-            });
-            dom.paginationControls.appendChild(pBtn);
-        }
-
-        // Next btn
-        const nextBtn = document.createElement('button');
-        nextBtn.className = 'sigma-page-btn';
-        nextBtn.innerHTML = 'Next <i class="fa-solid fa-chevron-right"></i>';
-        nextBtn.disabled = state.currentPage >= state.totalPages;
-        nextBtn.addEventListener('click', () => {
-            if (state.currentPage < state.totalPages) {
-                state.currentPage++;
-                loadRules();
-            }
-        });
-        dom.paginationControls.appendChild(nextBtn);
     }
+
+    /** Pagination bar shared by SIGMA, YARA, and the Threat Hunting Library. */
+    function renderPager(bar, { page, pageSize, total, noun, onGo }) {
+        const info = bar?.querySelector('.sigma-pagination-info');
+        const controls = bar?.querySelector('.sigma-pagination-controls');
+        if (!info || !controls) return;
+        bar.style.display = total ? 'flex' : 'none';
+        controls.innerHTML = '';
+        if (!total) return;
+        const pages = Math.max(1, Math.ceil(total / pageSize));
+        const start = (page - 1) * pageSize + 1;
+        info.textContent = `Showing ${start.toLocaleString()}-${Math.min(page * pageSize, total).toLocaleString()} of ${total.toLocaleString()} ${noun}`;
+        const add = (html, target, disabled, active) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `sigma-page-btn ${active ? 'active' : ''}`;
+            btn.innerHTML = html;
+            btn.disabled = disabled;
+            if (active) btn.setAttribute('aria-current', 'page');
+            else btn.addEventListener('click', () => onGo(target));
+            controls.appendChild(btn);
+        };
+        add('<span class="material-symbols-outlined" aria-hidden="true">chevron_left</span> Prev', page - 1, page <= 1);
+        for (let p = Math.max(1, page - 2); p <= Math.min(pages, page + 2); p++) add(String(p), p, false, p === page);
+        add('Next <span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>', page + 1, page >= pages);
+    }
+    window.renderPager = renderPager;
 
     // -------------------------------------------------------------
     // DATA FETCHING: STATS VIEW
@@ -696,23 +723,25 @@
             // Metric numbers
             if (dom.statTotalRules) dom.statTotalRules.textContent = Number(data.total_rules).toLocaleString();
             if (dom.statTotalRepos) dom.statTotalRepos.textContent = Object.keys(data.repo_counts || {}).length;
-            if (dom.statTotalTactics) dom.statTotalTactics.textContent = Object.keys(data.tactic_counts || {}).length;
+            if (dom.statTotalTactics) dom.statTotalTactics.textContent = Object.keys(data.tactic_counts || {}).filter(t => t !== 'defense_evasion').length;
             if (dom.statEmergingCount) dom.statEmergingCount.textContent = (data.emerging_summary?.total_emerging || 0).toLocaleString();
 
             // Severity + status charts (Chart.js, same containers)
             const levels = ['critical', 'high', 'medium', 'low', 'informational'];
-            const statuses = ['stable', 'test', 'experimental'];
+            // Rules with any other value, such as a typing mistake in the source, are counted as 'Not stated'.
+            const statuses = ['stable', 'test', 'experimental', 'deprecated', 'unsupported'];
+            const title = text => text[0].toUpperCase() + text.slice(1);
+            const withRest = (keys, counts) => { const values = keys.map(k => Number((counts || {})[k] || 0)); return [...values, Math.max(0, Number(data.total_rules || 0) - values.reduce((a, b) => a + b, 0))]; };
             if (dom.severityBars) {
-                const counts = levels.map(l => Number((data.level_counts || {})[l] || 0));
+                const counts = withRest(levels, data.level_counts), names = [...levels.map(title), 'Not stated'], shown = names.map((_, i) => i).filter(i => i < levels.length || counts[i]);
                 window.MantisCharts && window.MantisCharts.bar(dom.severityBars, {
-                    labels: levels, datasets: [{ label: 'Rules', data: counts, backgroundColor: ['#f43f5e', '#fb923c', '#FFCC00', '#38bdf8', '#94a3b8'] }],
-                    horizontal: true, emptyText: 'No rules indexed yet.',
+                    labels: shown.map(i => names[i]), horizontal: true, emptyText: 'No rules indexed yet', emptyDetail: 'Sync a repository in Sigma Manager.',
+                    datasets: [{ label: 'Rules', data: shown.map(i => counts[i]), colors: shown.map(i => window.MantisCharts.SEVERITY[levels[i]] || window.MantisCharts.NEUTRAL) }],
                 });
             }
             if (dom.statusBars) {
-                const counts = statuses.map(s => Number((data.status_counts || {})[s] || 0));
                 window.MantisCharts && window.MantisCharts.doughnut(dom.statusBars, {
-                    labels: statuses, values: counts, emptyText: 'No rules indexed yet.',
+                    labels: [...statuses.map(title), 'Not stated'], values: withRest(statuses, data.status_counts), noun: 'rules', emptyText: 'No rules indexed yet',
                 });
             }
 
@@ -726,7 +755,7 @@
                     card.setAttribute('title', `Click to explore ${count.toLocaleString()} rules in ${repo.name}`);
                     card.innerHTML = `
                         <div class="sigma-repo-info">
-                            <h5><i class="fa-solid fa-folder-open" style="font-size:0.8rem; color:#FFCC00; margin-right:7px; opacity:0.85;"></i>${escapeHtml(repo.name)}</h5>
+                            <h5><span class="material-symbols-outlined" style="font-size:14px; color:#FFCC00; margin-right:7px; opacity:0.85;" aria-hidden="true">folder_open</span>${escapeHtml(repo.name)}</h5>
                             <p title="${escapeHtml(repo.description || '')}">${escapeHtml(repo.description || '')}</p>
                         </div>
                         <span class="sigma-repo-badge">
@@ -828,7 +857,7 @@
         const append = !!opts.append;
         if (!append) {
             emergingOffset = 0;
-            dom.emergingGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: #94a3b8;"><i class="fa-solid fa-spinner fa-spin fa-2x"></i><p style="margin-top:10px;">Loading emerging threats & exploits...</p></div>';
+            dom.emergingGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: #94a3b8;"><span class="material-symbols-outlined ms-empty ms-spin" aria-hidden="true">progress_activity</span><p style="margin-top:10px;">Loading emerging threats & exploits...</p></div>';
         }
 
         try {
@@ -854,7 +883,7 @@
             if (!append && rules.length === 0) {
                 dom.emergingGrid.innerHTML = `
                     <div style="grid-column: 1/-1; text-align: center; padding: 50px; background: #0f172a; border: 1px dashed #334155; border-radius: 12px;">
-                        <i class="fa-solid fa-shield-virus fa-3x" style="color: #64748b; margin-bottom: 12px;"></i>
+                        <span class="material-symbols-outlined ms-empty" style="color: #64748b; margin-bottom: 12px;" aria-hidden="true">security</span>
                         <h4 style="color: #f1f5f9; margin: 0 0 6px 0;">No Matching Emerging Threat Rules</h4>
                         <p style="color: #94a3b8; margin: 0;">Try searching for a different CVE, threat actor, or malware family.</p>
                     </div>
@@ -874,13 +903,13 @@
                     const cves = [...new Set(rule.cves.map(String))];
                     const fullList = escapeHtml(cves.join(', '));
                     const label = cves.length > 1 ? cves[0] + ' +' + (cves.length - 1) : cves[0];
-                    threatBadge = `<span class="sigma-badge sigma-threat-badge sigma-threat-cve" title="${fullList}" aria-label="${fullList}"><i class="fa-solid fa-bug"></i> ${escapeHtml(label)}</span>`;
+                    threatBadge = `<span class="sigma-badge sigma-threat-badge sigma-threat-cve" title="${fullList}" aria-label="${fullList}"><span class="material-symbols-outlined" aria-hidden="true">bug_report</span> ${escapeHtml(label)}</span>`;
                 } else if (rule.is_ransomware) {
-                    threatBadge = '<span class="sigma-badge sigma-threat-badge sigma-threat-ransomware"><i class="fa-solid fa-skull"></i> Ransomware</span>';
+                    threatBadge = '<span class="sigma-badge sigma-threat-badge sigma-threat-ransomware"><span class="material-symbols-outlined" aria-hidden="true">dangerous</span> Ransomware</span>';
                 } else if (rule.is_apt) {
-                    threatBadge = '<span class="sigma-badge sigma-threat-badge sigma-threat-apt"><i class="fa-solid fa-user-secret"></i> APT Group</span>';
+                    threatBadge = '<span class="sigma-badge sigma-threat-badge sigma-threat-apt"><span class="material-symbols-outlined" aria-hidden="true">groups</span> APT Group</span>';
                 } else {
-                    threatBadge = '<span class="sigma-badge sigma-threat-badge sigma-threat-severity"><i class="fa-solid fa-fire"></i> High Severity</span>';
+                    threatBadge = '<span class="sigma-badge sigma-threat-badge sigma-threat-severity"><span class="material-symbols-outlined" aria-hidden="true">local_fire_department</span> High Severity</span>';
                 }
 
                 card.innerHTML = `
@@ -899,10 +928,10 @@
                         </div>
                     </div>
                     <div class="sigma-card-footer">
-                        <span><i class="fa-regular fa-clock"></i> ${escapeHtml(rule.date || 'Active')}</span>
+                        <span><span class="material-symbols-outlined" aria-hidden="true">schedule</span> ${escapeHtml(rule.date || 'Active')}</span>
                         <div style="display:flex; gap:10px;">
                             <button type="button" class="sigma-card-inspect-btn btn-inspect" title="Inspect & Edit Rule" aria-label="Inspect & Edit Rule">
-                                <i class="fa-solid fa-arrow-right"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
                             </button>
                         </div>
                     </div>
@@ -932,7 +961,7 @@
     // -------------------------------------------------------------
     async function loadMitreMatrix() {
         if (!dom.mitreGrid) return;
-        dom.mitreGrid.innerHTML = '<div style="padding: 40px; color: #94a3b8;"><i class="fa-solid fa-spinner fa-spin"></i> Loading MITRE ATT&CK matrix...</div>';
+        dom.mitreGrid.innerHTML = '<div style="padding: 40px; color: #94a3b8;"><span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Loading MITRE ATT&CK matrix...</div>';
 
         try {
             const res = await fetch('/api/sigma/mitre');
@@ -1032,7 +1061,7 @@
         const modeLabel = mode === 'ai' ? 'AI Conversion' : (mode === 'ai_repair' ? 'AI-Assisted Repair' : 'Standard pySigma');
 
         dom.convertOutput.textContent = `// [${modeLabel.toUpperCase()}] Generating query for ${target.toUpperCase()}...`;
-        if (dom.convertRunBtn) dom.convertRunBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Converting...';
+        if (dom.convertRunBtn) dom.convertRunBtn.innerHTML = '<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Converting...';
 
         try {
             const payload = {
@@ -1104,7 +1133,8 @@
             dom.convertOutput.textContent = `/* Error connecting to converter engine: ${err.message} */`;
             renderValidationStatus({ status: 'Failed', summary: err.message });
         } finally {
-            if (dom.convertRunBtn) dom.convertRunBtn.innerHTML = '<i class="fa-solid fa-play"></i> Convert';
+            if (mode !== 'standard') window.MantisAIGate?.refresh();
+            if (dom.convertRunBtn) dom.convertRunBtn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">play_arrow</span> Convert';
         }
     }
 
@@ -1117,10 +1147,10 @@
 
         dom.convertValBadge.className = `sigma-val-badge ${status.toLowerCase()}`;
         dom.convertValBadge.innerHTML = isOk 
-            ? '<i class="fa-solid fa-circle-check"></i> Validated' 
+            ? '<span class="material-symbols-outlined" aria-hidden="true">check_circle</span> Validated' 
             : (isWarn 
-                ? '<i class="fa-solid fa-triangle-exclamation"></i> Warning' 
-                : '<i class="fa-solid fa-circle-xmark"></i> Failed');
+                ? '<span class="material-symbols-outlined" aria-hidden="true">warning</span> Warning' 
+                : '<span class="material-symbols-outlined" aria-hidden="true">cancel</span> Failed');
         dom.convertValBadge.style.display = 'inline-flex';
 
         if (dom.convertValText) {
@@ -1173,7 +1203,7 @@
         if (data.explanation) {
             html += `
                 <div class="sigma-breakdown-section">
-                    <div class="sigma-breakdown-section-title"><i class="fa-solid fa-wand-magic-sparkles"></i> AI Translation Explanation</div>
+                    <div class="sigma-breakdown-section-title"><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> AI Translation Explanation</div>
                     <div class="sigma-breakdown-explanation">${escapeHtml(data.explanation)}</div>
                 </div>
             `;
@@ -1184,7 +1214,7 @@
         if (selCov && selCov.details && selCov.details.length > 0) {
             html += `
                 <div class="sigma-breakdown-section">
-                    <div class="sigma-breakdown-section-title"><i class="fa-solid fa-bullseye"></i> Detection Selections Coverage (${selCov.covered}/${selCov.total} Covered)</div>
+                    <div class="sigma-breakdown-section-title"><span class="material-symbols-outlined" aria-hidden="true">track_changes</span> Detection Selections Coverage (${selCov.covered}/${selCov.total} Covered)</div>
                     <div class="sigma-selections-grid">
                         ${selCov.details.map(s => `
                             <div class="sigma-selection-card ${s.status}">
@@ -1206,7 +1236,7 @@
         if (mappings.length > 0) {
             html += `
                 <div class="sigma-breakdown-section">
-                    <div class="sigma-breakdown-section-title"><i class="fa-solid fa-arrow-right-arrow-left"></i> Field Mappings</div>
+                    <div class="sigma-breakdown-section-title"><span class="material-symbols-outlined" aria-hidden="true">swap_horiz</span> Field Mappings</div>
                     <table class="sigma-mappings-table">
                         <thead>
                             <tr><th>Sigma Field</th><th>Target Field</th><th>Description</th></tr>
@@ -1231,7 +1261,7 @@
         if (warnings.length > 0 || unsupported.length > 0) {
             html += `
                 <div class="sigma-breakdown-section">
-                    <div class="sigma-breakdown-section-title"><i class="fa-solid fa-triangle-exclamation"></i> Warnings & Assumptions</div>
+                    <div class="sigma-breakdown-section-title"><span class="material-symbols-outlined" aria-hidden="true">warning</span> Warnings & Assumptions</div>
                     <div class="sigma-breakdown-warnings">
                         <ul style="margin: 0; padding-left: 18px;">
                             ${warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}
@@ -1245,25 +1275,6 @@
         dom.convertBreakdownContent.innerHTML = html || '<div style="color: #64748b; font-size: 0.78rem;">No additional breakdown details available.</div>';
     }
 
-    async function validateRuleText(yamlText) {
-        if (!yamlText.trim()) return;
-        try {
-            const res = await fetch('/api/sigma/validate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ content: yamlText })
-            });
-            const data = await res.json();
-            if (data.valid) {
-                alert('✓ Rule is VALID against standard Sigma specifications.');
-            } else {
-                alert('✕ Validation Errors:\n\n• ' + data.errors.join('\n• '));
-            }
-        } catch (err) {
-            alert('Error running validation: ' + err.message);
-        }
-    }
-
     // -------------------------------------------------------------
     // 2-COLUMN WORKSTATION MODAL LOGIC
     // -------------------------------------------------------------
@@ -1271,7 +1282,7 @@
         try {
             const res = await fetch(`/api/sigma/rule?repo=${encodeURIComponent(repoId)}&path=${encodeURIComponent(filename)}`);
             if (!res.ok) {
-                alert(`Rule '${filename}' not found.`);
+                window.showNotification(`Rule '${filename}' was not found.`);
                 return;
             }
             const data = await res.json();
@@ -1285,7 +1296,7 @@
             populateModal();
             dom.modalOverlay?.classList.add('active');
         } catch (err) {
-            console.error('Error opening view modal:', err);
+            window.showNotification(`The rule could not be opened: ${err.message}`);
         }
     }
 
@@ -1340,8 +1351,15 @@ level: high
         state.currentModalRule = null;
     }
 
+    function modalError(text) {
+        const box = document.getElementById('sigma-modal-msg');
+        box.textContent = text;
+        box.hidden = !text;
+    }
+
     function setModalMode(mode) {
         state.modalMode = mode;
+        modalError('');
         if (mode === 'view') {
             dom.modalViewToggle?.classList.add('active');
             dom.modalEditToggle?.classList.remove('active');
@@ -1378,19 +1396,39 @@ level: high
         if (!r) return;
 
         const m = r.metadata || {};
+        const rights = m.rights || {};
+        if (dom.modalOverlay) {
+            if (rights.restricted) dom.modalOverlay.setAttribute('data-ai-withheld', 'sigma-restricted');
+            else dom.modalOverlay.removeAttribute('data-ai-withheld');
+        }
         if (dom.modalTitle) dom.modalTitle.textContent = m.title || r.filename;
         renderModalYaml();
 
         if (dom.modalLeftMeta) {
             let refsHtml = '';
             (m.references || []).forEach(ref => {
-                refsHtml += `<a href="${escapeHtml(ref)}" target="_blank" style="display:block; color:#FFCC00; font-size:0.75rem; margin-bottom:3px; word-break:break-all;">${escapeHtml(ref)}</a>`;
+                if (/^https?:\/\//i.test(String(ref || ''))) {
+                    refsHtml += `<a href="${escapeHtml(ref)}" target="_blank" rel="noopener noreferrer" style="display:block; color:#FFCC00; font-size:0.75rem; margin-bottom:3px; word-break:break-all;">${escapeHtml(ref)}</a>`;
+                }
             });
 
             let tagsHtml = '';
             (m.tags || []).forEach(t => {
                 tagsHtml += `<span class="sigma-card-tag" style="margin:2px;">${escapeHtml(t)}</span>`;
             });
+
+            const fpList = Array.isArray(m.falsepositives) ? m.falsepositives.filter(Boolean) : (m.falsepositives ? [String(m.falsepositives)] : []);
+            const fpHtml = fpList.length
+                ? `<ul style="margin:4px 0 0 16px; padding:0; font-size:0.78rem; color:#cbd5e1;">${fpList.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul>`
+                : '<span style="color:#64748b; font-size:0.75rem;">None documented</span>';
+
+            const cves = Array.isArray(m.cves) ? m.cves.filter(Boolean) : [];
+            const cveHtml = cves.length
+                ? `<div class="sigma-meta-section"><div class="sigma-meta-label">Referenced CVEs</div><div class="sigma-meta-val" style="display:flex; flex-wrap:wrap; gap:4px; margin-top:4px;">${cves.map(c => `<button type="button" class="sigma-btn-secondary hd-small" data-sigma-cve="${escapeHtml(c.toUpperCase())}">${escapeHtml(c.toUpperCase())}</button>`).join('')}</div></div>`
+                : '';
+
+            const tlpLabel = rights.sharing_tlp || 'TLP not stated';
+            const licLabel = rights.license || 'License not stated (do not assume unrestricted redistribution)';
 
             dom.modalLeftMeta.innerHTML = `
                 <div class="sigma-meta-section">
@@ -1403,19 +1441,29 @@ level: high
                 </div>
                 <div class="sigma-meta-section">
                     <div class="sigma-meta-label">Severity & Status</div>
-                    <div class="sigma-meta-val" style="display:flex; gap:6px; margin-top:4px;">
+                    <div class="sigma-meta-val" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:4px;">
                         <span class="sigma-badge ${m.level || 'medium'}">${escapeHtml(m.level || 'medium')}</span>
                         <span class="sigma-badge status">${escapeHtml(m.status || 'stable')}</span>
+                        ${rights.restricted ? `<span class="sigma-badge high" title="Sharing restricted; withheld from AI and Case rule text">${escapeHtml(tlpLabel)}</span>` : ''}
                     </div>
+                </div>
+                <div class="sigma-meta-section">
+                    <div class="sigma-meta-label">License & Sharing</div>
+                    <div class="sigma-meta-val" style="font-size:0.78rem;">${escapeHtml(licLabel)} · <strong>${escapeHtml(tlpLabel)}</strong></div>
                 </div>
                 <div class="sigma-meta-section">
                     <div class="sigma-meta-label">Logsource Target</div>
                     <div class="sigma-meta-val">${escapeHtml(m.logsource?.product || 'windows')} / ${escapeHtml(m.logsource?.category || 'general')}</div>
                 </div>
                 <div class="sigma-meta-section">
-                    <div class="sigma-meta-label">Author & Creation</div>
-                    <div class="sigma-meta-val">${escapeHtml(m.author || 'Unknown')} (${escapeHtml(m.date || 'N/A')})</div>
+                    <div class="sigma-meta-label">Author & Dates</div>
+                    <div class="sigma-meta-val">${escapeHtml(m.author || 'Unknown')} (${escapeHtml(m.date || 'N/A')}${m.modified ? ` · Modified ${escapeHtml(m.modified)}` : ''})</div>
                 </div>
+                <div class="sigma-meta-section">
+                    <div class="sigma-meta-label">Documented False Positives</div>
+                    <div class="sigma-meta-val">${fpHtml}</div>
+                </div>
+                ${cveHtml}
                 <div class="sigma-meta-section">
                     <div class="sigma-meta-label">Tags & Classifications</div>
                     <div class="sigma-meta-val" style="display:flex; flex-wrap:wrap; margin-top:4px;">${tagsHtml || '<span style="color:#64748b;">No tags defined</span>'}</div>
@@ -1425,6 +1473,14 @@ level: high
                     <div class="sigma-meta-val">${refsHtml || '<span style="color:#64748b; font-size:0.75rem;">None</span>'}</div>
                 </div>
             `;
+            dom.modalLeftMeta.querySelectorAll('[data-sigma-cve]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const cve = btn.getAttribute('data-sigma-cve');
+                    closeModal();
+                    if (typeof window.openVulnIntelCve === 'function') window.openVulnIntelCve(cve);
+                    else if (typeof window.openVulnerabilityIntel === 'function') window.openVulnerabilityIntel(cve);
+                });
+            });
         }
     }
 
@@ -1432,6 +1488,8 @@ level: high
         const r = state.currentModalRule;
         if (!r) return;
         const yamlContent = dom.modalCode.value;
+        modalError('');
+        dom.modalSaveBtn.disabled = true;
 
         try {
             const endpoint = state.modalMode === 'create' ? '/api/sigma/rule/create' : '/api/sigma/rule/save';
@@ -1449,16 +1507,18 @@ level: high
 
             const data = await res.json();
             if (!res.ok || !data.success) {
-                alert(`Save Failed:\n${data.detail || data.message || 'Validation error'}`);
+                modalError(`Not saved. ${data.detail || data.message || 'The rule is not valid.'}`);
                 return;
             }
 
-            alert('✓ Rule successfully validated and saved to repository.');
+            window.showNotification('Rule saved');
             closeModal();
             loadRepositories();
             if (state.activeTab === 'sigma-manager') loadManager();
         } catch (err) {
-            alert('Error saving rule: ' + err.message);
+            modalError('Not saved. ' + err.message);
+        } finally {
+            dom.modalSaveBtn.disabled = false;
         }
     }
 
@@ -1482,15 +1542,15 @@ level: high
 
             const data = await res.json();
             if (data.success) {
-                alert(data.message || `Rule '${r.filename}' deleted.`);
+                window.showNotification(data.message || `Rule '${r.filename}' deleted.`);
                 closeModal();
                 loadRepositories();
                 if (state.activeTab === 'sigma-manager') loadManager();
             } else {
-                alert('Delete failed: ' + (data.message || 'Unknown error'));
+                modalError('Not deleted. ' + (data.detail || data.message || 'Unknown error'));
             }
         } catch (err) {
-            alert('Error deleting rule: ' + err.message);
+            modalError('Not deleted. ' + err.message);
         }
     }
 
@@ -1530,7 +1590,7 @@ level: high
             const btn = document.getElementById('sgm-src-add');
             const orig = btn.innerHTML;
             btn.disabled = true;
-            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Adding &amp; syncing...</span>';
+            btn.innerHTML = '<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> <span>Adding &amp; syncing...</span>';
             mgrMsg('');
             try {
                 const data = await postJson('/api/sigma/sources/add', {
@@ -1622,14 +1682,14 @@ level: high
                 b.className = 'sgm-icon-btn' + (danger ? ' danger' : '');
                 b.title = title;
                 b.setAttribute('aria-label', title);
-                b.innerHTML = `<i class="fa-solid ${icon}"></i>`;
+                b.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">${icon}</span>`;
                 b.addEventListener('click', () => fn(b));
                 actions.appendChild(b);
             };
-            if (r.url) mk('fa-arrows-rotate', 'Sync this source', (b) => syncSource(r, b));
+            if (r.url) mk('sync', 'Sync this source', (b) => syncSource(r, b));
             if (r.user_added) {
-                mk('fa-pen', 'Edit source', () => editSource(r));
-                mk('fa-trash', 'Remove source', () => removeSource(r), true);
+                mk('edit', 'Edit source', () => editSource(r));
+                mk('delete', 'Remove source', () => removeSource(r), true);
             }
             list.appendChild(row);
         });
@@ -1637,7 +1697,7 @@ level: high
 
     async function syncSource(r, btn) {
         btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+        btn.innerHTML = '<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span>';
         try {
             const data = await postJson('/api/sigma/repos/sync', { repo: r.id });
             mgrMsg(data.success === false ? `Sync failed for ${r.name}: ${data.error || data.message}` : (data.message || 'Synced'), data.success === false);
@@ -1648,21 +1708,31 @@ level: high
         loadManager();
     }
 
-    async function editSource(r) {
-        const name = prompt('Display name:', r.name);
-        if (name === null) return;
-        const branch = prompt('Branch:', r.branch || 'main');
-        if (branch === null) return;
-        const subpath = prompt('Rules sub-folder (blank = whole repo):', r.subpath || '');
-        if (subpath === null) return;
-        try {
-            await postJson('/api/sigma/sources/update', { id: r.id, name, branch, subpath });
-            mgrMsg('Source updated. Run Sync to re-import with the new settings.', false);
-            await loadRepositories();
-            loadManager();
-        } catch (err) {
-            mgrMsg(err.message, true);
-        }
+    function editSource(r) {
+        const field = (label, name, value, hint = '') => `<label class="cm-field"><span class="cm-label">${label}${hint ? ` <small>${hint}</small>` : ''}</span><input type="text" class="hd-input" name="${name}" value="${escapeHtml(value)}"></label>`;
+        const modal = window.MantisUtils.openModal({
+            title: 'Edit Source',
+            body: `<form id="sgm-source-edit" class="cm-form">${field('Name', 'name', r.name)}${field('Branch', 'branch', r.branch || 'main')}${field('Rules folder', 'subpath', r.subpath || '', 'Empty for the whole repository')}<p class="hd-alert error" role="alert" hidden></p></form>`,
+            footer: '<button type="button" class="sigma-btn-secondary" data-modal-close>Cancel</button><button type="submit" form="sgm-source-edit" class="sigma-btn-primary">Save</button>',
+        });
+        const form = modal.querySelector('form'), save = modal.querySelector('[type="submit"]'), problem = modal.querySelector('.hd-alert');
+        form.elements.name.focus();
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            save.disabled = true;
+            problem.hidden = true;
+            try {
+                await postJson('/api/sigma/sources/update', { id: r.id, ...Object.fromEntries(new FormData(form)) });
+                modal.mantisClose(true);
+                mgrMsg('Source updated. Run Sync to import it again with the new settings.', false);
+                await loadRepositories();
+                loadManager();
+            } catch (err) {
+                problem.textContent = err.message;
+                problem.hidden = false;
+                save.disabled = false;
+            }
+        });
     }
 
     async function removeSource(r) {
@@ -1681,18 +1751,21 @@ level: high
     async function loadManagerRules() {
         const list = document.getElementById('sgm-rules-list');
         if (!list) return;
-        list.innerHTML = '<div class="sgm-empty"><i class="fa-solid fa-spinner fa-spin"></i> Loading...</div>';
+        list.innerHTML = '<div class="sgm-empty"><span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Loading...</div>';
         const params = new URLSearchParams({ q: mgr.search, page: mgr.page, page_size: 25 });
         if (mgr.repo) params.set('repos', mgr.repo);
+        const request = mgr.request = (mgr.request || 0) + 1;
         try {
             const res = await fetch(`/api/sigma/rules?${params}`);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
+            if (request !== mgr.request) return;
             mgr.pages = data.total_pages || 1;
             mgr.total = data.total_count || 0;
             mgr.page = data.page || 1;
             renderManagerRules(data.rules || []);
         } catch (err) {
-            list.innerHTML = '<div class="sgm-empty error">Failed to load rules.</div>';
+            if (request === mgr.request) list.innerHTML = `<div class="sgm-empty error">The rules could not be loaded: ${escapeHtml(err.message)}</div>`;
         }
     }
 
@@ -1720,26 +1793,26 @@ level: high
                 b.className = 'sgm-icon-btn' + (danger ? ' danger' : '');
                 b.title = title;
                 b.setAttribute('aria-label', title);
-                b.innerHTML = `<i class="fa-solid ${icon}"></i>`;
+                b.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">${icon}</span>`;
                 b.addEventListener('click', fn);
                 actions.appendChild(b);
             };
-            mk('fa-eye', 'View', () => openViewModal(rule.repo_id, rule.filename));
-            mk('fa-pen', 'Edit', async () => {
+            mk('visibility', 'View', () => openViewModal(rule.repo_id, rule.filename));
+            mk('edit', 'Edit', async () => {
                 await openViewModal(rule.repo_id, rule.filename);
                 setModalMode('edit');
             });
-            mk('fa-clone', 'Clone to custom rule', async () => {
+            mk('content_copy', 'Clone to custom rule', async () => {
                 try {
                     const data = await postJson('/api/sigma/rule/clone', { repo: rule.repo_id, filename: rule.filename });
                     if (data.success === false) throw new Error(data.message || 'Clone failed');
                     await loadRepositories();
                     loadManager();
                 } catch (err) {
-                    alert('Clone failed: ' + err.message);
+                    window.showNotification('Clone failed: ' + err.message);
                 }
             });
-            mk('fa-trash', 'Delete', async () => {
+            mk('delete', 'Delete', async () => {
                 const local = rule.repo_id === 'custom';
                 if (!confirm(`Delete '${rule.filename}'?` + (local ? '' : '\n\nIt will not be restored by future syncs.'))) return;
                 try {
@@ -1748,7 +1821,7 @@ level: high
                     await loadRepositories();
                     loadManager();
                 } catch (err) {
-                    alert('Delete failed: ' + err.message);
+                    window.showNotification('Delete failed: ' + err.message);
                 }
             }, true);
             list.appendChild(row);
@@ -1822,11 +1895,11 @@ level: high
             .replace(/'/g, '&#039;');
     }
 
-    function copyTextRobust(text, btnElement, successHtml = '<i class="fa-solid fa-check"></i> Copied!') {
+    function copyTextRobust(text, btnElement, successHtml = '<span class="material-symbols-outlined" aria-hidden="true">check</span> Copied!') {
         if (!text || !String(text).trim()) {
             if (btnElement) {
                 const orig = btnElement.innerHTML;
-                btnElement.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i> Empty';
+                btnElement.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">error</span> Empty';
                 setTimeout(() => { btnElement.innerHTML = orig; }, 1500);
             }
             return Promise.resolve(false);
@@ -1896,7 +1969,7 @@ level: high
 
         function flashError(btn) {
             const orig = btn.innerHTML;
-            btn.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i> Copy Error';
+            btn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">error</span> Copy Error';
             setTimeout(() => { btn.innerHTML = orig; }, 1800);
         }
     }
@@ -1987,10 +2060,10 @@ level: high
             if (confirm(msg)) {
                 const triggerRes = await fetch('/api/meta/auto-update-now', { method: 'POST' });
                 const triggerData = await triggerRes.json();
-                alert(triggerData.message || 'Auto-update initiated in background thread.');
+                window.showNotification(triggerData.message || 'The update runs in the background.');
             }
         } catch (err) {
-            alert('Failed to retrieve auto-update status: ' + err.message);
+            window.showNotification('The update status could not be read: ' + err.message);
         }
     }
 

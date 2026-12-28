@@ -26,11 +26,11 @@ def _workspace(job_id, sample_index):
         path = Path(candidate).resolve()
         if root in path.parents and path.is_dir():
             return job, sample, path
-    for directory in root.iterdir():
-        if directory.is_dir():
-            for path in (directory / "AI Workspace", directory):
-                if (path / "catalog").is_dir() and root in path.resolve().parents and (sample["name"].lower() in directory.name.lower() or len(samples) == 1):
-                    return job, sample, path.resolve()
+    directory = binary_lab.sample_output(job, sample_index)
+    if directory:
+        for path in (directory / "AI Workspace", directory):
+            if (path / "catalog").is_dir() and root in path.resolve().parents:
+                return job, sample, path.resolve()
     raise ValueError("The analysis workspace is not available yet. Wait for extraction to finish.")
 
 

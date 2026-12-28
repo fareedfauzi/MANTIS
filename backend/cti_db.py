@@ -33,6 +33,7 @@ from typing import Dict, List, Tuple
 
 
 import cti_config as cfg
+import cti_quality as quality
 
 
 
@@ -48,7 +49,6 @@ _CORRUPT_DB_MARKERS = (
 
     "file is not a database",
 
-    "database schema is locked",
 
     "malformed database schema",
 
@@ -96,8 +96,8 @@ CREATE TABLE IF NOT EXISTS sources (
 
     article_count INTEGER NOT NULL DEFAULT 0,
 
-    last_error TEXT DEFAULT ''
-
+    last_error TEXT DEFAULT '',
+    custom_name INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS articles (
@@ -130,8 +130,11 @@ CREATE TABLE IF NOT EXISTS articles (
 
     content_hash TEXT NOT NULL DEFAULT '',
 
-    image_url TEXT NOT NULL DEFAULT ''
-
+    image_url TEXT NOT NULL DEFAULT '',
+    image_checked TEXT NOT NULL DEFAULT '',
+    relevance TEXT NOT NULL DEFAULT '',
+    publisher TEXT NOT NULL DEFAULT '',
+    duplicate_of INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_articles_url_norm ON articles(url_norm);
@@ -151,6 +154,7 @@ CREATE TABLE IF NOT EXISTS article_indicators (
     value TEXT NOT NULL DEFAULT '',
 
     observed_value TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT '',
 
     UNIQUE(article_id, type, value)
 
@@ -205,6 +209,20 @@ CREATE TABLE IF NOT EXISTS cti_categories (
     name TEXT PRIMARY KEY
 
 );
+
+CREATE TABLE IF NOT EXISTS article_bookmarks (
+
+    owner_id TEXT NOT NULL,
+
+    article_id INTEGER NOT NULL,
+
+    saved_at TEXT NOT NULL DEFAULT '',
+
+    PRIMARY KEY (owner_id, article_id)
+
+);
+
+CREATE INDEX IF NOT EXISTS idx_bookmarks_owner ON article_bookmarks(owner_id, saved_at);
 
 """
 
@@ -298,6 +316,50 @@ def _quarantine_file(path: str, timestamp: str) -> str:
 
 
 
+def _recover_rows(conn: sqlite3.Connection, damaged: str) -> dict:
+    """Copies every row that is still readable from the damaged database into the new one."""
+    import cti_intel_extract
+    import intel_reports
+    recovered = {}
+    cti_intel_extract.ensure_tables(conn)
+    intel_reports.ensure_tables(conn)
+    try:
+        old = sqlite3.connect(damaged, timeout=30)
+    except sqlite3.Error:
+        return recovered
+    try:
+        # Analyst decisions live in tables that other modules create. They cannot be collected again.
+        for table in (*expected_columns(), *cti_intel_extract.RECOVERABLE_TABLES):
+            try:
+                wanted = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                columns = [row[1] for row in old.execute(f"PRAGMA table_info({table})") if row[1] in wanted]
+                if not columns:
+                    continue
+                insert = f"INSERT OR IGNORE INTO {table} ({','.join(columns)}) VALUES ({','.join('?' * len(columns))})"
+                count = 0
+                try:
+                    for row in old.execute(f"SELECT {','.join(columns)} FROM {table}"):
+                        conn.execute(insert, row)
+                        count += 1
+                finally:
+                    recovered[table] = count
+            except sqlite3.DatabaseError as exc:
+                logger.warning("Only part of %s could be recovered: %s", table, exc)
+        # A number of a deleted article must not go to a new one: decisions about the old article still name it.
+        try:
+            last = old.execute("SELECT seq FROM sqlite_sequence WHERE name = 'articles'").fetchone()
+            if last:
+                conn.execute("DELETE FROM sqlite_sequence WHERE name = 'articles'")
+                conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('articles', MAX(?, (SELECT COALESCE(MAX(id), 0) FROM articles)))", (last[0],))
+        except sqlite3.DatabaseError as exc:
+            logger.warning("The last article number could not be recovered: %s", exc)
+        conn.execute("INSERT INTO articles_fts (article_id, title, content_text, author, source_name) "
+                     "SELECT a.id, a.title, a.content_text, a.author, COALESCE(s.name, '') FROM articles a LEFT JOIN sources s ON s.id = a.source_id")
+    finally:
+        old.close()
+    return recovered
+
+
 def rebuild_database(path: str = "", reason: str = "") -> dict:
 
     """Quarantine the malformed CTI cache and recreate an empty healthy DB."""
@@ -350,6 +412,8 @@ def rebuild_database(path: str = "", reason: str = "") -> dict:
 
                 pass
 
+            recovered = _recover_rows(conn, archived[0]) if archived else {}
+
             conn.commit()
 
             _INITIALIZED_DB_PATHS.add(db_path)
@@ -364,7 +428,7 @@ def rebuild_database(path: str = "", reason: str = "") -> dict:
 
                    reason or "unknown reason", ", ".join(archived) or "none")
 
-    return {"rebuilt": True, "path": db_path, "backups": archived, "reason": reason}
+    return {"rebuilt": True, "path": db_path, "backups": archived, "reason": reason, "recovered": recovered}
 
 
 
@@ -790,7 +854,7 @@ def _upsert_source(feed: dict, conn: sqlite3.Connection = None,
 
                 conn.execute(
 
-                    "UPDATE sources SET name = ?, domain = ?, feed_type = ?,"
+                    "UPDATE sources SET name = CASE WHEN custom_name THEN name ELSE ? END, domain = ?, feed_type = ?,"
 
                     " discovery = ?, upstream = ? WHERE id = ?",
 
@@ -1050,7 +1114,7 @@ def update_source_name(source_id: str, name: str, conn: sqlite3.Connection = Non
 
     try:
 
-        cur = conn.execute("UPDATE sources SET name = ? WHERE id = ? AND name != ?",
+        cur = conn.execute("UPDATE sources SET name = ? WHERE id = ? AND name != ? AND custom_name = 0",
 
                            (name, source_id, name))
 
@@ -1348,6 +1412,12 @@ def _delete_source(source_id: str) -> bool:
 
         articles = conn.execute("SELECT id FROM articles WHERE source_id = ?", (source_id,)).fetchall()
 
+        import cti_intel_extract
+
+        # Claims that outlived their pruned article go with the source as well.
+
+        cti_intel_extract.articles_removed(conn, [a["id"] for a in articles] + cti_intel_extract.retained_articles(conn, source_id))
+
         for a in articles:
 
             aid = a["id"]
@@ -1408,6 +1478,8 @@ def _edit_source_details(source_id: str, name: str = None, category: str = None,
 
         if name is not None and name.strip():
 
+            if name.strip()[:200] != row["name"]:
+                updates.append("custom_name = 1")  # feed titles no longer replace it
             updates.append("name = ?")
 
             params.append(name.strip()[:200])
@@ -1544,7 +1616,7 @@ def find_articles_by_hash(content_hash: str, conn: sqlite3.Connection = None):
 
 def delete_article(article_id: int, conn: sqlite3.Connection = None) -> bool:
 
-    """Remove an article and its indicators + FTS rows."""
+    """Remove an article, its indicators + FTS rows and every stored quote of it."""
 
     own = conn is None
 
@@ -1553,6 +1625,10 @@ def delete_article(article_id: int, conn: sqlite3.Connection = None) -> bool:
         conn = connect()
 
     try:
+
+        import cti_intel_extract
+
+        cti_intel_extract.articles_removed(conn, [article_id])
 
         conn.execute("DELETE FROM article_indicators WHERE article_id = ?",
 
@@ -1599,6 +1675,10 @@ def prune_old_articles(days: int = 90, conn: sqlite3.Connection = None) -> int:
         rows = conn.execute("SELECT id FROM articles WHERE COALESCE(NULLIF(published_at, ''), fetched_at) < ?", (cutoff_iso,)).fetchall()
 
         deleted = 0
+
+        import cti_intel_extract
+
+        cti_intel_extract.articles_removed(conn, [r[0] for r in rows], pruned=True)
 
         for r in rows:
 
@@ -1662,6 +1742,10 @@ def dedupe_articles() -> dict:
 
             stats["groups"] += 1
 
+            import cti_intel_extract
+
+            cti_intel_extract.articles_removed(conn, ids[1:])
+
             for aid in ids[1:]:
 
                 conn.execute("DELETE FROM article_indicators WHERE article_id = ?",
@@ -1698,7 +1782,7 @@ def get_article(article_id: int, conn: sqlite3.Connection = None):
 
     try:
 
-        row = conn.execute("SELECT a.*, s.name AS source_name, s.domain AS source_domain FROM articles a LEFT JOIN sources s ON s.id = a.source_id WHERE a.id = ?", (article_id,)).fetchone()
+        row = conn.execute("SELECT a.*, s.name AS source_name, s.domain AS source_domain, s.custom_name FROM articles a LEFT JOIN sources s ON s.id = a.source_id WHERE a.id = ?", (article_id,)).fetchone()
 
         return dict(row) if row else None
 
@@ -1756,9 +1840,8 @@ def insert_article(article: dict, conn: sqlite3.Connection = None) -> int:
 
             " author, published_at, modified_at, fetched_at, content_text,"
 
-            " content_html, excerpt, content_hash)"
-
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " content_html, excerpt, content_hash, image_url, relevance, publisher)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 
             (article.get("source_id", ""), article.get("title", ""),
 
@@ -1772,8 +1855,8 @@ def insert_article(article: dict, conn: sqlite3.Connection = None) -> int:
 
              article.get("content_text", ""), article.get("content_html", ""),
 
-             article.get("excerpt", ""), article.get("content_hash", "")))
-
+             article.get("excerpt", ""), article.get("content_hash", ""),
+             article.get("image_url", ""), article.get("relevance", ""), article.get("publisher", "")))
         aid = cur.lastrowid
 
         _fts_sync(conn, aid, article.get("title", ""), article.get("content_text", ""),
@@ -1816,7 +1899,8 @@ def update_article_content(article_id: int, article: dict,
 
             " modified_at = ?, fetched_at = ?, content_text = ?, content_html = ?,"
 
-            " excerpt = ?, content_hash = ? WHERE id = ?",
+            " excerpt = ?, content_hash = ?, relevance = ?, publisher = ?, image_url = COALESCE(NULLIF(?, ''), image_url)"
+            " WHERE id = ?",
 
             (article.get("title", ""), article.get("author", ""),
 
@@ -1827,6 +1911,7 @@ def update_article_content(article_id: int, article: dict,
              article.get("content_text", ""), article.get("content_html", ""),
 
              article.get("excerpt", ""), article.get("content_hash", ""),
+             article.get("relevance", ""), article.get("publisher", ""), article.get("image_url", ""),
 
              article_id))
 
@@ -1872,7 +1957,7 @@ def replace_indicators(article_id: int, indicators, conn: sqlite3.Connection = N
 
         conn.execute("DELETE FROM article_indicators WHERE article_id = ?", (article_id,))
 
-        for itype, value, observed in indicators or []:
+        for itype, value, observed, *role in indicators or []:
 
             if not itype or not value:
 
@@ -1882,9 +1967,8 @@ def replace_indicators(article_id: int, indicators, conn: sqlite3.Connection = N
 
                 "INSERT OR IGNORE INTO article_indicators"
 
-                " (article_id, type, value, observed_value) VALUES (?, ?, ?, ?)",
-
-                (article_id, itype, value, observed or value))
+                " (article_id, type, value, observed_value, role) VALUES (?, ?, ?, ?, ?)",
+                (article_id, itype, value, observed or value, role[0] if role else ""))
 
         if own:
 
@@ -1912,7 +1996,7 @@ def article_indicators(article_id: int, conn: sqlite3.Connection = None):
 
         return [dict(r) for r in conn.execute(
 
-            "SELECT type, value, observed_value FROM article_indicators"
+            "SELECT type, value, observed_value, role FROM article_indicators"
 
             " WHERE article_id = ? ORDER BY type, value", (article_id,)).fetchall()]
 
@@ -1926,13 +2010,69 @@ def article_indicators(article_id: int, conn: sqlite3.Connection = None):
 
 
 
+def set_bookmark(owner_id: str, article_id: int, saved: bool = True, conn: sqlite3.Connection = None) -> bool:
+    owner = str(owner_id or "workstation").strip() or "workstation"
+    own = conn is None
+    if own:
+        init_db()
+        conn = connect()
+    try:
+        if saved:
+            if not conn.execute("SELECT 1 FROM articles WHERE id = ?", (int(article_id),)).fetchone():
+                return False
+            conn.execute(
+                "INSERT OR REPLACE INTO article_bookmarks (owner_id, article_id, saved_at) VALUES (?, ?, ?)",
+                (owner, int(article_id), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
+            )
+        else:
+            conn.execute(
+                "DELETE FROM article_bookmarks WHERE owner_id = ? AND article_id = ?",
+                (owner, int(article_id)),
+            )
+        conn.commit()
+        return True
+    finally:
+        if own:
+            conn.close()
+
+
+def bookmarked_ids(owner_id: str, article_ids: list[int] = None, conn: sqlite3.Connection = None) -> set[int]:
+    owner = str(owner_id or "workstation").strip() or "workstation"
+    own = conn is None
+    if own:
+        init_db()
+        conn = connect()
+    try:
+        if article_ids is not None:
+            ids = [int(i) for i in article_ids if i is not None]
+            if not ids:
+                return set()
+            placeholders = ", ".join("?" for _ in ids)
+            rows = conn.execute(
+                f"SELECT article_id FROM article_bookmarks WHERE owner_id = ? AND article_id IN ({placeholders})",
+                [owner, *ids],
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT article_id FROM article_bookmarks WHERE owner_id = ?",
+                (owner,),
+            ).fetchall()
+        return {int(r[0]) for r in rows}
+    finally:
+        if own:
+            conn.close()
+
+
 def recent_articles(source_id: str = "", since_iso: str = "", limit: int = 50,
 
                     offset: int = 0, conn: sqlite3.Connection = None,
 
                     source_categories: list[str] = None, exclude_domain: str = "",
-                    exclude_source_ids: list[str] = None):
-
+                    exclude_source_ids: list[str] = None,
+                    source_ids: list[str] = None, include_other: bool = True,
+                    has_iocs: bool = False, has_cves: bool = False,
+                    has_attack: bool = False, saved_only: bool = False,
+                    owner_id: str = ""):
     own = conn is None
 
     if own:
@@ -1972,6 +2112,25 @@ def recent_articles(source_id: str = "", since_iso: str = "", limit: int = 50,
                 clauses.append("a.source_id NOT IN (" + ", ".join("?" for _ in ids) + ")")
                 params.extend(ids)
 
+        if source_ids:
+            clauses.append("a.source_id IN (" + ", ".join("?" for _ in source_ids) + ")")
+            params.extend(source_ids)
+        clauses.append("a.duplicate_of = 0")
+        if not include_other:
+            clauses.append("a.relevance != 'other'")
+        if has_iocs:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM article_indicators i WHERE i.article_id = a.id"
+                " AND COALESCE(i.role, '') != 'reference'"
+                " AND i.type NOT IN ('cve', 'attack', 'asn'))"
+            )
+        if has_cves:
+            clauses.append("EXISTS (SELECT 1 FROM article_indicators i WHERE i.article_id = a.id AND i.type = 'cve')")
+        if has_attack:
+            clauses.append("EXISTS (SELECT 1 FROM article_indicators i WHERE i.article_id = a.id AND i.type = 'attack')")
+        if saved_only:
+            clauses.append("EXISTS (SELECT 1 FROM article_bookmarks b WHERE b.article_id = a.id AND b.owner_id = ?)")
+            params.append(str(owner_id or "workstation").strip() or "workstation")
         if since_iso:
 
             clauses.append("COALESCE(NULLIF(a.published_at, ''), a.fetched_at) >= ?")
@@ -2003,7 +2162,8 @@ def recent_articles(source_id: str = "", since_iso: str = "", limit: int = 50,
             # only ever renders a summary. Bodies are fetched by get_article().
             f"SELECT a.id, a.source_id, a.title, a.url, a.canonical_url, a.url_norm,"
             " a.author, a.published_at, a.modified_at, a.fetched_at, a.excerpt,"
-            " a.content_hash, a.image_url, s.name AS source_name,"
+            " a.content_hash, a.image_url, a.image_checked, a.relevance, a.publisher, a.duplicate_of,"
+            " s.name AS source_name, s.domain AS source_domain, s.custom_name,"
 
             " TRIM(CASE WHEN instr(s.upstream, '|') > 0"
 
@@ -2041,7 +2201,7 @@ def recent_articles(source_id: str = "", since_iso: str = "", limit: int = 50,
 
 
 
-def fts_search(text: str, limit: int = 50):
+def fts_search(text: str, limit: int = 50, conn: sqlite3.Connection = None):
 
     """FTS5 match over title/content/author/source; returns [(id, bm25)]."""
 
@@ -2051,7 +2211,11 @@ def fts_search(text: str, limit: int = 50):
 
         return []
 
-    conn = connect()
+    own = conn is None
+
+    if own:
+
+        conn = connect()
 
     try:
 
@@ -2085,54 +2249,66 @@ def fts_search(text: str, limit: int = 50):
 
     finally:
 
-        conn.close()
+        if own:
+
+            conn.close()
 
 
 
 
 
-def indicator_articles(ind_type: str, value: str, limit: int = 50):
+# Articles without their text, for lists. The text of 200 articles is several megabytes.
+ARTICLE_LIST_FIELDS = ("a.id, a.source_id, a.title, a.url, a.canonical_url, a.url_norm, a.author, a.published_at, a.modified_at, a.fetched_at, a.excerpt, a.image_url, a.image_checked,"
+                       " a.relevance, a.publisher, a.duplicate_of, s.name AS source_name, s.domain AS source_domain, s.custom_name, s.upstream AS source_upstream")
+_NEWEST = " ORDER BY COALESCE(NULLIF(a.published_at, ''), a.fetched_at) DESC"
 
+
+def indicator_spellings(ind_type: str, value: str) -> list:
+    """CVE, ATT&CK and AS numbers are stored in capitals, URLs as written, and everything else in lower case."""
+    value = (value or "").strip()
+    return list(dict.fromkeys([value.upper()] if ind_type in ("cve", "attack", "asn") else [value, value.lower()] if ind_type == "url" else [value.lower()]))
+
+
+def indicator_articles(ind_type: str, value: str, limit: int = 50, conn: sqlite3.Connection = None):
     """Newest articles mentioning an exact canonical indicator value."""
-
-    value = (value or "").strip().lower()
-
-    if not value or not ind_type:
-
+    values = indicator_spellings(ind_type, value)
+    if not values[0] or not ind_type:
         return [], 0
-
-    conn = connect()
-
+    own = conn is None
+    if own:
+        conn = connect()
     try:
-
-        rows = conn.execute(
-
-            "SELECT a.*, s.name AS source_name FROM article_indicators i"
-
-            " JOIN articles a ON a.id = i.article_id"
-
-            " LEFT JOIN sources s ON s.id = a.source_id"
-
-            " WHERE i.type = ? AND i.value = ? AND LOWER(a.title) NOT LIKE '%[virtual event]%'"
-
-            " ORDER BY COALESCE(NULLIF(a.published_at, ''), a.fetched_at) DESC"
-
-            " LIMIT ?", (ind_type, value, max(1, limit))).fetchall()
-
-        total = conn.execute(
-
-            "SELECT COUNT(DISTINCT i.article_id) FROM article_indicators i"
-
-            " JOIN articles a ON a.id = i.article_id"
-
-            " WHERE i.type = ? AND i.value = ? AND LOWER(a.title) NOT LIKE '%[virtual event]%'", (ind_type, value)).fetchone()[0]
-
+        where = f" WHERE i.type = ? AND i.value IN ({','.join('?' * len(values))}) AND LOWER(a.title) NOT LIKE '%[virtual event]%'"
+        rows = conn.execute(f"SELECT {ARTICLE_LIST_FIELDS}, i.role AS indicator_role, i.observed_value FROM article_indicators i JOIN articles a ON a.id = i.article_id"
+                            f" LEFT JOIN sources s ON s.id = a.source_id{where} GROUP BY a.id{_NEWEST} LIMIT ?", (ind_type, *values, max(1, limit))).fetchall()
+        total = len(rows) if len(rows) < max(1, limit) else conn.execute(f"SELECT COUNT(DISTINCT i.article_id) FROM article_indicators i JOIN articles a ON a.id = i.article_id{where}", (ind_type, *values)).fetchone()[0]
         return [dict(r) for r in rows], total
-
     finally:
+        if own:
+            conn.close()
 
-        conn.close()
 
+def articles_by_id(ids, conn: sqlite3.Connection) -> dict:
+    """Articles for a list, with one query for 500 of them."""
+    ids, found = list(ids), {}
+    for at in range(0, len(ids), 500):
+        part = ids[at:at + 500]
+        found.update({r["id"]: dict(r) for r in conn.execute(f"SELECT {ARTICLE_LIST_FIELDS} FROM articles a LEFT JOIN sources s ON s.id = a.source_id WHERE a.id IN ({','.join('?' * len(part))})", part)})
+    return found
+
+
+def indicators_of(ids, conn: sqlite3.Connection) -> dict:
+    ids, found = list(ids), {}
+    for at in range(0, len(ids), 500):
+        part = ids[at:at + 500]
+        for r in conn.execute(f"SELECT article_id, type, value, observed_value, role FROM article_indicators WHERE article_id IN ({','.join('?' * len(part))}) ORDER BY type, value", part):
+            found.setdefault(r["article_id"], []).append(dict(r))
+    return found
+
+
+def collection_state(conn: sqlite3.Connection) -> dict:
+    row = conn.execute("SELECT COUNT(*) AS n, MAX(fetched_at) AS fetched FROM articles").fetchone()
+    return {"articles": row["n"], "fetched_at": row["fetched"] or ""}
 
 
 # --------------------------------------------------------------------------
@@ -2443,6 +2619,22 @@ def scan_malpedia_entities(text: str, conn: sqlite3.Connection = None):
 
 
 
+def mark_duplicate(article_id: int, conn: sqlite3.Connection) -> None:
+    """Links copies of one story to the copy that is shown. Every copy stays stored."""
+    row = conn.execute("SELECT title, COALESCE(NULLIF(published_at, ''), fetched_at) AS day FROM articles WHERE id = ?", (article_id,)).fetchone()
+    key = quality.title_key(row["title"]) if row else ""
+    if not key:
+        return
+    rows = [dict(r) for r in conn.execute(
+        "SELECT a.id, a.title, s.domain FROM articles a LEFT JOIN sources s ON s.id = a.source_id"
+        " WHERE LOWER(a.title) = LOWER(?) AND ABS(julianday(COALESCE(NULLIF(a.published_at, ''), a.fetched_at)) - julianday(?)) <= 7",
+        (row["title"], row["day"]))]
+    if len(rows) < 2:
+        return
+    original = quality.pick_original(rows)["id"]
+    conn.executemany("UPDATE articles SET duplicate_of = ? WHERE id = ?", [(0 if r["id"] == original else original, r["id"]) for r in rows])
+
+
 def daily_counts_by_source(days: int = 30, conn: sqlite3.Connection = None) -> Dict:
     """Article counts per source per day, keyed on published_at.
 
@@ -2463,7 +2655,8 @@ def daily_counts_by_source(days: int = 30, conn: sqlite3.Connection = None) -> D
             (since,),
         ).fetchall()
         undated = conn.execute(f"SELECT COUNT(*) FROM articles WHERE NOT ({dated})").fetchone()[0]
-        names = {str(s.get("id", "")): (s.get("name") or s.get("id", "")) for s in get_sources(conn=conn)}
+        import cti_quality
+        names = {str(s.get("id", "")): (cti_quality.source_label(s) or s.get("id", "")) for s in get_sources(conn=conn)}
         return {
             "days": days,
             "since": since,

@@ -26,7 +26,7 @@ Sidebar: **Telegram** (`tg-channel-mon`).
 - **Live Feed** shows new messages from monitored channels. **Refresh Feed** fetches them now.
 - **Channels** lists the monitored channels. Add one from the channel's username or link.
 - **Targets** holds the keywords and entities to match. **Add Target** creates one; **Discover Related** suggests channels linked to a target.
-- **Exposures** shows matches that expose a tracked item.
+- **Target matches only** in the Live Feed lists the messages that mention one of your targets. Leaked credentials belong in [Stealer Intelligence](monitoring.md#credential-stealer).
 - **Discovery** runs a search for new channels.
 - Views: **Cards** and **List**. **Search** filters the feed.
 
@@ -81,7 +81,6 @@ A view for Discord-hosted command-and-control messages. Use the pane's filters t
 | `/api/tg/auth/send_code`, `/api/tg/auth/login` | POST | Sign-in flow. |
 | `/api/tg/monitor/channels` | GET, POST | Monitored channels. |
 | `/api/tg/monitor/targets` | GET, POST | Targets. |
-| `/api/tg/monitor/exposures` | GET | Exposure matches. |
 | `/api/tg/monitor/live-feed` | GET | Live feed. |
 | `/api/tg/monitor/stats` | GET | Counts. |
 | `/api/tg/discover`, `/api/tg/info` | GET, POST | Channel discovery and info. |

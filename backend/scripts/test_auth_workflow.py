@@ -16,7 +16,9 @@ Tests the complete Team Server authentication workflow:
   11. Logout & session invalidation
   12. Cleanup of test user
 
-Can be run directly or called by test_server_auth.bat / start_server.bat.
+It adds and deletes an account, so it runs only in a disposable copy and against a server that it starts itself:
+
+    python backend/run_isolated_tests.py --auth-workflow
 """
 
 import sys
@@ -31,11 +33,11 @@ from typing import Optional, Tuple, Dict, Any
 # Ensure backend directory is in sys.path
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BACKEND_DIR = os.path.join(BASE_DIR, "backend")
+# Before any import of MANTIS: auth_service opens the user database and can write .env when it is imported.
+if not os.path.exists(os.path.join(BASE_DIR, ".mantis-test-copy")):
+    sys.exit("This is not a test copy. Run: python backend/run_isolated_tests.py --auth-workflow")
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
-
-import deployment_config
-import auth_service
 
 # Terminal colors for Windows CMD / PowerShell
 GREEN = "\033[92m"
@@ -102,7 +104,7 @@ class ApiClient:
             return 0, str(e), {}
 
 
-def run_auth_workflow_tests(base_url: str = "http://127.0.0.1:9999") -> bool:
+def run_auth_workflow_tests(base_url: str) -> bool:
     print(f"{BOLD}{'=' * 72}{RESET}")
     print(f"{BOLD}  MANTIS Authentication & Multi-User Workflow Validation Suite{RESET}")
     print(f"{BOLD}  Target: {base_url}{RESET}")
@@ -121,13 +123,9 @@ def run_auth_workflow_tests(base_url: str = "http://127.0.0.1:9999") -> bool:
     log_info(f"Target server is online. Active deployment mode: [{mode}]")
 
     if mode != "server":
-        log_info("Server is currently in 'workstation' mode. Switching running server to 'server' mode via API...")
-        status, body, _ = client.request("POST", "/api/config/deployment/mode", {"mode": "server"})
-        if status != 200:
-            log_fail(f"Could not switch server mode to 'server': {body}")
-            return False
-        log_pass("Server switched to 'server' mode successfully.")
-        time.sleep(0.5)
+        # Never switch it here: the setting is saved to .env and locks out the person who uses this MANTIS.
+        log_fail("The target is not in 'server' mode. Start a separate test copy with MANTIS_MODE=server and MANTIS_ADMIN_PASSWORD.")
+        return False
 
     all_passed = True
     test_analyst_id = None
@@ -299,7 +297,32 @@ def run_auth_workflow_tests(base_url: str = "http://127.0.0.1:9999") -> bool:
     return all_passed
 
 
+def main() -> int:
+    """Starts a Team Server from this copy on a free port, and stops it afterwards."""
+    import secrets
+    import socket
+    import subprocess
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    os.environ.update(MANTIS_MODE="server", MANTIS_ADMIN_PASSWORD=f"Aa1!{secrets.token_urlsafe(18)}")
+    with open(os.path.join(BASE_DIR, "server.log"), "w", encoding="utf-8") as log:
+        # conftest blocks connections of this server that would leave the computer.
+        server = subprocess.Popen([sys.executable, "-c", f"import conftest, uvicorn, main; uvicorn.run(main.app, host='127.0.0.1', port={port}, log_level='warning')"], cwd=BACKEND_DIR, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        client, end = ApiClient(f"http://127.0.0.1:{port}"), time.time() + 120
+        while client.request("GET", "/api/config/deployment")[0] != 200:
+            if server.poll() is not None or time.time() > end:
+                log_fail("The test server did not start.")
+                with open(os.path.join(BASE_DIR, "server.log"), encoding="utf-8", errors="replace") as log:
+                    print(log.read()[-3000:])
+                return 1
+            time.sleep(0.5)
+        return 0 if run_auth_workflow_tests(client.base_url) else 1
+    finally:
+        server.terminate()
+        server.wait(20)
+
+
 if __name__ == "__main__":
-    target = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:9999"
-    success = run_auth_workflow_tests(target)
-    sys.exit(0 if success else 1)
+    sys.exit(main())

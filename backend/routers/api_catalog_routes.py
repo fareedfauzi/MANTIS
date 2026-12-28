@@ -42,7 +42,6 @@ _CATEGORY_PREFIXES = [
     ("/api/ha-", "IOC Search & Enrichment"),
     ("/api/cb-", "IOC Search & Enrichment"),
     ("/api/malshare", "IOC Search & Enrichment"),
-    ("/api/scanmalware", "IOC Search & Enrichment"),
     ("/api/threatcluster", "IOC Search & Enrichment"),
     ("/api/archive-", "IOC Search & Enrichment"),
     ("/api/github-", "IOC Search & Enrichment"),

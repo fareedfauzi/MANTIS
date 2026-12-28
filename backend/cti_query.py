@@ -5,11 +5,14 @@ Ranking (keyword): 1 exact IOC/value, 2 exact title, 3 title contains,
 contacted with analyst queries — everything here reads the local DB.
 Mentions are context ("Article Mention"), never a malicious verdict.
 """
+import html
 import logging
 import time
 import urllib.parse
 
 import cti_db as db
+import cti_quality as quality
+from local_dataset import dataset
 from intel_query import (
     classify_canonical_ioc,
     get_hash_type,
@@ -91,6 +94,9 @@ def category_source_values(display: str) -> list[str]:
 def _attach_source_category(row: dict, conn) -> dict:
     if row.get("source_category"):
         return row
+    if "source_upstream" in row:
+        row["source_category"] = source_raw_category({"upstream": row["source_upstream"]})
+        return row
     source_id = row.get("source_id", "")
     if not source_id:
         row["source_category"] = "Other"
@@ -134,9 +140,18 @@ def _canonical_indicator(text: str):
     return "", ""
 
 
+def _attribution(article: dict) -> dict:
+    """Publisher of the story, and the feed that delivered it when that is another site."""
+    feed = quality.source_label({"name": article.get("source_name"), "domain": article.get("source_domain"), "custom_name": article.get("custom_name")})
+    publisher = article.get("publisher") or feed
+    return {"source": publisher, "via": feed if publisher != feed else "",
+            "publisher_domain": quality.host_of(article.get("url", "")) or article.get("source_domain") or ""}
+
+
 def _summarize(article: dict, matched_on: str, matched_value: str,
-               conn=None) -> dict:
-    inds = db.article_indicators(article["id"], conn=conn)
+               conn=None, inds: list = None, bookmarked: bool = False) -> dict:
+    if inds is None:
+        inds = db.article_indicators(article["id"], conn=conn)
     counts = {"hashes": 0, "domains": 0, "ips": 0, "urls": 0,
               "cves": 0, "attack": 0, "asn": 0}
     for ind in inds:
@@ -158,7 +173,8 @@ def _summarize(article: dict, matched_on: str, matched_value: str,
     order = {"ipv4": 0, "ipv6": 0, "domain": 1, "url": 2, "cve": 3,
              "attack": 4, "asn": 5, "md5": 6, "sha1": 6, "sha256": 6,
              "sha3_384": 6, "sha512": 6}
-    top = sorted(inds, key=lambda i: (order.get(i["type"], 9), i["value"]))[:4]
+    iocs = [i for i in inds if i.get("role") != "reference" and i["type"] not in ("cve", "attack", "asn")]
+    top = sorted(iocs, key=lambda i: (order.get(i["type"], 9), i["value"]))[:4]
     domain = article.get("source_domain") or ""
     if not domain and article.get("url"):
         try:
@@ -167,17 +183,24 @@ def _summarize(article: dict, matched_on: str, matched_value: str,
             domain = ""
     return {
         "id": article["id"],
-        "title": article.get("title", ""),
-        "source": article.get("source_name", ""),
+        "title": html.unescape(article.get("title") or ""),
+        **_attribution(article),
+        "also_from": sorted(set(article.get("also_from") or [])),
+        "bookmarked": bool(bookmarked),
         "domain": domain,
-        "image_url": article.get("image_url", "") or "",
+        "has_image": bool(article.get("image_url") or not article.get("image_checked")),
+        "relevance": article.get("relevance") or "cti",
+        "ioc_count": len(iocs),
         "category": display_category(article.get("source_category", "")),
         "author": article.get("author", ""),
         "published": article.get("published_at", "") or article.get("fetched_at", ""),
+        "date_known": bool(article.get("published_at")),
         "url": article.get("url", ""),
         "excerpt": article.get("excerpt", ""),
         "matched_on": matched_on,
         "matched_value": matched_value or "",
+        "canonical_url": article.get("canonical_url") or "",
+        "matched_role": article.get("indicator_role") or "",
         "indicator_counts": counts,
         "indicator_total": sum(counts.values()),
         "top_indicators": [{"type": i["type"], "value": i["value"],
@@ -186,7 +209,11 @@ def _summarize(article: dict, matched_on: str, matched_value: str,
 
 
 def query_cti_articles(keyword: str, limit: int = MAX_RESULTS,
-                       category: str = "") -> dict:
+                       category: str = "", include_other: bool = True,
+                       source_ids: list[str] = None, since: str = "", offset: int = 0,
+                       has_iocs: bool = False, has_cves: bool = False,
+                       has_attack: bool = False, saved_only: bool = False,
+                       owner_id: str = "") -> dict:
     """Ranked local CTI search for Keyword Lookup."""
     q = (keyword or "").strip()
     if not q:
@@ -213,6 +240,14 @@ def query_cti_articles(keyword: str, limit: int = MAX_RESULTS,
             row = _attach_source_category(row, conn)
             if "[virtual event]" in (row.get("title") or "").lower() or "[virtual event]" in (row.get("excerpt") or "").lower():
                 return
+            if row.get("duplicate_of"):
+                return
+            if not include_other and row.get("relevance") == "other":
+                return
+            if source_ids and row.get("source_id") not in source_ids:
+                return
+            if since and _sort_key(row) < since:
+                return
             if allowed_categories and row.get("source_category", "") not in allowed_categories:
                 return
             best[aid] = (rank, on, val, row)
@@ -220,36 +255,36 @@ def query_cti_articles(keyword: str, limit: int = MAX_RESULTS,
         # 1. exact IOC / value match
         kind, canon = _canonical_indicator(q)
         if kind and canon:
-            rows, _total = db.indicator_articles(kind, canon)
+            rows, _total = db.indicator_articles(kind, canon, limit=500, conn=conn)
             for row in rows:
                 consider(row["id"], 1, "Exact indicator match", canon, existing_row=row)
         # 2/3. title exact / contains
         for row in conn.execute(
-                "SELECT a.*, s.name AS source_name FROM articles a"
+                f"SELECT {db.ARTICLE_LIST_FIELDS} FROM articles a"
                 " LEFT JOIN sources s ON s.id = a.source_id"
-                " WHERE LOWER(a.title) = ? ORDER BY COALESCE(NULLIF(a.published_at, ''), a.fetched_at) DESC LIMIT 20",
+                " WHERE LOWER(a.title) = ? ORDER BY COALESCE(NULLIF(a.published_at, ''), a.fetched_at) DESC LIMIT 200",
                 (ql,)).fetchall():
             consider(row["id"], 2, "Exact title match", row["title"], existing_row=row)
         for row in conn.execute(
-                "SELECT a.*, s.name AS source_name FROM articles a"
+                f"SELECT {db.ARTICLE_LIST_FIELDS} FROM articles a"
                 " LEFT JOIN sources s ON s.id = a.source_id"
-                " WHERE LOWER(a.title) LIKE ? ORDER BY COALESCE(NULLIF(a.published_at, ''), a.fetched_at) DESC LIMIT 20",
+                " WHERE LOWER(a.title) LIKE ? ORDER BY COALESCE(NULLIF(a.published_at, ''), a.fetched_at) DESC LIMIT 200",
                 (f"%{ql}%",)).fetchall():
             consider(row["id"], 3, "Title match", row["title"], existing_row=row)
         # 4. extracted-intelligence substring match
         for row in conn.execute(
-                "SELECT DISTINCT a.*, s.name AS source_name FROM article_indicators i"
+                f"SELECT DISTINCT {db.ARTICLE_LIST_FIELDS} FROM article_indicators i"
                 " JOIN articles a ON a.id = i.article_id"
                 " LEFT JOIN sources s ON s.id = a.source_id"
                 " WHERE LOWER(i.value) LIKE ? OR LOWER(i.observed_value) LIKE ?"
-                " ORDER BY COALESCE(NULLIF(a.published_at, ''), a.fetched_at) DESC LIMIT 20",
+                " ORDER BY COALESCE(NULLIF(a.published_at, ''), a.fetched_at) DESC LIMIT 200",
                 (f"%{ql}%", f"%{ql}%")).fetchall():
             if row["id"] not in best:
                 consider(row["id"], 4, "Extracted intelligence match", q, existing_row=row)
         # 5. body match (FTS)
-        for aid, _rank in db.fts_search(q, limit=20):
-            if aid not in best:
-                consider(aid, 5, "Article body match", q)
+        bodies = [aid for aid, _rank in db.fts_search(q, limit=200, conn=conn) if aid not in best]
+        for aid, row in db.articles_by_id(bodies, conn).items():
+            consider(aid, 5, "Article body match", q, existing_row=row)
         # sort by rank asc, then newest first within each rank
         from itertools import groupby
         by_rank = sorted(best.values(), key=lambda b: b[0])
@@ -258,9 +293,32 @@ def query_cti_articles(keyword: str, limit: int = MAX_RESULTS,
             ranked.extend(sorted(grp,
                                  key=lambda b: (_sort_key(b[3]), b[3].get("id", 0)),
                                  reverse=True))
-        results = [_summarize(row, on, val, conn=conn)
-                   for _rank, on, val, row in ranked[:max(1, limit)]]
-        return {"total": len(best), "results": results}
+        # Consolidate cross-feed syndicated duplicates while preserving original publisher & also_from
+        stories = _same_story([row for _rank, _on, _val, row in ranked])
+        meta_by_id = {row["id"]: (on, val) for _rank, on, val, row in ranked}
+        if saved_only:
+            saved_set = db.bookmarked_ids(owner_id, [r["id"] for r in stories], conn=conn)
+            stories = [r for r in stories if r["id"] in saved_set]
+        if has_iocs or has_cves or has_attack:
+            all_inds = db.indicators_of([r["id"] for r in stories], conn)
+            def _matches_entity_filters(aid: int) -> bool:
+                rows_i = all_inds.get(aid, [])
+                if has_iocs and not any(i.get("role") != "reference" and i["type"] not in ("cve", "attack", "asn") for i in rows_i):
+                    return False
+                if has_cves and not any(i["type"] == "cve" for i in rows_i):
+                    return False
+                if has_attack and not any(i["type"] == "attack" for i in rows_i):
+                    return False
+                return True
+            stories = [r for r in stories if _matches_entity_filters(r["id"])]
+        page = stories[offset:offset + max(1, limit)]
+        page_ids = [row["id"] for row in page]
+        inds = db.indicators_of(page_ids, conn)
+        bookmarks = db.bookmarked_ids(owner_id, page_ids, conn=conn) if owner_id else set()
+        results = [_summarize(row, meta_by_id[row["id"]][0], meta_by_id[row["id"]][1],
+                              conn=conn, inds=inds.get(row["id"], []), bookmarked=row["id"] in bookmarks)
+                   for row in page]
+        return {"total": len(stories), "results": results}
     finally:
         conn.close()
 
@@ -269,15 +327,45 @@ def _sort_key(row: dict):
     return (row.get("published_at") or row.get("fetched_at") or "")
 
 
-def article_mentions(kind: str, value: str, limit: int = 10) -> dict:
-    """Newest local articles mentioning an IOC (Hash/Domain/IP/URL Lookup)."""
-    kind = (kind or "").strip().lower()
-    raw = (value or "").strip()
-    if not raw:
-        return {"total": 0, "articles": []}
+STALE_HOURS = 48
+
+
+def article_dataset() -> dict:
+    """How many articles are stored and when the last one was collected."""
     db.init_db()
+    conn = db.connect()
+    try:
+        state = db.collection_state(conn)
+    finally:
+        conn.close()
+    return dataset(state["fetched_at"], state["articles"], STALE_HOURS)
+
+
+def _same_story(rows: list) -> list:
+    """One entry for a story that several feeds delivered: the article that another one repeats, or the same address without its parameters."""
+    kept, places = [], {}
+    for row in rows:
+        address = (row.get("canonical_url") or row.get("url_norm") or row.get("url") or "").split("#")[0].rstrip("/").lower()
+        keys = [k for k in (row.get("duplicate_of") or None, row["id"], address or None) if k]
+        first = next((places[k] for k in keys if k in places), None)
+        if first is None:
+            row = {**row, "also_from": []}
+            kept.append(row)
+            first = row
+        else:
+            first["also_from"].append(_attribution(row)["source"])
+        for k in keys:
+            places.setdefault(k, first)
+    return kept
+
+
+def _stored_indicator(kind: str, raw: str) -> list:
+    """The type and spelling under which the extraction saves this value, or an empty list."""
     queries = []
-    if kind == "hash":
+    if kind == "cve":
+        if raw.upper().startswith("CVE-"):
+            queries.append(("cve", raw.upper()))
+    elif kind == "hash":
         ht = get_hash_type(raw.lower())
         if ht in HASH_TYPES:
             queries.append((ht, raw.lower()))
@@ -296,25 +384,66 @@ def article_mentions(kind: str, value: str, limit: int = 10) -> dict:
                 queries.append((v, norm))
             except ValueError:
                 pass
-    merged = {}
-    for itype, val in queries:
-        rows, _total = db.indicator_articles(itype, val, limit=limit)
-        for row in rows:
-            merged[row["id"]] = row
-    ordered = sorted(merged.values(),
-                     key=lambda r: (r.get("published_at") or r.get("fetched_at") or ""),
-                     reverse=True)[:max(1, limit)]
-    return {"total": len(merged), "articles": [
-        {"id": r["id"], "title": r.get("title", ""),
-         "source": r.get("source_name", ""), "author": r.get("author", ""),
-         "published": r.get("published_at", "") or r.get("fetched_at", ""),
-         "url": r.get("url", "")} for r in ordered]}
+    return queries
+
+
+def mentioned(pairs) -> set:
+    """The (kind, value) pairs that any local article mentions. One read for a whole list."""
+    asked = {}
+    for kind, value in pairs:
+        for ind_type, stored in _stored_indicator(kind, str(value or "").strip()):
+            for spelling in db.indicator_spellings(ind_type, stored):
+                asked.setdefault((ind_type, spelling), set()).add((kind, value))
+    if not asked:
+        return set()
+    db.init_db()
+    conn, found = db.connect(), set()
+    try:
+        for ind_type in {ind_type for ind_type, _ in asked}:  # one type per query, so that SQLite uses the index
+            spellings = [spelling for kind, spelling in asked if kind == ind_type]
+            for at in range(0, len(spellings), 500):
+                part = spellings[at:at + 500]
+                for row in conn.execute(f"SELECT DISTINCT value FROM article_indicators WHERE type=? AND value IN ({','.join('?' * len(part))})", [ind_type, *part]):
+                    found |= asked[(ind_type, row[0])]
+    finally:
+        conn.close()
+    return found
+
+
+def article_mentions(kind: str, value: str, limit: int = 100) -> dict:
+    """Newest local articles mentioning an IOC (Hash/Domain/IP/URL Lookup)."""
+    kind = (kind or "").strip().lower()
+    raw = (value or "").strip()
+    if not raw:
+        return {"total": 0, "articles": []}
+    db.init_db()
+    queries = _stored_indicator(kind, raw)
+    if not queries:
+        return {"total": 0, "articles": [], "dataset": article_dataset()}
+    (itype, val), = queries
+    conn = db.connect()
+    try:
+        rows, total = db.indicator_articles(itype, val, limit=max(1, limit), conn=conn)
+        state = db.collection_state(conn)
+    finally:
+        conn.close()
+    stories = _same_story(rows)
+    return {"total": total, "stories": len(stories), "indicator": val, "indicator_type": itype, "articles": [
+        {"id": r["id"], "title": html.unescape(r.get("title") or ""),
+         "source": _attribution(r)["source"], "via": _attribution(r)["via"], "author": r.get("author", ""),
+         "published": r.get("published_at", "") or r.get("fetched_at", ""), "date_known": bool(r.get("published_at")),
+         "category": display_category(source_raw_category({"upstream": r.get("source_upstream")})),
+         "role": r.get("indicator_role") or "", "observed": r.get("observed_value") or "", "also_from": sorted(set(r["also_from"])),
+         "url": r.get("url", "")} for r in stories], "dataset": dataset(state["fetched_at"], state["articles"], STALE_HOURS)}
 
 
 def recent(source_id: str = "", hours: int = 0, limit: int = 50,
            offset: int = 0, category: str = "", exclude_domain: str = "",
-           exclude_source_ids: list[str] = None) -> dict:
-    """Newest-first article feed with optional source / time filters."""
+           exclude_source_ids: list[str] = None, source_ids: list[str] = None,
+           include_other: bool = True, has_iocs: bool = False,
+           has_cves: bool = False, has_attack: bool = False,
+           saved_only: bool = False, owner_id: str = "") -> dict:
+    """Newest-first article feed with optional source / time / entity / bookmark filters."""
     db.init_db()
     since = ""
     if hours and hours > 0:
@@ -326,14 +455,21 @@ def recent(source_id: str = "", hours: int = 0, limit: int = 50,
                                          limit=limit, offset=offset, conn=conn,
                                          source_categories=category_source_values(category),
                                          exclude_domain=exclude_domain,
-                                         exclude_source_ids=exclude_source_ids)
+                                         exclude_source_ids=exclude_source_ids, source_ids=source_ids,
+                                         include_other=include_other, has_iocs=has_iocs,
+                                         has_cves=has_cves, has_attack=has_attack,
+                                         saved_only=saved_only, owner_id=owner_id)
+        stories = _same_story(rows)
+        ids = [r["id"] for r in stories]
+        inds = db.indicators_of(ids, conn)
+        bookmarks = db.bookmarked_ids(owner_id, ids, conn=conn) if owner_id else set()
         return {"total": total, "limit": limit, "offset": offset,
-                "results": [_summarize(r, "", "", conn=conn) for r in rows]}
+                "results": [_summarize(r, "", "", conn=conn, inds=inds.get(r["id"], []), bookmarked=r["id"] in bookmarks) for r in stories]}
     finally:
         conn.close()
 
 
-def details(article_id: int) -> dict:
+def details(article_id: int, owner_id: str = "") -> dict:
     """Article Details + grouped extracted intelligence for manual pivots."""
     db.init_db()
     conn = db.connect()
@@ -341,12 +477,12 @@ def details(article_id: int) -> dict:
         article = db.get_article(article_id, conn=conn)
         if not article:
             return {"error": "Article not found"}
-        article["source_name"] = db.source_name(conn, article.get("source_id", ""))
+        article["source_name"] = article.get("source_name") or ""
         groups = {"hashes": [], "domains": [], "ips": [],
                   "urls": [], "cves": [], "attack": [], "asn": []}
         for ind in db.article_indicators(article_id, conn=conn):
             t = ind["type"]
-            entry = {"value": ind["value"], "observed": ind["observed_value"]}
+            entry = {"value": ind["value"], "observed": ind["observed_value"], "role": ind.get("role") or "indicator"}
             if t in HASH_TYPES:
                 groups["hashes"].append(entry)
             elif t == "domain":
@@ -376,10 +512,12 @@ def details(article_id: int) -> dict:
                 domain = ""
         return {
             "id": article["id"],
-            "title": article.get("title", ""),
-            "source": article.get("source_name", ""),
+            "title": html.unescape(article.get("title") or ""),
+            **_attribution(article),
+            "bookmarked": (article["id"] in db.bookmarked_ids(owner_id, [article["id"]], conn=conn)) if owner_id else False,
             "domain": domain,
-            "image_url": article.get("image_url", "") or "",
+            "has_image": bool(article.get("image_url") or not article.get("image_checked")),
+            "relevance": article.get("relevance") or "cti",
             "author": article.get("author", ""),
             "published": article.get("published_at", ""),
             "modified": article.get("modified_at", ""),
@@ -398,18 +536,25 @@ def details(article_id: int) -> dict:
 def sources_status():
     """Registry rows with a display status for the Sources view."""
     db.init_db()
+    import cti_collect
+    rows = db.get_sources()
+    repeated = cti_collect.duplicate_feeds(rows)
     out = []
-    for s in db.get_sources():
+    for s in rows:
         if not s.get("feed_url"):
             status = "Feed Not Found"
         elif not s.get("enabled"):
             status = "Disabled"
+        elif s["id"] in repeated:
+            status = "Duplicate feed"
         elif db.is_media_feed(s):
             status = "Skipped"
         elif s.get("last_error"):
             err = s.get("last_error")
             if err.startswith("BLOCKED"):
                 status = "Error · HTTP 403 / automated access blocked"
+            elif err.startswith("ARTICLES_REFUSED"):
+                status = "Articles refused · " + err.split(": ", 1)[1]
             elif err.startswith("HTML_NO_FEED"):
                 status = "Error · HTML returned; no RSS/Atom feed discovered"
             elif err.startswith("TEMPORARY_ERROR"):
@@ -427,6 +572,7 @@ def sources_status():
         raw_category = source_raw_category(s)
         out.append({
             **s,
+            "label": quality.source_label(s),
             "status": status,
             "category": raw_category,
             "display_category": display_category(raw_category),

@@ -6,21 +6,32 @@ The Threat Intelligence group covers what is happening now: the daily brief, ran
 
 Sidebar: **Today's Intelligence** (`todays-intel`).
 
-A single view of recent intelligence across the local CTI corpus and feeds.
+What your sources reported in the selected period, in four tabs:
 
-- **Period:** Today, Past 24H, Past 7D.
-- **Source type:** Analyst CTI, Media / news, Vendor research, Government / CERT, Community.
-- **Severity:** Critical, High, Medium, Low.
-- **Exposed AI Agents** lane: offensive-AI agent consoles that answer on public addresses, plus an **Exposed Agent Hosts** counter. Tracker data by ONYPHE via offensive.agency, updated once a day.
-- **Refresh** reloads the view. **Clear** resets the filters.
+- **Overview:** six headline numbers, the daily brief and the priorities. Each priority lists the evidence that gives it its rank. MANTIS does not know which products or suppliers you use.
+- **Threat Activity:** vulnerabilities, ransomware claims, breaches, malware and infrastructure.
+- **Research:** articles, advisories and news.
+- **Sources:** the state of every source. An empty answer and a failed source are shown differently.
+
+A headline number that is not available is shown as unavailable, never as zero. The period and the filters apply to all tabs.
+
+### Daily collection
+
+MANTIS collects this page once a day and stores the briefing in `backend/data/intelligence_snapshots/todays_intelligence`, with one compressed copy for each day.
+
+- A collection starts when you open the page and today has no briefing, or when you click **Refresh**. Tabs, periods and filters only read the stored briefing.
+- The line under the page title shows the date of the briefing, the time of the last refresh and the exact period. The date follows the clock and time zone of the computer that runs MANTIS.
+- During a collection the earlier briefing stays visible. If most sources do not answer, it is kept, and a message says so. After a failure, MANTIS waits 10 minutes before it tries again when you open the page.
+- If only some sources fail, the briefing is marked as incomplete. Records that a source delivered earlier the same day are kept.
+- Articles, Telegram messages and other records that MANTIS receives later in the day appear after the next refresh. The same applies to an API key that you add.
 
 ### Tutorial: morning brief
 
 1. Open **Today's Intelligence** and set period to **Past 24H**.
-2. Keep source type to **Analyst CTI** and **Government / CERT** for a short list.
-3. Click **AI Daily Brief** for a short summary of the period.
-4. For a structured write-up, click **Create Report (AI)**. The report is stored in **IOC Lookup History** under AI Reports.
-5. Check the **Exposed AI Agents** lane for consoles on or near your own ranges, then search their addresses in **IOC Search**. An exposed console is exposure, not attribution.
+2. Read the priorities and click **Inspect** to see the evidence.
+3. Click **Write brief with AI** for a short summary. Every statement links to its source, or says that no source is cited.
+4. For a structured write-up, click **Create Report**. The report is stored in **IOC Lookup History** under AI Reports.
+5. Open **Sources** if the button next to the tabs says that a source needs attention.
 
 ## Ransomware Intelligence
 
@@ -28,20 +39,26 @@ Sidebar: **Ransomware Intelligence** (`ransom-overview`). Sub-tabs (each has its
 
 | Sub-tab label | Tab ID | What it shows |
 | --- | --- | --- |
-| Overview | `ransom-overview` | Headline counts and recent activity. |
-| Recent Victims | `ransom-victims` | Leak-site victims. |
+| Overview | `ransom-overview` | Claims in the period, compared with the period before. |
+| Recent Victims | `ransom-victims` | One record for each claimed victim, with the reports of each source. |
 | Ransomware Groups | `ransom-groups` | Group profiles, infrastructure and negotiation data. |
-| Activity & Trends | `ransom-trends` | Activity over time. |
-| Regions & Countries | `ransom-regions` | Victims by country. |
+| Activity & Trends | `ransom-trends` | Activity over time, against an equal earlier period. |
+| Regions & Countries | `ransom-regions` | Map of the claims that name a country. |
 | Ransom Notes | `ransom-notes` | Collected ransom notes, plus your own custom notes. |
-| Crypto Addresses | `ransom-crypto` | Wallet addresses found in notes. |
+| Crypto Wallets | `ransom-crypto` | Wallets that public sources associate with groups. |
 
-Data comes from Ransomware.live and RansomLook. Ransomware.live's PRO features need a PRO key; the page shows "Ransomware.live: No API-PRO key" when it is missing.
+Data comes from Ransomware.live and RansomLook. Ransom notes also come from ThreatLabz, and wallets from Ransomwhere through RansomLook. Ransomware.live's PRO features and its older months need a PRO key.
+
+- **Claims, not incidents.** Victims are named by the groups themselves. MANTIS does not verify them.
+- **Joined reports.** Two reports become one record when the group matches, the name or website matches, and the dates are at most 45 days apart. The original reports stay in the record. When sources disagree, both values are shown.
+- **Coverage.** Most reports name no country or sector. The pages show how many do, and percentages use only those.
+- **Notes** are shown as plain text. Links and code in them are never active.
+- **Wallets.** An association does not prove who controls a wallet.
 
 ### Tutorial: track a group
 
-1. Open **Groups** and search for the group.
-2. Read its profile and infrastructure list.
+1. Open **Ransomware Groups** and search for the group.
+2. Click **Inspect** to read its profile and infrastructure list.
 3. Open **Recent Victims** and open a victim for detail.
 4. Use **Ransom Notes** to compare the note text with other groups.
 
@@ -49,13 +66,14 @@ Data comes from Ransomware.live and RansomLook. Ransomware.live's PRO features n
 
 Sidebar: **CTI Articles** (`cti`).
 
-A local corpus of threat-intelligence articles from RSS and vendor feeds, stored in `backend/data/cti_articles.db`.
+A library of threat intelligence articles from RSS and vendor feeds, stored in `backend/data/cti_articles.db`.
 
-- **Sync** pulls the configured sources.
-- **Recent Intelligence**, **Sources**, **Malware.News** and **Kaspersky TIP Reports** switch the view.
-- Filter by source (**All Sources**) and period (**24h**, **7d**, **30d**, **All time**), and search with **Search reports**. Use **Load more** for older items.
-- Open an article to read it, run **AI summary**, or run **AI IOC extraction** to pull indicators out of the article text.
-- Sources and categories are managed through `/api/cti/sources` and `/api/cti/categories`.
+- **Collect Articles** reads the enabled feeds and shows the progress.
+- **Articles**, **Malware.news**, **Kaspersky TIP Reports** (with a Kaspersky key) and **Sources** switch the view.
+- Filter by publisher, category and period, or search titles, CVEs, malware and indicators.
+- General news and stories repeated from another site are hidden. Turn on **Include other topics and repeats** to see them.
+- An article opens with three tabs: **Overview**, **Indicators** and **AI Summary**. Links that an article only cites are listed apart from its indicators.
+- **Sources** lists the feeds with their status. **Articles refused** means that the site does not let MANTIS read its pages. Deleting a source also deletes its stored articles.
 
 ### Tutorial: from article to pivot
 
@@ -67,36 +85,45 @@ A local corpus of threat-intelligence articles from RSS and vendor feeds, stored
 
 Sidebar: **Country & Industry Reports** (`intel-reports`).
 
-AI-written reports built from the CTI corpus, by country, by industry, or by tag.
+Shows which countries and industries the collected CTI articles write about. The numbers are articles, not attacks.
 
-1. Pick a country or industry.
-2. Click to generate the report. Long runs can take a while on reasoning models.
-3. If a run fails with "used its whole output budget", raise **Max Output To** in Settings -> AI. Intel Reports uses an 8192-token floor for output, so a reasoning model has room to answer.
+1. Click **Classify articles**. The configured AI provider reads the waiting articles, about six in each request.
+2. Choose **Countries** or **Industries** and open a report. For countries, MANTIS separates targets, the origin of the actor, and other mentions.
+3. Click **Write brief with AI** for a short brief. Every statement links to its source articles.
+
+Articles classified by an earlier version have no country role. **Add country roles** classifies them again. This sends new requests to your AI provider.
 
 ## Vulnerability Intel
 
 Sidebar: **Vulnerability Intel** (`poc-index`).
 
-An index of CVEs with public proof-of-concept code, KEV status and EPSS scores.
+CVEs that have public exploit code or are in the CISA Known Exploited Vulnerabilities catalog. Other CVEs are not listed.
 
-- **Lists:** Trending PoCs, Newest PoCs, Most PoCs, Highest EPSS, Browse All.
-- **Severity:** CRITICAL, HIGH, MEDIUM, LOW.
-- **Filters:** KEV, and the PoC source: GITHUB, NUCLEI, METASPLOIT, EXPLOITDB, VULHUB.
-- The **CVEs by published year** stats load separately from the **Results** list.
+- **Lists:** Trending repositories, Newest CVEs, Most exploit code, Highest EPSS, All CVEs.
+- **Filters:** severity, exploit source (GitHub, Nuclei, Metasploit, Exploit-DB, Vulhub) and status.
+- **Known Exploited** means that the CVE is in the CISA catalog.
+- **Inspect** loads more details for that CVE from NVD: weaknesses, affected versions, advisories and fixes, and the change history. MANTIS keeps the answer for 24 hours. An NVD key is optional and raises the request limit.
+- With a **VulnCheck** token, Inspect also shows the exploitation reports of VulnCheck KEV. That list has CVEs that are not in the CISA catalog.
+- The severity uses the newest CVSS version available. **Not scored** means that no score is published yet.
 
 ### Tutorial: prioritise a patch cycle
 
-1. Open **Vulnerability Intel**, choose **Highest EPSS**, and turn on **KEV**.
-2. Turn on **NUCLEI** or **METASPLOIT** to see which items are easy to test.
+1. Open **Vulnerability Intel**, choose **Highest EPSS**, and set the status to **Known Exploited**.
+2. Choose the exploit source **Nuclei** or **Metasploit** to see which items are easy to test.
 3. Use the CVE link to pivot into IOC Search for exploitation reports.
+
+## AOF Intelligence
+
+Sidebar: **AOF Intelligence** (`aof-intel`). Tracks agentic offensive frameworks. See [Offensive AI Intelligence](offensive-ai-intelligence.md#aof-intelligence).
 
 ## Malicious Packages
 
 Sidebar: **Malicious Packages** (`osv-malicious`).
 
-Malicious-package advisories from OSV.
+Malicious open-source packages from OSV. MANTIS downloads the index at the first visit, which takes about a minute.
 
-- **All Ecosystems** or one of **npm**, **PyPI**, **crates.io**, **RubyGems**, **Go**, **Maven**, **NuGet**.
+- Search by package name or `MAL-` ID, or choose an ecosystem.
+- **Finding** is the text of the advisory and names who reported it.
 - The API also supports looking up one package and version (`/api/osv/query`) and opening an advisory by ID (`/api/osv/vuln/{id}`).
 
 ## API reference
@@ -116,6 +143,12 @@ Malicious-package advisories from OSV.
 | `/api/intel-reports/countries`, `/industries`, `/tag` | POST | Report lists and generation. |
 | `/api/intel-reports/status` | GET | Report availability. |
 | `/api/poc/search`, `/api/poc/stats`, `/api/poc/trending` | GET | PoC index. |
+| `/api/poc/enrich` | POST | NVD details, change history and VulnCheck KEV for one CVE. |
+| `/api/aof-intelligence/overview`, `/api/aof-intelligence/status` | GET | AOF overview and the state of each dataset. |
+| `/api/aof-intelligence/{page}` | GET | One AOF list: `frameworks`, `infrastructure`, `indicators`, `artifacts`, `detections`, `research` or `actors`. Accepts filters, `sort`, `page` and `page_size`. |
+| `/api/aof-intelligence/{page}/{id}` | GET | One framework, indicator, rule, article or threat actor. |
+| `/api/aof-intelligence/export/{page}` | GET | `indicators` or `artifacts` as CSV. |
+| `/api/aof-intelligence/check` | POST | Compares your addresses or ranges with the saved data. |
 | `/api/osv/recent`, `/api/osv/query`, `/api/osv/vuln/{id}`, `/api/osv/ecosystems`, `/api/osv/malicious-stats` | GET, POST | Malicious packages. |
 
 ## Troubleshooting
@@ -123,6 +156,6 @@ Malicious-package advisories from OSV.
 | Symptom | Check |
 | --- | --- |
 | CTI Articles empty | Run **Sync**, then check **Sources** is enabled. |
-| "No API-PRO key" on Ransomware | Add the Ransomware.live PRO key in **Settings -> API Keys**. |
+| Ransomware.live needs attention | For older months and PRO data, add the Ransomware.live PRO key in **Settings -> API Keys**. |
 | Intel report fails | Raise **Max Output To** in Settings -> AI. |
 | PoC list slow on first open | Stats load separately; wait for the trending list. |

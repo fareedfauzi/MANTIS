@@ -86,17 +86,17 @@
             color: '#60a5fa',
             isFlowGrid: true,
             items: [
-                { type: 'flow_start_end', name: 'Start / End', flowShape: 'stadium', icon: '\uf111', fa: 'fa-circle', color: '#10b981', sub: 'Start / End' },
-                { type: 'flow_process', name: 'Process', flowShape: 'rect', icon: '\uf0c8', fa: 'fa-square', color: '#60a5fa', sub: 'Process Step' },
-                { type: 'flow_decision', name: 'Decision', flowShape: 'diamond', icon: '\uf3a5', fa: 'fa-gem', color: '#eab308', sub: 'Condition Check' },
-                { type: 'flow_data_io', name: 'Data / I-O', flowShape: 'parallelogram', icon: '\uf362', fa: 'fa-right-left', color: '#22d3ee', sub: 'Input / Output' },
-                { type: 'flow_document', name: 'Document', flowShape: 'document', icon: '\uf15c', fa: 'fa-file-lines', color: '#94a3b8', sub: 'Document Artifact' },
-                { type: 'flow_subprocess', name: 'Subprocess', flowShape: 'subprocess', icon: '\uf1b3', fa: 'fa-cubes', color: '#818cf8', sub: 'Sub-Workflow' },
-                { type: 'flow_preparation', name: 'Preparation', flowShape: 'hexagon', icon: '\uf085', fa: 'fa-gears', color: '#a855f7', sub: 'Setup Step' },
-                { type: 'flow_manual_input', name: 'Manual Input', flowShape: 'manual_input', icon: '\uf11c', fa: 'fa-keyboard', color: '#f472b6', sub: 'User Input' },
-                { type: 'flow_delay', name: 'Delay', flowShape: 'delay', icon: '\uf017', fa: 'fa-clock', color: '#fb923c', sub: 'Wait / Timer' },
-                { type: 'flow_connector', name: 'Connector', flowShape: 'connector', icon: '\uf111', fa: 'fa-circle-dot', color: '#94a3b8', sub: 'Flow Jump' },
-                { type: 'flow_step', name: 'Step Marker', flowShape: 'step', icon: '\uf192', fa: 'fa-circle-dot', color: '#ef4444', sub: 'Step 1..∞', isStep: true },
+                { type: 'flow_start_end', name: 'Start / End', flowShape: 'stadium', icon: 'fiber_manual_record', fa: 'fiber_manual_record', color: '#10b981', sub: 'Start / End' },
+                { type: 'flow_process', name: 'Process', flowShape: 'rect', icon: 'check_box_outline_blank', fa: 'check_box_outline_blank', color: '#60a5fa', sub: 'Process Step' },
+                { type: 'flow_decision', name: 'Decision', flowShape: 'diamond', icon: 'diamond', fa: 'diamond', color: '#eab308', sub: 'Condition Check' },
+                { type: 'flow_data_io', name: 'Data / I-O', flowShape: 'parallelogram', icon: 'swap_horiz', fa: 'swap_horiz', color: '#22d3ee', sub: 'Input / Output' },
+                { type: 'flow_document', name: 'Document', flowShape: 'document', icon: 'article', fa: 'article', color: '#94a3b8', sub: 'Document Artifact' },
+                { type: 'flow_subprocess', name: 'Subprocess', flowShape: 'subprocess', icon: 'category', fa: 'category', color: '#818cf8', sub: 'Sub-Workflow' },
+                { type: 'flow_preparation', name: 'Preparation', flowShape: 'hexagon', icon: 'settings', fa: 'settings', color: '#a855f7', sub: 'Setup Step' },
+                { type: 'flow_manual_input', name: 'Manual Input', flowShape: 'manual_input', icon: 'keyboard', fa: 'keyboard', color: '#f472b6', sub: 'User Input' },
+                { type: 'flow_delay', name: 'Delay', flowShape: 'delay', icon: 'schedule', fa: 'schedule', color: '#fb923c', sub: 'Wait / Timer' },
+                { type: 'flow_connector', name: 'Connector', flowShape: 'connector', icon: 'radio_button_checked', fa: 'radio_button_checked', color: '#94a3b8', sub: 'Flow Jump' },
+                { type: 'flow_step', name: 'Step Marker', flowShape: 'step', icon: 'radio_button_checked', fa: 'radio_button_checked', color: '#ef4444', sub: 'Step 1..∞', isStep: true },
             ],
         },
         {
@@ -104,20 +104,20 @@
             name: 'CTI & OSINT Entities',
             color: '#ec4899',
             items: [
-                { type: 'ioc_ip', name: 'IPv4 / IPv6 Node', icon: '\uf05b', fa: 'fa-location-crosshairs', color: '#ec4899', sub: '198.51.100.42' },
-                { type: 'ioc_domain', name: 'Domain / FQDN', icon: '\uf0ac', fa: 'fa-globe', color: '#ec4899', sub: 'login-auth-cdn[.]com' },
-                { type: 'ioc_url', name: 'URL / URI Endpoint', icon: '\uf0c1', fa: 'fa-link', color: '#ec4899', sub: 'https://.../gate.php' },
-                { type: 'ssl_cert', name: 'SSL/TLS Certificate', icon: '\uf0a3', fa: 'fa-certificate', color: '#ec4899', sub: 'SHA1 / Serial / CN' },
-                { type: 'jarm_ja3', name: 'JA3 / JARM Fingerprint', icon: '\uf577', fa: 'fa-fingerprint', color: '#ec4899', sub: 'TLS Fingerprint' },
-                { type: 'whois_reg', name: 'WHOIS / Registrar', icon: '\uf2bb', fa: 'fa-address-card', color: '#ec4899', sub: 'Registrant / Namecheap' },
-                { type: 'asn_bgp', name: 'ASN / BGP Prefix', icon: '\uf542', fa: 'fa-diagram-project', color: '#ec4899', sub: 'AS48091 /24' },
-                { type: 'ioc_email', name: 'Email Address', icon: '\uf1fa', fa: 'fa-at', color: '#ec4899', sub: 'admin@registrar.org' },
-                { type: 'tg_actor', name: 'Telegram Channel / Bot', icon: '\uf1d8', fa: 'fa-paper-plane', color: '#ec4899', sub: 'api.telegram.org/bot' },
-                { type: 'tor_onion', name: 'Tor .onion Service', icon: '\uf21b', fa: 'fa-user-secret', color: '#ec4899', sub: 'v3 Onion Service' },
-                { type: 'crypto_wallet', name: 'Crypto Wallet', icon: '\uf51e', fa: 'fa-coins', color: '#ec4899', sub: 'BTC / XMR / USDT' },
-                { type: 'paste_leak', name: 'Paste / Leak Site', icon: '\uf0ea', fa: 'fa-paste', color: '#ec4899', sub: 'DLS / Breach Forum' },
-                { type: 'diamond_vertex', name: 'Diamond Model Vertex', icon: '\uf3a5', fa: 'fa-gem', color: '#ec4899', sub: 'Adversary / Infra / Cap' },
-                { type: 'target_org', name: 'Target Sector / Victim', icon: '\uf1ad', fa: 'fa-building-shield', color: '#ec4899', sub: 'Victim Organization' },
+                { type: 'ioc_ip', name: 'IPv4 / IPv6 Node', icon: 'my_location', fa: 'my_location', color: '#ec4899', sub: '198.51.100.42' },
+                { type: 'ioc_domain', name: 'Domain / FQDN', icon: 'language', fa: 'language', color: '#ec4899', sub: 'login-auth-cdn[.]com' },
+                { type: 'ioc_url', name: 'URL / URI Endpoint', icon: 'link', fa: 'link', color: '#ec4899', sub: 'https://.../gate.php' },
+                { type: 'ssl_cert', name: 'SSL/TLS Certificate', icon: 'workspace_premium', fa: 'workspace_premium', color: '#ec4899', sub: 'SHA1 / Serial / CN' },
+                { type: 'jarm_ja3', name: 'JA3 / JARM Fingerprint', icon: 'fingerprint', fa: 'fingerprint', color: '#ec4899', sub: 'TLS Fingerprint' },
+                { type: 'whois_reg', name: 'WHOIS / Registrar', icon: 'badge', fa: 'badge', color: '#ec4899', sub: 'Registrant / Namecheap' },
+                { type: 'asn_bgp', name: 'ASN / BGP Prefix', icon: 'schema', fa: 'schema', color: '#ec4899', sub: 'AS48091 /24' },
+                { type: 'ioc_email', name: 'Email Address', icon: 'alternate_email', fa: 'alternate_email', color: '#ec4899', sub: 'admin@registrar.org' },
+                { type: 'tg_actor', name: 'Telegram Channel / Bot', icon: 'send', fa: 'send', color: '#ec4899', sub: 'api.telegram.org/bot' },
+                { type: 'tor_onion', name: 'Tor .onion Service', icon: 'groups', fa: 'groups', color: '#ec4899', sub: 'v3 Onion Service' },
+                { type: 'crypto_wallet', name: 'Crypto Wallet', icon: 'payments', fa: 'payments', color: '#ec4899', sub: 'BTC / XMR / USDT' },
+                { type: 'paste_leak', name: 'Paste / Leak Site', icon: 'content_paste', fa: 'content_paste', color: '#ec4899', sub: 'DLS / Breach Forum' },
+                { type: 'diamond_vertex', name: 'Diamond Model Vertex', icon: 'diamond', fa: 'diamond', color: '#ec4899', sub: 'Adversary / Infra / Cap' },
+                { type: 'target_org', name: 'Target Sector / Victim', icon: 'domain', fa: 'domain', color: '#ec4899', sub: 'Victim Organization' },
             ],
         },
         {
@@ -125,20 +125,20 @@
             name: 'Digital Forensics (DFIR)',
             color: '#6366f1',
             items: [
-                { type: 'dfir_proc', name: 'Process (PID / PPID)', icon: '\uf120', fa: 'fa-terminal', color: '#6366f1', sub: 'PID 4192 powershell.exe' },
-                { type: 'dfir_dll', name: 'DLL / Shared Library', icon: '\uf12e', fa: 'fa-puzzle-piece', color: '#6366f1', sub: 'Side-Loaded DLL' },
-                { type: 'dfir_reg', name: 'Registry Key / Value', icon: '\uf00b', fa: 'fa-rectangle-list', color: '#6366f1', sub: 'HKCU\\...\\CurrentVersion\\Run' },
-                { type: 'dfir_schtask', name: 'Scheduled Task / Cron', icon: '\uf017', fa: 'fa-clock', color: '#6366f1', sub: 'schtasks /create' },
-                { type: 'dfir_service', name: 'Windows Service', icon: '\uf085', fa: 'fa-gears', color: '#6366f1', sub: 'EventID 7045 Service' },
-                { type: 'dfir_mem', name: 'Memory Dump / LSASS', icon: '\uf538', fa: 'fa-memory', color: '#6366f1', sub: 'lsass.dmp / Volatility' },
-                { type: 'dfir_evtx', name: 'Event Log (EVTX)', icon: '\uf15c', fa: 'fa-file-lines', color: '#6366f1', sub: 'Security.evtx / EID 4624' },
-                { type: 'dfir_mft', name: 'Disk / $MFT / $UsnJrnl', icon: '\uf0a0', fa: 'fa-hard-drive', color: '#6366f1', sub: 'NTFS File System' },
-                { type: 'dfir_mutex', name: 'Mutex / Named Pipe', icon: '\uf023', fa: 'fa-lock', color: '#6366f1', sub: '\\\\.\\pipe\\msagent_12' },
-                { type: 'dfir_sample', name: 'File / Sample (SHA256)', icon: '\uf1c9', fa: 'fa-file-code', color: '#6366f1', sub: 'Dropped Binary' },
-                { type: 'dfir_container', name: 'LNK / ISO / VHD Archive', icon: '\uf1c6', fa: 'fa-file-zipper', color: '#6366f1', sub: 'Delivery Container' },
-                { type: 'dfir_browser', name: 'Browser / Cookie Artifact', icon: '\uf268', fa: 'fa-compass', color: '#6366f1', sub: 'Login Data / Session' },
-                { type: 'dfir_prefetch', name: 'Prefetch / Amcache.hve', icon: '\uf0e7', fa: 'fa-bolt', color: '#6366f1', sub: 'Execution Evidence' },
-                { type: 'dfir_wmi', name: 'WMI Event Consumer', icon: '\uf0e8', fa: 'fa-sitemap', color: '#6366f1', sub: 'root\\subscription' },
+                { type: 'dfir_proc', name: 'Process (PID / PPID)', icon: 'terminal', fa: 'terminal', color: '#6366f1', sub: 'PID 4192 powershell.exe' },
+                { type: 'dfir_dll', name: 'DLL / Shared Library', icon: 'extension', fa: 'extension', color: '#6366f1', sub: 'Side-Loaded DLL' },
+                { type: 'dfir_reg', name: 'Registry Key / Value', icon: 'list_alt', fa: 'list_alt', color: '#6366f1', sub: 'HKCU\\...\\CurrentVersion\\Run' },
+                { type: 'dfir_schtask', name: 'Scheduled Task / Cron', icon: 'schedule', fa: 'schedule', color: '#6366f1', sub: 'schtasks /create' },
+                { type: 'dfir_service', name: 'Windows Service', icon: 'settings', fa: 'settings', color: '#6366f1', sub: 'EventID 7045 Service' },
+                { type: 'dfir_mem', name: 'Memory Dump / LSASS', icon: 'memory', fa: 'memory', color: '#6366f1', sub: 'lsass.dmp / Volatility' },
+                { type: 'dfir_evtx', name: 'Event Log (EVTX)', icon: 'article', fa: 'article', color: '#6366f1', sub: 'Security.evtx / EID 4624' },
+                { type: 'dfir_mft', name: 'Disk / $MFT / $UsnJrnl', icon: 'storage', fa: 'storage', color: '#6366f1', sub: 'NTFS File System' },
+                { type: 'dfir_mutex', name: 'Mutex / Named Pipe', icon: 'lock', fa: 'lock', color: '#6366f1', sub: '\\\\.\\pipe\\msagent_12' },
+                { type: 'dfir_sample', name: 'File / Sample (SHA256)', icon: 'code', fa: 'code', color: '#6366f1', sub: 'Dropped Binary' },
+                { type: 'dfir_container', name: 'LNK / ISO / VHD Archive', icon: 'folder_zip', fa: 'folder_zip', color: '#6366f1', sub: 'Delivery Container' },
+                { type: 'dfir_browser', name: 'Browser / Cookie Artifact', icon: 'explore', fa: 'explore', color: '#6366f1', sub: 'Login Data / Session' },
+                { type: 'dfir_prefetch', name: 'Prefetch / Amcache.hve', icon: 'bolt', fa: 'bolt', color: '#6366f1', sub: 'Execution Evidence' },
+                { type: 'dfir_wmi', name: 'WMI Event Consumer', icon: 'account_tree', fa: 'account_tree', color: '#6366f1', sub: 'root\\subscription' },
             ],
         },
         {
@@ -146,18 +146,18 @@
             name: 'Hunting & Detection Eng.',
             color: '#f97316',
             items: [
-                { type: 'sigma_rule', name: 'Sigma Detection Rule', icon: '\uf121', fa: 'fa-code', color: '#f97316', sub: 'SIEM Detection Logic' },
-                { type: 'yara_rule', name: 'YARA Signature Rule', icon: '\uf577', fa: 'fa-fingerprint', color: '#f97316', sub: 'Binary / Memory Rule' },
-                { type: 'suricata_rule', name: 'Suricata / Snort Rule', icon: '\uf6ff', fa: 'fa-network-wired', color: '#f97316', sub: 'NDR Signature' },
-                { type: 'sysmon_sensor', name: 'Sysmon Telemetry', icon: '\uf06e', fa: 'fa-eye', color: '#f97316', sub: 'EventID 1 / 3 / 8 / 10' },
-                { type: 'etw_kernel', name: 'ETW / Kernel Sensor', icon: '\uf2db', fa: 'fa-microchip', color: '#f97316', sub: 'Microsoft-Windows-TI' },
-                { type: 'ebpf_auditd', name: 'Auditd / eBPF Probe', icon: '\uf120', fa: 'fa-terminal', color: '#f97316', sub: 'Linux Syscall Trace' },
-                { type: 'zeek_pcap', name: 'Zeek / PCAP Flow', icon: '\uf550', fa: 'fa-wave-square', color: '#f97316', sub: 'conn.log / ssl.log' },
-                { type: 'hunt_hyp', name: 'Hunt Hypothesis', icon: '\uf0eb', fa: 'fa-lightbulb', color: '#f97316', sub: 'Tactical Hunt Idea' },
-                { type: 'soar_playbook', name: 'SOAR Playbook', icon: '\uf544', fa: 'fa-robot', color: '#f97316', sub: 'Auto-Containment' },
-                { type: 'fp_filter', name: 'False Positive Filter', icon: '\uf0b0', fa: 'fa-filter', color: '#f97316', sub: 'Baseline Tuning' },
-                { type: 'datalake', name: 'Security Data Lake', icon: '\uf1c0', fa: 'fa-database', color: '#f97316', sub: 'Hot / Cold Retention' },
-                { type: 'mitre', name: 'MITRE ATT&CK TTP', icon: '\uf05b', fa: 'fa-crosshairs', color: '#f97316', sub: 'T1059 / T1003' },
+                { type: 'sigma_rule', name: 'Sigma Detection Rule', icon: 'code', fa: 'code', color: '#f97316', sub: 'SIEM Detection Logic' },
+                { type: 'yara_rule', name: 'YARA Signature Rule', icon: 'fingerprint', fa: 'fingerprint', color: '#f97316', sub: 'Binary / Memory Rule' },
+                { type: 'suricata_rule', name: 'Suricata / Snort Rule', icon: 'lan', fa: 'lan', color: '#f97316', sub: 'NDR Signature' },
+                { type: 'sysmon_sensor', name: 'Sysmon Telemetry', icon: 'visibility', fa: 'visibility', color: '#f97316', sub: 'EventID 1 / 3 / 8 / 10' },
+                { type: 'etw_kernel', name: 'ETW / Kernel Sensor', icon: 'memory', fa: 'memory', color: '#f97316', sub: 'Microsoft-Windows-TI' },
+                { type: 'ebpf_auditd', name: 'Auditd / eBPF Probe', icon: 'terminal', fa: 'terminal', color: '#f97316', sub: 'Linux Syscall Trace' },
+                { type: 'zeek_pcap', name: 'Zeek / PCAP Flow', icon: 'ssid_chart', fa: 'ssid_chart', color: '#f97316', sub: 'conn.log / ssl.log' },
+                { type: 'hunt_hyp', name: 'Hunt Hypothesis', icon: 'lightbulb', fa: 'lightbulb', color: '#f97316', sub: 'Tactical Hunt Idea' },
+                { type: 'soar_playbook', name: 'SOAR Playbook', icon: 'smart_toy', fa: 'smart_toy', color: '#f97316', sub: 'Auto-Containment' },
+                { type: 'fp_filter', name: 'False Positive Filter', icon: 'filter_list', fa: 'filter_list', color: '#f97316', sub: 'Baseline Tuning' },
+                { type: 'datalake', name: 'Security Data Lake', icon: 'database', fa: 'database', color: '#f97316', sub: 'Hot / Cold Retention' },
+                { type: 'mitre', name: 'MITRE ATT&CK TTP', icon: 'track_changes', fa: 'track_changes', color: '#f97316', sub: 'T1059 / T1003' },
             ],
         },
         {
@@ -165,20 +165,20 @@
             name: 'Red Team & Active Directory',
             color: '#ef4444',
             items: [
-                { type: 'ad_user', name: 'AD User Account', icon: '\uf007', fa: 'fa-user', color: '#ef4444', sub: 'svc_sql@corp.local' },
-                { type: 'ad_group', name: 'AD Security Group', icon: '\uf0c0', fa: 'fa-users', color: '#ef4444', sub: 'Domain Admins / Tier-0' },
-                { type: 'ad_computer', name: 'AD Computer Object', icon: '\uf390', fa: 'fa-desktop', color: '#ef4444', sub: 'SRV-SQL01.corp.local' },
-                { type: 'ad_gpo', name: 'AD Group Policy (GPO)', icon: '\uf0ae', fa: 'fa-list-check', color: '#ef4444', sub: 'Default Domain Policy' },
-                { type: 'ad_ou', name: 'AD Org Unit (OU)', icon: '\uf07c', fa: 'fa-folder-tree', color: '#ef4444', sub: 'OU=Servers,DC=corp' },
-                { type: 'krb_ticket', name: 'Kerberos Ticket (TGT)', icon: '\uf3ff', fa: 'fa-ticket', color: '#ef4444', sub: 'Golden / Silver Ticket' },
-                { type: 'ntlm_hash', name: 'NTLM / NetNTLMv2 Hash', icon: '\uf292', fa: 'fa-hashtag', color: '#ef4444', sub: 'Pass-the-Hash' },
-                { type: 'lsass_secrets', name: 'LSASS / DPAPI / NTDS', icon: '\uf084', fa: 'fa-key', color: '#ef4444', sub: 'DCSync / NTDS.dit' },
-                { type: 'socks_pivot', name: 'SOCKS5 / Ligolo Pivot', icon: '\uf362', fa: 'fa-route', color: '#ef4444', sub: 'Chisel / Proxychains' },
-                { type: 'smb_pipe', name: 'SMB Named Pipe Pivot', icon: '\uf6ff', fa: 'fa-network-wired', color: '#ef4444', sub: 'P2P Beacon Mesh' },
-                { type: 'c2_beacon', name: 'C2 Beacon / Implant', icon: '\uf188', fa: 'fa-bug', color: '#ef4444', sub: 'Cobalt Strike / Sliver' },
-                { type: 'cloud_iam', name: 'Cloud IAM Role / Token', icon: '\uf505', fa: 'fa-id-badge', color: '#ef4444', sub: 'STS AssumeRole / OAuth' },
-                { type: 'smart_redir', name: 'Smart HTTPS Redirector', icon: '\uf0ec', fa: 'fa-arrows-split-up-and-left', color: '#ef4444', sub: 'Apache Mod_Rewrite' },
-                { type: 'lolbin_bof', name: 'LOLBin / COFF BOF', icon: '\uf135', fa: 'fa-rocket', color: '#ef4444', sub: 'In-Memory Execution' },
+                { type: 'ad_user', name: 'AD User Account', icon: 'person', fa: 'person', color: '#ef4444', sub: 'svc_sql@corp.local' },
+                { type: 'ad_group', name: 'AD Security Group', icon: 'groups', fa: 'groups', color: '#ef4444', sub: 'Domain Admins / Tier-0' },
+                { type: 'ad_computer', name: 'AD Computer Object', icon: 'desktop_windows', fa: 'desktop_windows', color: '#ef4444', sub: 'SRV-SQL01.corp.local' },
+                { type: 'ad_gpo', name: 'AD Group Policy (GPO)', icon: 'checklist', fa: 'checklist', color: '#ef4444', sub: 'Default Domain Policy' },
+                { type: 'ad_ou', name: 'AD Org Unit (OU)', icon: 'rule_folder', fa: 'rule_folder', color: '#ef4444', sub: 'OU=Servers,DC=corp' },
+                { type: 'krb_ticket', name: 'Kerberos Ticket (TGT)', icon: 'confirmation_number', fa: 'confirmation_number', color: '#ef4444', sub: 'Golden / Silver Ticket' },
+                { type: 'ntlm_hash', name: 'NTLM / NetNTLMv2 Hash', icon: 'tag', fa: 'tag', color: '#ef4444', sub: 'Pass-the-Hash' },
+                { type: 'lsass_secrets', name: 'LSASS / DPAPI / NTDS', icon: 'key', fa: 'key', color: '#ef4444', sub: 'DCSync / NTDS.dit' },
+                { type: 'socks_pivot', name: 'SOCKS5 / Ligolo Pivot', icon: 'alt_route', fa: 'alt_route', color: '#ef4444', sub: 'Chisel / Proxychains' },
+                { type: 'smb_pipe', name: 'SMB Named Pipe Pivot', icon: 'lan', fa: 'lan', color: '#ef4444', sub: 'P2P Beacon Mesh' },
+                { type: 'c2_beacon', name: 'C2 Beacon / Implant', icon: 'bug_report', fa: 'bug_report', color: '#ef4444', sub: 'Cobalt Strike / Sliver' },
+                { type: 'cloud_iam', name: 'Cloud IAM Role / Token', icon: 'badge', fa: 'badge', color: '#ef4444', sub: 'STS AssumeRole / OAuth' },
+                { type: 'smart_redir', name: 'Smart HTTPS Redirector', icon: 'call_split', fa: 'call_split', color: '#ef4444', sub: 'Apache Mod_Rewrite' },
+                { type: 'lolbin_bof', name: 'LOLBin / COFF BOF', icon: 'rocket_launch', fa: 'rocket_launch', color: '#ef4444', sub: 'In-Memory Execution' },
             ],
         },
         {
@@ -186,16 +186,16 @@
             name: 'Adversaries & Malware',
             color: '#ef4444',
             items: [
-                { type: 'threat_actor', name: 'Threat Actor / APT', icon: '\uf21b', fa: 'fa-user-secret', color: '#ef4444', sub: 'External Adversary' },
-                { type: 'c2', name: 'C2 Teamserver', icon: '\uf519', fa: 'fa-tower-broadcast', color: '#ef4444', sub: 'Command & Control' },
-                { type: 'phishing', name: 'Phishing Lure', icon: '\uf0e0', fa: 'fa-envelope-open-text', color: '#ef4444', sub: 'T1566 Spearphish' },
-                { type: 'malware', name: 'Malware / Loader', icon: '\uf188', fa: 'fa-bug', color: '#ef4444', sub: 'Trojan / Loader' },
-                { type: 'ransomware', name: 'Ransomware Payload', icon: '\uf714', fa: 'fa-skull-crossbones', color: '#ef4444', sub: 'T1486 Encryption' },
-                { type: 'stealer', name: 'Credential Stealer', icon: '\uf084', fa: 'fa-key', color: '#ef4444', sub: 'Infostealer Logs' },
-                { type: 'exploit', name: 'Exploit / 0-Day CVE', icon: '\uf0e7', fa: 'fa-bolt-lightning', color: '#ef4444', sub: 'T1190 Initial Access' },
-                { type: 'botnet', name: 'Botnet / ORB Proxy', icon: '\uf6ff', fa: 'fa-circle-nodes', color: '#ef4444', sub: 'Residential Proxy Mesh' },
-                { type: 'exfil', name: 'Exfiltration Staging', icon: '\uf093', fa: 'fa-cloud-arrow-up', color: '#ef4444', sub: 'T1041 Cloud Drop' },
-                { type: 'insider', name: 'Insider Threat', icon: '\uf4fc', fa: 'fa-user-ninja', color: '#ef4444', sub: 'Malicious Insider' },
+                { type: 'threat_actor', name: 'Threat Actor / APT', icon: 'groups', fa: 'groups', color: '#ef4444', sub: 'External Adversary' },
+                { type: 'c2', name: 'C2 Teamserver', icon: 'cell_tower', fa: 'cell_tower', color: '#ef4444', sub: 'Command & Control' },
+                { type: 'phishing', name: 'Phishing Lure', icon: 'drafts', fa: 'drafts', color: '#ef4444', sub: 'T1566 Spearphish' },
+                { type: 'malware', name: 'Malware / Loader', icon: 'bug_report', fa: 'bug_report', color: '#ef4444', sub: 'Trojan / Loader' },
+                { type: 'ransomware', name: 'Ransomware Payload', icon: 'dangerous', fa: 'dangerous', color: '#ef4444', sub: 'T1486 Encryption' },
+                { type: 'stealer', name: 'Credential Stealer', icon: 'key', fa: 'key', color: '#ef4444', sub: 'Infostealer Logs' },
+                { type: 'exploit', name: 'Exploit / 0-Day CVE', icon: 'bolt', fa: 'bolt', color: '#ef4444', sub: 'T1190 Initial Access' },
+                { type: 'botnet', name: 'Botnet / ORB Proxy', icon: 'hub', fa: 'hub', color: '#ef4444', sub: 'Residential Proxy Mesh' },
+                { type: 'exfil', name: 'Exfiltration Staging', icon: 'cloud_upload', fa: 'cloud_upload', color: '#ef4444', sub: 'T1041 Cloud Drop' },
+                { type: 'insider', name: 'Insider Threat', icon: 'groups', fa: 'groups', color: '#ef4444', sub: 'Malicious Insider' },
             ],
         },
         {
@@ -203,16 +203,16 @@
             name: 'Network & Cloud',
             color: '#38bdf8',
             items: [
-                { type: 'internet', name: 'Internet / WAN', icon: '\uf0ac', fa: 'fa-globe', color: '#38bdf8', sub: 'Public WAN' },
-                { type: 'cloud', name: 'Cloud VPC', icon: '\uf0c2', fa: 'fa-cloud', color: '#38bdf8', sub: 'AWS / Azure / GCP' },
-                { type: 'router', name: 'Core Router', icon: '\uf6ff', fa: 'fa-network-wired', color: '#38bdf8', sub: 'BGP / OSPF' },
-                { type: 'switch', name: 'L2/L3 Switch', icon: '\uf362', fa: 'fa-right-left', color: '#38bdf8', sub: 'VLAN Trunk' },
-                { type: 'wifi', name: 'Wireless AP', icon: '\uf1eb', fa: 'fa-wifi', color: '#38bdf8', sub: '802.11ax' },
-                { type: 'vpn', name: 'VPN Gateway', icon: '\uf502', fa: 'fa-user-lock', color: '#38bdf8', sub: 'IPsec / SSL VPN' },
-                { type: 'dns', name: 'DNS Server', icon: '\uf519', fa: 'fa-compass', color: '#38bdf8', sub: 'UDP/53 Resolver' },
-                { type: 'lb', name: 'Load Balancer', icon: '\uf0e8', fa: 'fa-sitemap', color: '#38bdf8', sub: 'Reverse Proxy' },
-                { type: 'cdn', name: 'CDN / Edge', icon: '\uf0e7', fa: 'fa-bolt', color: '#38bdf8', sub: 'Cloudflare / Edge' },
-                { type: 'asn', name: 'ASN / ISP', icon: '\uf542', fa: 'fa-diagram-project', color: '#38bdf8', sub: 'AS64512' },
+                { type: 'internet', name: 'Internet / WAN', icon: 'language', fa: 'language', color: '#38bdf8', sub: 'Public WAN' },
+                { type: 'cloud', name: 'Cloud VPC', icon: 'cloud', fa: 'cloud', color: '#38bdf8', sub: 'AWS / Azure / GCP' },
+                { type: 'router', name: 'Core Router', icon: 'lan', fa: 'lan', color: '#38bdf8', sub: 'BGP / OSPF' },
+                { type: 'switch', name: 'L2/L3 Switch', icon: 'swap_horiz', fa: 'swap_horiz', color: '#38bdf8', sub: 'VLAN Trunk' },
+                { type: 'wifi', name: 'Wireless AP', icon: 'wifi', fa: 'wifi', color: '#38bdf8', sub: '802.11ax' },
+                { type: 'vpn', name: 'VPN Gateway', icon: 'admin_panel_settings', fa: 'admin_panel_settings', color: '#38bdf8', sub: 'IPsec / SSL VPN' },
+                { type: 'dns', name: 'DNS Server', icon: 'explore', fa: 'explore', color: '#38bdf8', sub: 'UDP/53 Resolver' },
+                { type: 'lb', name: 'Load Balancer', icon: 'account_tree', fa: 'account_tree', color: '#38bdf8', sub: 'Reverse Proxy' },
+                { type: 'cdn', name: 'CDN / Edge', icon: 'bolt', fa: 'bolt', color: '#38bdf8', sub: 'Cloudflare / Edge' },
+                { type: 'asn', name: 'ASN / ISP', icon: 'schema', fa: 'schema', color: '#38bdf8', sub: 'AS64512' },
             ],
         },
         {
@@ -220,14 +220,14 @@
             name: 'Security & Defensive Controls',
             color: '#10b981',
             items: [
-                { type: 'firewall', name: 'NGFW Firewall', icon: '\uf3ed', fa: 'fa-shield-halved', color: '#10b981', sub: 'Perimeter Policy' },
-                { type: 'waf', name: 'Web App Firewall', icon: '\uf132', fa: 'fa-shield', color: '#10b981', sub: 'OWASP Filter' },
-                { type: 'proxy', name: 'Web Proxy / SWG', icon: '\uf0b0', fa: 'fa-filter', color: '#10b981', sub: 'TLS Inspection' },
-                { type: 'ids', name: 'IDS / IPS Sensor', icon: '\uf06e', fa: 'fa-eye', color: '#10b981', sub: 'Suricata / Zeek' },
-                { type: 'siem', name: 'SIEM / SOC Platform', icon: '\uf201', fa: 'fa-chart-line', color: '#10b981', sub: 'Log Telemetry' },
-                { type: 'edr', name: 'EDR / XDR Agent', icon: '\uf577', fa: 'fa-fingerprint', color: '#10b981', sub: 'Endpoint Sensor' },
-                { type: 'seg', name: 'Email Security Gateway', icon: '\uf658', fa: 'fa-envelope-circle-check', color: '#10b981', sub: 'DMARC / Anti-Phish' },
-                { type: 'bastion', name: 'Jump Host / PAM Vault', icon: '\uf084', fa: 'fa-key', color: '#10b981', sub: 'SSH / RDP Bastion' },
+                { type: 'firewall', name: 'NGFW Firewall', icon: 'security', fa: 'security', color: '#10b981', sub: 'Perimeter Policy' },
+                { type: 'waf', name: 'Web App Firewall', icon: 'shield', fa: 'shield', color: '#10b981', sub: 'OWASP Filter' },
+                { type: 'proxy', name: 'Web Proxy / SWG', icon: 'filter_list', fa: 'filter_list', color: '#10b981', sub: 'TLS Inspection' },
+                { type: 'ids', name: 'IDS / IPS Sensor', icon: 'visibility', fa: 'visibility', color: '#10b981', sub: 'Suricata / Zeek' },
+                { type: 'siem', name: 'SIEM / SOC Platform', icon: 'show_chart', fa: 'show_chart', color: '#10b981', sub: 'Log Telemetry' },
+                { type: 'edr', name: 'EDR / XDR Agent', icon: 'fingerprint', fa: 'fingerprint', color: '#10b981', sub: 'Endpoint Sensor' },
+                { type: 'seg', name: 'Email Security Gateway', icon: 'mark_email_read', fa: 'mark_email_read', color: '#10b981', sub: 'DMARC / Anti-Phish' },
+                { type: 'bastion', name: 'Jump Host / PAM Vault', icon: 'key', fa: 'key', color: '#10b981', sub: 'SSH / RDP Bastion' },
             ],
         },
         {
@@ -235,16 +235,16 @@
             name: 'Servers & Infrastructure',
             color: '#a855f7',
             items: [
-                { type: 'dc', name: 'Domain Controller', icon: '\uf509', fa: 'fa-users-gear', color: '#a855f7', sub: 'Active Directory' },
-                { type: 'web', name: 'Web Server', icon: '\uf233', fa: 'fa-server', color: '#a855f7', sub: 'HTTPS :443' },
-                { type: 'app', name: 'App / API Server', icon: '\uf1b2', fa: 'fa-cube', color: '#a855f7', sub: 'Microservice' },
-                { type: 'db', name: 'Database Server', icon: '\uf1c0', fa: 'fa-database', color: '#a855f7', sub: 'PostgreSQL / MSSQL' },
-                { type: 'fileserver', name: 'File / NAS / SMB', icon: '\uf07c', fa: 'fa-folder-open', color: '#a855f7', sub: 'SMB :445 Shares' },
-                { type: 'mail', name: 'Mail / Exchange Server', icon: '\uf0e0', fa: 'fa-envelope', color: '#a855f7', sub: 'SMTP / OWA' },
-                { type: 'backup', name: 'Backup Vault', icon: '\uf0a0', fa: 'fa-hard-drive', color: '#a855f7', sub: 'Veeam / Snapshots' },
-                { type: 'hypervisor', name: 'Hypervisor / ESXi', icon: '\uf5fd', fa: 'fa-layer-group', color: '#a855f7', sub: 'vCenter / KVM' },
-                { type: 'k8s', name: 'Kubernetes Cluster', icon: '\uf1b3', fa: 'fa-cubes', color: '#a855f7', sub: 'EKS / GKE Pods' },
-                { type: 'rmm', name: 'Management / RMM', icon: '\uf085', fa: 'fa-gears', color: '#a855f7', sub: 'SCCM / Ansible' },
+                { type: 'dc', name: 'Domain Controller', icon: 'manage_accounts', fa: 'manage_accounts', color: '#a855f7', sub: 'Active Directory' },
+                { type: 'web', name: 'Web Server', icon: 'dns', fa: 'dns', color: '#a855f7', sub: 'HTTPS :443' },
+                { type: 'app', name: 'App / API Server', icon: 'deployed_code', fa: 'deployed_code', color: '#a855f7', sub: 'Microservice' },
+                { type: 'db', name: 'Database Server', icon: 'database', fa: 'database', color: '#a855f7', sub: 'PostgreSQL / MSSQL' },
+                { type: 'fileserver', name: 'File / NAS / SMB', icon: 'folder_open', fa: 'folder_open', color: '#a855f7', sub: 'SMB :445 Shares' },
+                { type: 'mail', name: 'Mail / Exchange Server', icon: 'mail', fa: 'mail', color: '#a855f7', sub: 'SMTP / OWA' },
+                { type: 'backup', name: 'Backup Vault', icon: 'storage', fa: 'storage', color: '#a855f7', sub: 'Veeam / Snapshots' },
+                { type: 'hypervisor', name: 'Hypervisor / ESXi', icon: 'layers', fa: 'layers', color: '#a855f7', sub: 'vCenter / KVM' },
+                { type: 'k8s', name: 'Kubernetes Cluster', icon: 'category', fa: 'category', color: '#a855f7', sub: 'EKS / GKE Pods' },
+                { type: 'rmm', name: 'Management / RMM', icon: 'settings', fa: 'settings', color: '#a855f7', sub: 'SCCM / Ansible' },
             ],
         },
         {
@@ -252,14 +252,14 @@
             name: 'Endpoints & Users',
             color: '#ffcc00',
             items: [
-                { type: 'workstation', name: 'Workstation', icon: '\uf390', fa: 'fa-desktop', color: '#ffcc00', sub: 'Windows 11 Pro' },
-                { type: 'laptop', name: 'Corporate Laptop', icon: '\uf109', fa: 'fa-laptop', color: '#ffcc00', sub: 'Remote Endpoint' },
-                { type: 'linux_ws', name: 'Developer / Linux Host', icon: '\uf120', fa: 'fa-terminal', color: '#ffcc00', sub: 'Ubuntu / SSH' },
-                { type: 'mobile', name: 'Mobile Device', icon: '\uf3cd', fa: 'fa-mobile-screen', color: '#ffcc00', sub: 'iOS / Android' },
-                { type: 'user', name: 'Employee User', icon: '\uf007', fa: 'fa-user', color: '#ffcc00', sub: 'Standard Account' },
-                { type: 'admin', name: 'IT / Domain Admin', icon: '\uf505', fa: 'fa-user-shield', color: '#ffcc00', sub: 'Tier-0 Privileged' },
-                { type: 'vip', name: 'Executive / VIP', icon: '\uf508', fa: 'fa-user-tie', color: '#ffcc00', sub: 'High-Value Target' },
-                { type: 'iot', name: 'IoT / IP Camera', icon: '\uf030', fa: 'fa-camera', color: '#ffcc00', sub: 'Embedded Device' },
+                { type: 'workstation', name: 'Workstation', icon: 'desktop_windows', fa: 'desktop_windows', color: '#ffcc00', sub: 'Windows 11 Pro' },
+                { type: 'laptop', name: 'Corporate Laptop', icon: 'laptop', fa: 'laptop', color: '#ffcc00', sub: 'Remote Endpoint' },
+                { type: 'linux_ws', name: 'Developer / Linux Host', icon: 'terminal', fa: 'terminal', color: '#ffcc00', sub: 'Ubuntu / SSH' },
+                { type: 'mobile', name: 'Mobile Device', icon: 'smartphone', fa: 'smartphone', color: '#ffcc00', sub: 'iOS / Android' },
+                { type: 'user', name: 'Employee User', icon: 'person', fa: 'person', color: '#ffcc00', sub: 'Standard Account' },
+                { type: 'admin', name: 'IT / Domain Admin', icon: 'admin_panel_settings', fa: 'admin_panel_settings', color: '#ffcc00', sub: 'Tier-0 Privileged' },
+                { type: 'vip', name: 'Executive / VIP', icon: 'badge', fa: 'badge', color: '#ffcc00', sub: 'High-Value Target' },
+                { type: 'iot', name: 'IoT / IP Camera', icon: 'photo_camera', fa: 'photo_camera', color: '#ffcc00', sub: 'Embedded Device' },
             ],
         },
         {
@@ -267,12 +267,12 @@
             name: 'Industrial / OT & ICS',
             color: '#14b8a6',
             items: [
-                { type: 'scada', name: 'SCADA Master', icon: '\uf2db', fa: 'fa-microchip', color: '#14b8a6', sub: 'Supervisory Control' },
-                { type: 'historian', name: 'OT Historian DB', icon: '\uf1c0', fa: 'fa-database', color: '#14b8a6', sub: 'Time-Series DB' },
-                { type: 'hmi', name: 'HMI Operator Console', icon: '\uf108', fa: 'fa-tv', color: '#14b8a6', sub: 'Control Panel' },
-                { type: 'plc', name: 'PLC Controller', icon: '\uf085', fa: 'fa-gears', color: '#14b8a6', sub: 'Modbus / S7comm' },
-                { type: 'rtu', name: 'RTU Telemetry Unit', icon: '\uf519', fa: 'fa-satellite-dish', color: '#14b8a6', sub: 'Field Telemetry' },
-                { type: 'sensor', name: 'Actuator / Valve', icon: '\uf624', fa: 'fa-gauge-high', color: '#14b8a6', sub: 'Level 0 Process' },
+                { type: 'scada', name: 'SCADA Master', icon: 'memory', fa: 'memory', color: '#14b8a6', sub: 'Supervisory Control' },
+                { type: 'historian', name: 'OT Historian DB', icon: 'database', fa: 'database', color: '#14b8a6', sub: 'Time-Series DB' },
+                { type: 'hmi', name: 'HMI Operator Console', icon: 'tv', fa: 'tv', color: '#14b8a6', sub: 'Control Panel' },
+                { type: 'plc', name: 'PLC Controller', icon: 'settings', fa: 'settings', color: '#14b8a6', sub: 'Modbus / S7comm' },
+                { type: 'rtu', name: 'RTU Telemetry Unit', icon: 'sensors', fa: 'sensors', color: '#14b8a6', sub: 'Field Telemetry' },
+                { type: 'sensor', name: 'Actuator / Valve', icon: 'speed', fa: 'speed', color: '#14b8a6', sub: 'Level 0 Process' },
             ],
         },
     ];
@@ -286,8 +286,7 @@
     ALL_ASSETS_MAP.set('image', {
         type: 'image',
         name: 'Inserted Image',
-        icon: '\uf03e',
-        fa: 'fa-image',
+        icon: 'image', fa: 'image',
         color: '#38bdf8',
         sub: 'Custom Image',
         category: 'media',
@@ -296,8 +295,7 @@
         type: 'flow_step',
         name: 'Step Marker',
         flowShape: 'step',
-        icon: '\uf192',
-        fa: 'fa-circle-dot',
+        icon: 'radio_button_checked', fa: 'radio_button_checked',
         color: '#ef4444',
         sub: 'Step 1..∞',
         isStep: true,
@@ -1149,7 +1147,13 @@
 
     const saveToLocalStorage = () => {
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeDiagram()));
+            const snap = serializeDiagram();
+            if (window.MantisStudio && typeof window.MantisStudio.writeLocalDraft === 'function') {
+                window.MantisStudio.writeLocalDraft(STORAGE_KEY, snap);
+            } else {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(snap));
+            }
+            if (window.MantisStudio) window.MantisStudio.scheduleAutosave('diagram');
         } catch (_) {}
     };
 
@@ -1208,7 +1212,7 @@
     const showToast = (msg, isError = false) => {
         const el = document.getElementById('dd-toast');
         if (!el) return;
-        el.innerHTML = `<i class="fa-solid ${isError ? 'fa-circle-exclamation' : 'fa-circle-check'}"></i> <span>${esc(msg)}</span>`;
+        el.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">${isError ? 'error' : 'check_circle'}</span> <span>${esc(msg)}</span>`;
         el.style.display = 'inline-flex';
         el.style.borderColor = isError ? 'rgba(239,68,68,0.5)' : 'rgba(16,185,129,0.5)';
         el.style.color = isError ? '#fca5a5' : '#6ee7b7';
@@ -2347,7 +2351,7 @@
                 } else {
                     ctx.fillStyle = hexToRgba(nColor, 0.14);
                     ctx.fillRect(imgX, imgY, imgW, imgH);
-                    ctx.font = '900 24px "Font Awesome 6 Free"';
+                    ctx.font = '400 24px "Material Symbols Outlined"';
                     ctx.fillStyle = nColor;
                     ctx.textAlign = 'center';
                     ctx.textBaseline = 'middle';
@@ -2494,7 +2498,7 @@
                         ctx.restore();
                     }
                 } else {
-                    ctx.font = '900 15px "Font Awesome 6 Free"';
+                    ctx.font = '400 16px "Material Symbols Outlined"';
                     ctx.fillStyle = nColor;
                     ctx.textAlign = 'center';
                     ctx.textBaseline = 'middle';
@@ -2927,21 +2931,8 @@
         if (zoomEl) zoomEl.textContent = `${Math.round(state.zoom * 100)}%`;
     };
 
-    const startAnimationLoop = () => {
-        if (state.animFrameId) cancelAnimationFrame(state.animFrameId);
-        const step = () => {
-            const pane = document.getElementById('diagram-draw-pane');
-            if (pane && pane.style.display !== 'none' && state.animateFlows) {
-                const hasAnimated = state.edges.some((e) => e.style === 'animated');
-                if (hasAnimated) {
-                    state.animTick = (state.animTick + 1) % 1000;
-                    drawInteractiveCanvas();
-                }
-            }
-            state.animFrameId = requestAnimationFrame(step);
-        };
-        state.animFrameId = requestAnimationFrame(step);
-    };
+    const _animCtrl = window.MantisCanvasCore ? window.MantisCanvasCore.createAnimationController('diagram-draw-pane', () => state.animateFlows && state.edges.some((e) => e.style === 'animated'), () => { state.animTick = (state.animTick + 1) % 1000; drawInteractiveCanvas(); }) : null;
+    const startAnimationLoop = () => { if (_animCtrl) _animCtrl.start(); };
 
     const fitToScreen = () => {
         const canvas = document.getElementById('dd-canvas');
@@ -2989,10 +2980,10 @@
                     <input type="number" id="${prefix}-font-size" min="8" max="42" step="1" value="${Number(item.fontSize) || 12}" style="width:62px;">
                     <div class="dd-style-toggles">
                         <button type="button" class="dd-style-toggle ${item.fontBold !== false ? 'active' : ''}" id="${prefix}-font-bold" title="Bold">
-                            <i class="fa-solid fa-bold"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">format_bold</span>
                         </button>
                         <button type="button" class="dd-style-toggle ${item.fontItalic ? 'active' : ''}" id="${prefix}-font-italic" title="Italic">
-                            <i class="fa-solid fa-italic"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">format_italic</span>
                         </button>
                     </div>
                 </div>
@@ -3024,7 +3015,7 @@
             <header class="dd-topbar">
                 <!-- Left: Icon + Spacious Editable Diagram Title -->
                 <div class="dd-topbar-left">
-                    <div class="dd-brand-icon"><i class="fa-solid fa-diagram-project"></i></div>
+                    <div class="dd-brand-icon"><span class="material-symbols-outlined" aria-hidden="true">schema</span></div>
                     <div class="dd-brand-title-wrap">
                         <input type="text" id="dd-diagram-title-input" class="dd-brand-title-input" value="${esc(state.title)}" title="Click to rename diagram">
                     </div>
@@ -3034,72 +3025,72 @@
                 <div class="dd-topbar-center">
                     <div class="dd-dropdown" id="dd-templates-dropdown">
                         <button type="button" class="dd-btn dd-btn-surface" id="dd-btn-templates">
-                            <i class="fa-solid fa-wand-magic-sparkles" style="color:var(--dd-accent);"></i>
+                            <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">auto_awesome</span>
                             <span>Graph Templates</span>
-                            <i class="fa-solid fa-chevron-down" style="font-size:0.6rem; opacity:0.65;"></i>
+                            <span class="material-symbols-outlined" style="font-size:14px; opacity:0.65;" aria-hidden="true">keyboard_arrow_down</span>
                         </button>
                         <div class="dd-dropdown-menu dark-scroll">
                             <div class="dd-dropdown-sec">Enterprise &amp; Network Topologies</div>
                             <button type="button" class="dd-dropdown-item" data-dd-template="netdraw_enterprise">
-                                <i class="fa-solid fa-network-wired" style="color:#ffcc00;"></i> Enterprise Multi-VLAN &amp; M365 Hybrid
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">lan</span> Enterprise Multi-VLAN &amp; M365 Hybrid
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="cloud_hybrid">
-                                <i class="fa-solid fa-cloud" style="color:#0284c7;"></i> AWS &amp; Azure Hybrid Cloud Architecture
+                                <span class="material-symbols-outlined" style="color:#0284c7;" aria-hidden="true">cloud</span> AWS &amp; Azure Hybrid Cloud Architecture
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="enterprise">
-                                <i class="fa-solid fa-shield-halved" style="color:#10b981;"></i> Enterprise Defense-in-Depth
+                                <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">security</span> Enterprise Defense-in-Depth
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="ot_ics">
-                                <i class="fa-solid fa-microchip" style="color:#14b8a6;"></i> OT / SCADA Purdue Segmentation
+                                <span class="material-symbols-outlined" style="color:#14b8a6;" aria-hidden="true">memory</span> OT / SCADA Purdue Segmentation
                             </button>
 
                             <div class="dd-dropdown-sec">APT Campaigns &amp; Threat Intelligence</div>
                             <button type="button" class="dd-dropdown-item" data-dd-template="apt_campaign_ad">
-                                <i class="fa-solid fa-skull" style="color:#f97316;"></i> APT-29 Full Intrusion &amp; AD Compromise
+                                <span class="material-symbols-outlined" style="color:#f97316;" aria-hidden="true">dangerous</span> APT-29 Full Intrusion &amp; AD Compromise
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="supply_chain_cicd">
-                                <i class="fa-solid fa-code-merge" style="color:#eab308;"></i> CI/CD Software Supply Chain Intrusion
+                                <span class="material-symbols-outlined" style="color:#eab308;" aria-hidden="true">merge</span> CI/CD Software Supply Chain Intrusion
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="cti_diamond">
-                                <i class="fa-solid fa-gem" style="color:#ffcc00;"></i> Diamond Model of Intrusion
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">diamond</span> Diamond Model of Intrusion
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="cti_pivot">
-                                <i class="fa-solid fa-compass" style="color:#ffcc00;"></i> CTI Infrastructure Pivot Graph
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">explore</span> CTI Infrastructure Pivot Graph
                             </button>
 
                             <div class="dd-dropdown-sec">Active Directory &amp; Red Team</div>
                             <button type="button" class="dd-dropdown-item" data-dd-template="ad_forest_takeover">
-                                <i class="fa-solid fa-diagram-project" style="color:#ef4444;"></i> AD Forest Compromise &amp; Trust Abuse
+                                <span class="material-symbols-outlined" style="color:#ef4444;" aria-hidden="true">schema</span> AD Forest Compromise &amp; Trust Abuse
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="red_bloodhound">
-                                <i class="fa-solid fa-sitemap" style="color:#ef4444;"></i> AD / BloodHound Attack Path
+                                <span class="material-symbols-outlined" style="color:#ef4444;" aria-hidden="true">account_tree</span> AD / BloodHound Attack Path
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="c2_infra">
-                                <i class="fa-solid fa-tower-broadcast" style="color:#ef4444;"></i> OpSec C2 &amp; Smart Redirector Mesh
+                                <span class="material-symbols-outlined" style="color:#ef4444;" aria-hidden="true">cell_tower</span> OpSec C2 &amp; Smart Redirector Mesh
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="ransomware">
-                                <i class="fa-solid fa-skull-crossbones" style="color:#ef4444;"></i> Ransomware Kill-Chain
+                                <span class="material-symbols-outlined" style="color:#ef4444;" aria-hidden="true">dangerous</span> Ransomware Kill-Chain
                             </button>
 
                             <div class="dd-dropdown-sec">Digital Forensics (DFIR)</div>
                             <button type="button" class="dd-dropdown-item" data-dd-template="dfir_proc_tree">
-                                <i class="fa-solid fa-terminal" style="color:#6366f1;"></i> Process Execution Lineage Tree
+                                <span class="material-symbols-outlined" style="color:#6366f1;" aria-hidden="true">terminal</span> Process Execution Lineage Tree
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="dfir_persistence">
-                                <i class="fa-solid fa-hard-drive" style="color:#6366f1;"></i> Host Persistence &amp; Artifact Map
+                                <span class="material-symbols-outlined" style="color:#6366f1;" aria-hidden="true">storage</span> Host Persistence &amp; Artifact Map
                             </button>
 
                             <div class="dd-dropdown-sec">Threat Hunting &amp; Detection Eng.</div>
                             <button type="button" class="dd-dropdown-item" data-dd-template="hunt_hypothesis">
-                                <i class="fa-solid fa-lightbulb" style="color:#ffcc00;"></i> Hunt Hypothesis Decision Tree
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">lightbulb</span> Hunt Hypothesis Decision Tree
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-template="detect_pipeline">
-                                <i class="fa-solid fa-code" style="color:#f97316;"></i> Detection &amp; Telemetry Pipeline
+                                <span class="material-symbols-outlined" style="color:#f97316;" aria-hidden="true">code</span> Detection &amp; Telemetry Pipeline
                             </button>
 
                             <div class="dd-dropdown-sec">Canvas</div>
                             <button type="button" class="dd-dropdown-item" id="dd-btn-clear-all" style="color:#fca5a5;">
-                                <i class="fa-solid fa-broom" style="color:#ef4444;"></i> New Blank Canvas
+                                <span class="material-symbols-outlined" style="color:#ef4444;" aria-hidden="true">cleaning_services</span> New Blank Canvas
                             </button>
                         </div>
                     </div>
@@ -3110,10 +3101,10 @@
                         </select>
                         <span class="dd-divider"></span>
                         <button type="button" class="dd-btn icon-only" id="dd-btn-undo" title="Undo (Ctrl+Z)" disabled>
-                            <i class="fa-solid fa-rotate-left"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">undo</span>
                         </button>
                         <button type="button" class="dd-btn icon-only" id="dd-btn-redo" title="Redo (Ctrl+Y)" disabled>
-                            <i class="fa-solid fa-rotate-right"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">redo</span>
                         </button>
                     </div>
                 </div>
@@ -3121,7 +3112,7 @@
                 <!-- Right: PNG Download (Transparent, Dark, White) & Project / SVG Menu -->
                 <div class="dd-topbar-right">
                     <div class="dd-pill-group" role="group" aria-label="Download PNG">
-                        <span class="dd-export-label"><i class="fa-solid fa-download"></i> PNG</span>
+                        <span class="dd-export-label"><span class="material-symbols-outlined" aria-hidden="true">download</span> PNG</span>
                         <button type="button" class="dd-export-btn" id="dd-dl-png-transparent" title="Download PNG (Transparent Background)">
                             <span class="dd-dot-swatch dd-dot-transparent"></span> Transparent
                         </button>
@@ -3135,40 +3126,40 @@
 
                     <div class="dd-dropdown" id="dd-svg-dropdown">
                         <button type="button" class="dd-btn dd-btn-surface" id="dd-btn-svg-menu" title="Save/Import .mantis-draw Project or Export SVG">
-                            <i class="fa-solid fa-file-shield" style="color:var(--dd-emerald);"></i>
+                            <span class="material-symbols-outlined" style="color:var(--dd-emerald);" aria-hidden="true">verified_user</span>
                             <span>Project / SVG</span>
-                            <i class="fa-solid fa-chevron-down" style="font-size:0.6rem; opacity:0.65;"></i>
+                            <span class="material-symbols-outlined" style="font-size:14px; opacity:0.65;" aria-hidden="true">keyboard_arrow_down</span>
                         </button>
                         <div class="dd-dropdown-menu">
                             <div class="dd-dropdown-sec">Editable Project Format (.mantis-draw)</div>
                             <button type="button" class="dd-dropdown-item" id="dd-menu-export-mantis">
-                                <i class="fa-solid fa-file-arrow-down" style="color:#10b981;"></i> Export .mantis-draw File (Ctrl+S)
+                                <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">download</span> Export .mantis-draw File (Ctrl+S)
                             </button>
                             <button type="button" class="dd-dropdown-item" id="dd-menu-import-file">
-                                <i class="fa-solid fa-file-arrow-up" style="color:#ffcc00;"></i> Import .mantis-draw / .json File
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">upload_file</span> Import .mantis-draw / .json File
                             </button>
                             <button type="button" class="dd-dropdown-item" id="dd-menu-export-json">
-                                <i class="fa-solid fa-file-code" style="color:#94a3b8;"></i> Export Raw .json File
+                                <span class="material-symbols-outlined" style="color:#94a3b8;" aria-hidden="true">code</span> Export Raw .json File
                             </button>
                             <div class="dd-dropdown-sec">Vector SVG Download</div>
                             <button type="button" class="dd-dropdown-item" data-dd-svg="transparent">
-                                <i class="fa-solid fa-chess-board" style="color:#ffcc00;"></i> SVG — Transparent BG
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">grid_on</span> SVG — Transparent BG
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-svg="dark">
-                                <i class="fa-solid fa-moon" style="color:#94a3b8;"></i> SVG — Dark BG
+                                <span class="material-symbols-outlined" style="color:#94a3b8;" aria-hidden="true">dark_mode</span> SVG — Dark BG
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-svg="white">
-                                <i class="fa-solid fa-sun" style="color:#ffcc00;"></i> SVG — White BG
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">light_mode</span> SVG — White BG
                             </button>
                             <div class="dd-dropdown-sec">Copy Diagram to Clipboard</div>
                             <button type="button" class="dd-dropdown-item" data-dd-copy-png="transparent">
-                                <i class="fa-regular fa-copy" style="color:#ffcc00;"></i> Copy PNG (Transparent)
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">content_copy</span> Copy PNG (Transparent)
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-copy-png="dark">
-                                <i class="fa-regular fa-copy" style="color:#94a3b8;"></i> Copy PNG (Dark BG)
+                                <span class="material-symbols-outlined" style="color:#94a3b8;" aria-hidden="true">content_copy</span> Copy PNG (Dark BG)
                             </button>
                             <button type="button" class="dd-dropdown-item" data-dd-copy-png="white">
-                                <i class="fa-regular fa-copy" style="color:#ffcc00;"></i> Copy PNG (White BG)
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">content_copy</span> Copy PNG (White BG)
                             </button>
                         </div>
                     </div>
@@ -3178,7 +3169,7 @@
                     <input type="file" id="dd-node-icon-file-input" accept="image/*" style="display:none;">
 
                     <button type="button" class="dd-btn dd-btn-surface icon-only" id="dd-btn-toggle-inspector" title="Toggle Right Properties Bar" style="width:34px;">
-                        <i class="fa-solid fa-table-columns"></i>
+                        <span class="material-symbols-outlined" aria-hidden="true">view_column</span>
                     </button>
                 </div>
             </header>
@@ -3191,11 +3182,11 @@
                         <div class="dd-palette-top-row">
                             <span>Assets &amp; Shapes</span>
                             <button type="button" class="dd-inspector-collapse-btn" id="dd-btn-collapse-palette" title="Collapse Left Sidebar">
-                                <i class="fa-solid fa-angles-left"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_left</span>
                             </button>
                         </div>
                         <div class="dd-palette-search">
-                            <i class="fa-solid fa-magnifying-glass"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">search</span>
                             <input type="text" id="dd-asset-search" placeholder="Search 120+ icons &amp; flow shapes...">
                         </div>
                         <div class="dd-cat-pills" id="dd-cat-pills">
@@ -3214,49 +3205,49 @@
                         <div style="display:flex; justify-content:flex-start; min-width:110px;">
                             <button type="button" class="dd-expand-palette-pill" id="dd-btn-expand-palette" title="Expand Assets Sidebar">
                                 <span>Assets</span>
-                                <i class="fa-solid fa-angles-right" style="color:var(--dd-accent);"></i>
+                                <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">keyboard_double_arrow_right</span>
                             </button>
                         </div>
 
                         <!-- Center Floating Drawing Tool Dock -->
                         <div class="dd-floating-dock" role="toolbar" aria-label="Drawing tools">
                             <button type="button" class="dd-dock-btn active" data-dd-mode="select" title="Select & Move (V)">
-                                <i class="fa-solid fa-arrow-pointer"></i> <span>Select</span> <kbd>V</kbd>
+                                <span class="material-symbols-outlined" aria-hidden="true">near_me</span> <span>Select</span> <kbd>V</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" data-dd-mode="connect" title="Connect Nodes (C)">
-                                <i class="fa-solid fa-share-nodes"></i> <span>Connect</span> <kbd>C</kbd>
+                                <span class="material-symbols-outlined" aria-hidden="true">share</span> <span>Connect</span> <kbd>C</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" data-dd-mode="zone" title="Draw Security Zone (Z)">
-                                <i class="fa-regular fa-object-group"></i> <span>Zone</span> <kbd>Z</kbd>
+                                <span class="material-symbols-outlined" aria-hidden="true">select_all</span> <span>Zone</span> <kbd>Z</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" data-dd-mode="text" title="Add Callout Note (T)">
-                                <i class="fa-solid fa-font"></i> <span>Note</span> <kbd>T</kbd>
+                                <span class="material-symbols-outlined" aria-hidden="true">text_fields</span> <span>Note</span> <kbd>T</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" data-dd-mode="step" title="Numbered Step Marker 1..∞ (S)">
-                                <i class="fa-solid fa-circle-dot" style="color:#ef4444;"></i> <span>Step</span> <kbd>S</kbd>
+                                <span class="material-symbols-outlined" style="color:#ef4444;" aria-hidden="true">radio_button_checked</span> <span>Step</span> <kbd>S</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" id="dd-btn-insert-img" title="Insert Image onto Canvas (I)">
-                                <i class="fa-regular fa-image" style="color:var(--dd-cyan);"></i> <span>Image</span> <kbd>I</kbd>
+                                <span class="material-symbols-outlined" style="color:var(--dd-cyan);" aria-hidden="true">image</span> <span>Image</span> <kbd>I</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" data-dd-mode="pan" title="Pan Canvas (H or Space+Drag)">
-                                <i class="fa-solid fa-hand"></i> <span>Pan</span> <kbd>H</kbd>
+                                <span class="material-symbols-outlined" aria-hidden="true">pan_tool</span> <span>Pan</span> <kbd>H</kbd>
                             </button>
                             <span class="dd-divider"></span>
                             <button type="button" class="dd-dock-btn icon-only" id="dd-btn-copy" title="Copy Selected (Ctrl+C)">
-                                <i class="fa-regular fa-copy"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
                             </button>
                             <button type="button" class="dd-dock-btn icon-only" id="dd-btn-paste" title="Paste Image or Copied Item (Ctrl+V)">
-                                <i class="fa-solid fa-paste" style="color:var(--dd-accent);"></i>
+                                <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">content_paste</span>
                             </button>
                             <button type="button" class="dd-dock-btn icon-only dd-dock-btn-danger" id="dd-btn-delete" title="Delete Selected (Del)">
-                                <i class="fa-regular fa-trash-can"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">delete</span>
                             </button>
                         </div>
 
                         <!-- Right Expand Inspector Pill (Shown when right bar is collapsed) -->
                         <div style="display:flex; justify-content:flex-end; min-width:110px;">
                             <button type="button" class="dd-expand-inspector-pill" id="dd-btn-expand-inspector" title="Expand Properties Bar">
-                                <i class="fa-solid fa-angles-left" style="color:var(--dd-accent);"></i>
+                                <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">keyboard_double_arrow_left</span>
                                 <span>Properties</span>
                             </button>
                         </div>
@@ -3282,10 +3273,10 @@
                         </div>
 
                         <div class="dd-zoom-controls">
-                            <button type="button" class="dd-zoom-btn" id="dd-zoom-out" title="Zoom Out"><i class="fa-solid fa-minus"></i></button>
+                            <button type="button" class="dd-zoom-btn" id="dd-zoom-out" title="Zoom Out"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
                             <span class="dd-zoom-readout" id="dd-zoom-readout">100%</span>
-                            <button type="button" class="dd-zoom-btn" id="dd-zoom-in" title="Zoom In"><i class="fa-solid fa-plus"></i></button>
-                            <button type="button" class="dd-zoom-btn" id="dd-zoom-fit" title="Fit Diagram to Screen"><i class="fa-solid fa-expand"></i></button>
+                            <button type="button" class="dd-zoom-btn" id="dd-zoom-in" title="Zoom In"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
+                            <button type="button" class="dd-zoom-btn" id="dd-zoom-fit" title="Fit Diagram to Screen"><span class="material-symbols-outlined" aria-hidden="true">open_in_full</span></button>
                         </div>
                     </div>
                 </section>
@@ -3298,7 +3289,7 @@
                             <span id="dd-inspector-type-badge" class="dd-inspector-badge">DIAGRAM</span>
                         </span>
                         <button type="button" class="dd-inspector-collapse-btn" id="dd-btn-collapse-inspector" title="Collapse Properties Bar">
-                            <i class="fa-solid fa-angles-right"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_right</span>
                         </button>
                     </div>
                     <div class="dd-inspector-body dark-scroll" id="dd-inspector-body"></div>
@@ -3338,7 +3329,7 @@
                                 <span>${esc(cat.name)}</span>
                             </span>
                             <span class="dd-cat-count">${items.length}</span>
-                            <i class="fa-solid fa-chevron-down dd-cat-caret" style="font-size:0.64rem; color:#64748b;"></i>
+                            <span class="material-symbols-outlined dd-cat-caret" style="font-size:14px; color:#64748b;" aria-hidden="true">keyboard_arrow_down</span>
                         </button>
                         <div class="dd-flow-grid">
                             ${items.map((it) => `
@@ -3361,13 +3352,13 @@
                             <span>${esc(cat.name)}</span>
                         </span>
                         <span class="dd-cat-count">${items.length}</span>
-                        <i class="fa-solid fa-chevron-down dd-cat-caret" style="font-size:0.64rem; color:#64748b;"></i>
+                        <span class="material-symbols-outlined dd-cat-caret" style="font-size:14px; color:#64748b;" aria-hidden="true">keyboard_arrow_down</span>
                     </button>
                     <div class="dd-cat-items">
                         ${items.map((it) => `
                             <button type="button" class="dd-asset-item" draggable="true" data-asset-type="${esc(it.type)}">
                                 <span class="dd-asset-icon" style="background:${hexToRgba(it.color, 0.14)}; color:${esc(it.color)};">
-                                    <i class="fa-solid ${esc(it.fa)}"></i>
+                                    <span class="material-symbols-outlined" aria-hidden="true">${esc(it.fa)}</span>
                                 </span>
                                 <span class="dd-asset-meta">
                                     <span class="dd-asset-name">${esc(it.name)}</span>
@@ -3415,8 +3406,8 @@
                                 <label>Step Number / Sequence</label>
                                 <div style="display:flex; gap:6px; align-items:center;">
                                     <input type="text" id="dd-insp-step-num" value="${esc(n.label)}" placeholder="e.g. 1, 2, 3..">
-                                    <button type="button" class="dd-btn dd-btn-surface" id="dd-insp-step-dec" title="Previous step (-1)" style="padding:6px 10px; font-weight:700;"><i class="fa-solid fa-minus"></i></button>
-                                    <button type="button" class="dd-btn dd-btn-surface" id="dd-insp-step-inc" title="Next step (+1)" style="padding:6px 10px; font-weight:700;"><i class="fa-solid fa-plus"></i></button>
+                                    <button type="button" class="dd-btn dd-btn-surface" id="dd-insp-step-dec" title="Previous step (-1)" style="padding:6px 10px; font-weight:700;"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
+                                    <button type="button" class="dd-btn dd-btn-surface" id="dd-insp-step-inc" title="Next step (+1)" style="padding:6px 10px; font-weight:700;"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
                                 </div>
                                 <div style="font-size:0.7rem; color:#64748b; margin-top:4px;">
                                     Supports any sequence number (1 to &infin;) or phase tag (e.g. 1, 2, 3, 1a, Phase 1).
@@ -3452,7 +3443,7 @@
                         ${renderTypographyControls(n, 'dd-insp-node')}
 
                         <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22); margin-top:12px;">
-                            <i class="fa-regular fa-trash-can"></i> Delete Step Marker
+                            <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Step Marker
                         </button>
                     `;
                     bindInspectorInputs();
@@ -3498,7 +3489,7 @@
                                 </label>
                             </div>
                             <button type="button" class="dd-image-upload-btn" id="dd-insp-replace-img">
-                                <i class="fa-regular fa-image"></i> Replace Image
+                                <span class="material-symbols-outlined" aria-hidden="true">image</span> Replace Image
                             </button>
                         ` : `
                             <div class="dd-insp-row">
@@ -3533,11 +3524,11 @@
                             </div>
                             <div style="display:flex; gap:6px; margin-top:2px;">
                                 <button type="button" class="dd-image-upload-btn" id="dd-insp-replace-img" style="flex:1;">
-                                    <i class="fa-regular fa-image"></i> ${n.imageSrc ? 'Change Custom Icon' : 'Custom Icon Image'}
+                                    <span class="material-symbols-outlined" aria-hidden="true">image</span> ${n.imageSrc ? 'Change Custom Icon' : 'Custom Icon Image'}
                                 </button>
                                 ${n.imageSrc ? `
                                     <button type="button" class="dd-btn dd-dock-btn-danger icon-only" id="dd-insp-clear-img" title="Reset icon">
-                                        <i class="fa-solid fa-xmark"></i>
+                                        <span class="material-symbols-outlined" aria-hidden="true">close</span>
                                     </button>
                                 ` : ''}
                             </div>
@@ -3550,7 +3541,7 @@
                     </div>
 
                     <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <i class="fa-regular fa-trash-can"></i> Delete Node
+                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Node
                     </button>
                 `;
                 bindInspectorInputs();
@@ -3624,7 +3615,7 @@
                                 </div>
                             </div>
                             <div style="font-size:0.7rem; color:var(--dd-text-muted); line-height:1.35; padding:2px 0 8px 0;">
-                                <i class="fa-solid fa-arrows-up-down-left-right" style="color:#ffcc00; margin-right:3px;"></i>
+                                <span class="material-symbols-outlined" style="color:#ffcc00; margin-right:3px;" aria-hidden="true">open_with</span>
                                 Drag the cyan handle on the middle segment or adjust offset to route around nodes.
                             </div>
                         ` : ''}
@@ -3632,8 +3623,8 @@
                             <label>Direction</label>
                             <div class="dd-insp-row-control">
                                 <select id="dd-insp-edge-dir">
-                                    <option value="forward" ${(e.dir || 'forward') === 'forward' ? 'selected' : ''}>Forward (→)</option>
-                                    <option value="both" ${e.dir === 'both' ? 'selected' : ''}>Bidirectional (↔)</option>
+                                    <option value="forward" ${(e.dir || 'forward') === 'forward' ? 'selected' : ''}>Forward</option>
+                                    <option value="both" ${e.dir === 'both' ? 'selected' : ''}>Bidirectional</option>
                                     <option value="none" ${e.dir === 'none' ? 'selected' : ''}>Undirected (—)</option>
                                 </select>
                             </div>
@@ -3652,7 +3643,7 @@
                     </div>
 
                     <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <i class="fa-regular fa-trash-can"></i> Delete Connection
+                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Connection
                     </button>
                 `;
                 bindInspectorInputs();
@@ -3700,7 +3691,7 @@
                     </div>
 
                     <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <i class="fa-regular fa-trash-can"></i> Delete Zone
+                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Zone
                     </button>
                 `;
                 bindInspectorInputs();
@@ -3728,7 +3719,7 @@
                     </div>
 
                     <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <i class="fa-regular fa-trash-can"></i> Delete Note
+                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Note
                     </button>
                 `;
                 bindInspectorInputs();
@@ -3766,17 +3757,17 @@
                 <div class="dd-insp-sec-title">Insert Media</div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
                     <button type="button" class="dd-image-upload-btn" id="dd-insp-upload-img-btn">
-                        <i class="fa-regular fa-image" style="color:var(--dd-cyan);"></i> Upload Image
+                        <span class="material-symbols-outlined" style="color:var(--dd-cyan);" aria-hidden="true">image</span> Upload Image
                     </button>
                     <button type="button" class="dd-image-upload-btn" id="dd-insp-paste-img-btn">
-                        <i class="fa-solid fa-paste" style="color:var(--dd-accent);"></i> Paste (Ctrl+V)
+                        <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">content_paste</span> Paste (Ctrl+V)
                     </button>
                 </div>
                 <div class="dd-url-insert-bar">
-                    <i class="fa-solid fa-link dd-url-icon"></i>
+                    <span class="material-symbols-outlined dd-url-icon" aria-hidden="true">link</span>
                     <input type="text" id="dd-insp-img-url" class="dd-url-input" placeholder="Paste image URL (https://...)" spellcheck="false" autocomplete="off">
                     <button type="button" class="dd-url-btn" id="dd-insp-add-img-url" title="Insert image from URL">
-                        <i class="fa-solid fa-plus"></i> Add
+                        <span class="material-symbols-outlined" aria-hidden="true">add</span> Add
                     </button>
                 </div>
             </div>
@@ -3785,10 +3776,10 @@
                 <div class="dd-insp-sec-title">Project File (.mantis-draw)</div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
                     <button type="button" class="dd-image-upload-btn" id="dd-insp-export-mantis">
-                        <i class="fa-solid fa-download" style="color:#10b981;"></i> Save Project
+                        <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">download</span> Save Project
                     </button>
                     <button type="button" class="dd-image-upload-btn" id="dd-insp-import-mantis">
-                        <i class="fa-solid fa-upload" style="color:#ffcc00;"></i> Open Project
+                        <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">upload</span> Open Project
                     </button>
                 </div>
             </div>
@@ -5116,8 +5107,9 @@
             state.initialized = true;
             let loaded = null;
             try {
-                const raw = localStorage.getItem(STORAGE_KEY);
-                if (raw) loaded = JSON.parse(raw);
+                loaded = (window.MantisStudio && typeof window.MantisStudio.readLocalDraft === 'function')
+                    ? window.MantisStudio.readLocalDraft(STORAGE_KEY)
+                    : JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
             } catch (_) {}
 
             if (loaded && (loaded.nodes?.length || loaded.zones?.length)) {
@@ -5126,6 +5118,28 @@
                 applySnapshot(TEMPLATES.ransomware());
             }
             renderStudioShell();
+            if (window.MantisStudio) {
+                const barHost = document.querySelector('#diagram-draw-pane .dd-topbar-right');
+                window.MantisStudio.attachWorkspaceControls({
+                    toolType: 'diagram',
+                    getFigure: () => renderOffscreenCanvas('white'),
+                    container: barHost,
+                    localStorageKey: STORAGE_KEY,
+                    getTitle: () => state.title || 'Untitled Diagram',
+                    getPayload: () => serializeDiagram(),
+                    applyDocument: (doc) => {
+                        if (doc && doc.payload) {
+                            applySnapshot(doc.payload);
+                            if (doc.title) state.title = doc.title;
+                            const ti = document.getElementById('dd-title-input');
+                            if (ti) ti.value = state.title;
+                            saveToLocalStorage();
+                            requestRender();
+                            setTimeout(fitToScreen, 40);
+                        }
+                    },
+                });
+            }
             startAnimationLoop();
             setTimeout(fitToScreen, 60);
         } else {

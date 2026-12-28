@@ -1,9 +1,9 @@
 (function () {
     const API = window.location.protocol === 'file:' ? 'http://127.0.0.1:9999' : window.location.origin;
     const TABS = [
-        ['similarity-dashboard', 'Overview', 'fa-chart-line'],
-        ['similarity-entities', 'Families', 'fa-layer-group'],
-        ['similarity-compare', 'Compare', 'fa-scale-balanced'],
+        ['similarity-dashboard', 'Overview', 'show_chart'],
+        ['similarity-entities', 'Families', 'layers'],
+        ['similarity-compare', 'Compare', 'balance'],
     ];
     let activeTab = 'similarity-dashboard';
     let openFamilyId = null;
@@ -73,19 +73,23 @@
     function setPane(html) {
         const pane = $('similarity-pane');
         if (pane) pane.innerHTML = html;
+        window.dispatchEvent(new Event('mantis:subtab'));
     }
 
     function shell(body) {
         const tabs = TABS.map(([id, label, icon]) => `
             <button class="sim-tab ${id === activeTab ? 'active' : ''}" data-sim-tab="${id}">
-                <i class="fa-solid ${icon}"></i> ${label}
+                <span class="material-symbols-outlined" aria-hidden="true">${icon}</span> ${label}
             </button>`).join('');
         return `
             <div class="sim-shell">
-                <header class="sim-head">
-                    <div>
-                        <h1><i class="fa-solid fa-fingerprint"></i> Sample Similarity</h1>
-                        <p>Compare new samples against malware family profiles built from features. Uploaded files are analysed and deleted; only extracted features are stored.</p>
+                <header class="page-header sim-head">
+                    <div class="page-header-main">
+                        <div class="page-header-title-row">
+                            <span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="similarity-dashboard" aria-hidden="true">fingerprint</span>
+                            <h1 class="page-header-title">Similarity</h1>
+                        </div>
+                        <p class="page-header-description">Compare malware families, structural features, and artifact similarity clusters.</p>
                     </div>
                     <nav class="sim-tabs">${tabs}</nav>
                 </header>
@@ -128,15 +132,14 @@
             <section class="sim-grid-stats">${cards}</section>
             <section class="sim-two">
                 <div class="sim-card">
-                    <h2>Scoring weights</h2>
-                    <p class="sim-muted">Fixed. A feature that cannot be analysed contributes 0 and is shown as not analysed, instead of re-weighting the others.</p>
-                    <ul class="sim-weights">${weights}</ul>
-                </div>
-                <div class="sim-card">
                     <h2>Recent comparisons</h2>
                     ${recent ? `<ul class="sim-list">${recent}</ul>` : '<p class="sim-muted">No comparisons yet. Run one from the Compare tab.</p>'}
                 </div>
-            </section>`));
+            </section>
+            <details class="sim-card"><summary>Scoring methodology</summary>
+                <p class="sim-muted">Fixed feature weights. A feature that cannot be analysed contributes zero and is shown as unavailable.</p>
+                <ul class="sim-weights">${weights}</ul>
+            </details>`));
     }
 
     // ---------- Families ----------
@@ -155,7 +158,7 @@
                     <form id="sim-new-family" class="sim-form">
                         <label>Name <input name="name" maxlength="120" required placeholder="e.g. CobaltLoader"></label>
                         <label>Description <input name="description" maxlength="500" placeholder="Optional"></label>
-                        <button class="sim-btn primary" type="submit"><i class="fa-solid fa-plus"></i> Create family</button>
+                        <button class="sim-btn primary" type="submit"><span class="material-symbols-outlined" aria-hidden="true">add</span> Create family</button>
                     </form>
                 </div>
                 <div class="sim-card">
@@ -189,7 +192,7 @@
             <li class="sim-row">
                 <span class="sim-row-main"><code>${esc(s.file_name)}</code><small class="sim-muted">${esc(s.file_type)} · ${esc(s.file_size)} B · entropy ${esc(Number(s.entropy || 0).toFixed(2))}</small></span>
                 <span class="sim-hash" title="${esc(s.sha256)}">${esc(String(s.sha256 || '').slice(0, 16))}…</span>
-                <button class="sim-btn ghost" data-sim-del-sample="${esc(s.id)}" data-family="${esc(f.id)}"><i class="fa-solid fa-trash"></i></button>
+                <button class="sim-btn ghost" data-sim-del-sample="${esc(s.id)}" data-family="${esc(f.id)}"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button>
             </li>`).join('');
         const profile = (f.profile || []).map(p => `<li><span class="sim-tier sim-tier-${esc(String(p.tier || '').toLowerCase())}">${esc(p.tier)}</span> ${esc(p.kind)} · ${esc(p.item)} <span class="sim-muted">in ${esc(p.members)} of ${esc(f.sample_count)}</span></li>`).join('');
         box.innerHTML = `
@@ -197,7 +200,7 @@
                 <div class="sim-detail-head">
                     <h2>${esc(f.name)}</h2>
                     <span class="sim-status sim-status-${esc(String(f.status || '').toLowerCase())}">${esc(STATUS_TEXT[f.status] || f.status || '')}</span>
-                    <button class="sim-btn ghost" data-sim-del-family="${esc(f.id)}"><i class="fa-solid fa-trash"></i> Delete family</button>
+                    <button class="sim-btn ghost" data-sim-del-family="${esc(f.id)}"><span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete family</button>
                 </div>
                 <div class="sim-two">
                     <div>
@@ -206,7 +209,7 @@
                         <form id="sim-add-samples" class="sim-form" data-family="${esc(f.id)}">
                             <input type="file" name="files" multiple required>
                             <div data-sim-vt-slot></div>
-                            <button class="sim-btn primary" type="submit"><i class="fa-solid fa-upload"></i> Analyse and add</button>
+                            <button class="sim-btn primary" type="submit"><span class="material-symbols-outlined" aria-hidden="true">upload</span> Analyse and add</button>
                         </form>
                         <div id="sim-ingest-progress" class="sim-progress"></div>
                         <h3>Samples (${(f.samples || []).length})</h3>
@@ -233,11 +236,11 @@
         for (const f of input.files) body.append('files', f, f.name);
         body.append('use_vt', e.target.querySelector('input[type=checkbox]')?.checked ? 'true' : 'false');
         const progress = $('sim-ingest-progress');
-        progress.textContent = 'Uploading…';
+        MantisUtils.showProgress(progress, { label: 'Uploading' });
         try {
             const started = await api(`/api/similarity/families/${encodeURIComponent(famId)}/samples`, { method: 'POST', body });
             const job = await waitForJob(started.job_id, (j) => {
-                if (progress) progress.textContent = j.message || 'Analysing…';
+                if (progress) MantisUtils.showProgress(progress, { label: j.message || 'Analysing' });
             });
             if (job.status === 'failed' || job.status === 'error') throw new Error(job.error || job.message || 'Analysis failed');
             notify(job.message || 'Samples added');
@@ -253,11 +256,11 @@
         setPane(shell(`
             <section class="sim-two sim-compare-layout">
                 <div class="sim-card sim-compare-card">
-                    <div class="sim-compare-heading"><span class="sim-compare-icon"><i class="fa-solid fa-file-code"></i></span>
+                    <div class="sim-compare-heading"><span class="sim-compare-icon"><span class="material-symbols-outlined" aria-hidden="true">code</span></span>
                     <div><h2>Compare a sample</h2><p class="sim-muted">Analyse a file against saved malware family profiles.</p></div></div>
                     <form id="sim-compare-form" class="sim-form">
                         <label class="sim-file-picker" for="sim-compare-file">
-                            <i class="fa-solid fa-arrow-up-from-bracket"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">upload</span>
                             <span class="sim-file-text"><strong id="sim-selected-name">Choose a sample</strong>
                             <small id="sim-selected-hint">Select a binary from your computer</small></span>
                             <span class="sim-file-browse">Browse files</span>
@@ -265,7 +268,7 @@
                         <input id="sim-compare-file" class="sim-file-input" type="file" name="file" required>
                         <div data-sim-vt-slot class="sim-vt-slot"></div>
                         <div class="sim-compare-footer"><span>The uploaded file is deleted after analysis; only extracted features and results are saved.</span>
-                            <button class="sim-btn primary" type="submit" disabled><i class="fa-solid fa-scale-balanced"></i> Compare sample</button></div>
+                            <button class="sim-btn primary" type="submit" disabled><span class="material-symbols-outlined" aria-hidden="true">balance</span> Compare sample</button></div>
                     </form>
                     <div id="sim-compare-progress" class="sim-progress" role="status" aria-live="polite"></div>
                 </div>
@@ -300,7 +303,7 @@
                     <li class="sim-row" data-sim-comparison="${esc(c.id)}">
                         <span class="sim-row-main">${esc(c.file_name)}</span>${labelBadge(c.best_label)}
                         <span class="sim-muted">${when(c.created_at)}</span></li>`).join('')}</ul>`
-                : '<div id="sim-saved-list" class="sim-saved-empty"><i class="fa-solid fa-clock-rotate-left"></i><strong>No comparisons yet</strong><span>Compare a sample to save your first result here.</span></div>';
+                : '<div id="sim-saved-list" class="sim-saved-empty"><span class="material-symbols-outlined" aria-hidden="true">history</span><strong>No comparisons yet</strong><span>Compare a sample to save your first result here.</span></div>';
         } catch (err) {
             box.textContent = err.message;
         }
@@ -316,11 +319,11 @@
         body.append('file', input.files[0], input.files[0].name);
         body.append('use_vt', e.target.querySelector('input[type=checkbox]')?.checked ? 'true' : 'false');
         const progress = $('sim-compare-progress');
-        progress.textContent = 'Uploading…';
+        MantisUtils.showProgress(progress, { label: 'Uploading' });
         try {
             const started = await api('/api/similarity/compare', { method: 'POST', body });
             const job = await waitForJob(started.job_id, (j) => {
-                if (progress) progress.textContent = j.message || 'Analysing…';
+                if (progress) MantisUtils.showProgress(progress, { label: j.message || 'Analysing' });
             });
             if (job.status === 'failed' || job.status === 'error') throw new Error(job.error || job.message || 'Comparison failed');
             progress.textContent = '';
@@ -411,13 +414,13 @@
         activeTab = TABS.some(t => t[0] === tab) ? tab : 'similarity-dashboard';
         const pane = $('similarity-pane');
         if (pane) pane.style.display = 'flex';
-        setPane(shell(`<div class="sim-loading"><i class="fa-solid fa-circle-notch mantis-spin"></i> Loading…</div>`));
+        setPane(shell(`<div class="sim-loading"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading…</div>`));
         try {
             if (activeTab === 'similarity-dashboard') await renderDashboard();
             else if (activeTab === 'similarity-entities') await renderFamilies();
             else renderCompare();
         } catch (err) {
-            setPane(shell(`<div class="error-card"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(err.message)}</div>`));
+            setPane(shell(`<div class="error-card"><span class="material-symbols-outlined" aria-hidden="true">warning</span> ${esc(err.message)}</div>`));
         }
     }
 

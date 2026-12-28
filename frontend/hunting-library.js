@@ -3,25 +3,83 @@
     const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const cleanTitle=value=>String(value||'').replace(/^\s*[A-Za-z]{0,2}\d{1,3}(?:[.)]|[-–:])\s+/, '');
     const base=location.protocol==='file:'?'http://127.0.0.1:9999':location.origin;
-    let repos=[], items=[], facets={}, total=0, offset=0, selected=null, poll=null;
-    pane.innerHTML=`<div class="hl-layout"><header class="hl-hero"><div><div class="hl-kicker">THREAT INTELLIGENCE / HUNTING</div><h1>Threat Hunting Library</h1><p>Search original hunting queries from public GitHub repositories. Classification is labeled when inferred.</p></div><div class="hl-hero-actions"><button id="hl-open-converter" type="button" class="btn-secondary"><i class="fa-solid fa-arrow-right-arrow-left" aria-hidden="true"></i> Native Query Converter</button><button id="hl-sync-all" class="btn-primary">Sync all repositories</button></div></header>
-      <div class="hl-grid"><main><section class="hl-card hl-search"><div class="hl-search-line"><input id="hl-q" placeholder="Search query, malware, actor, behavior or ATT&CK ID" aria-label="Search queries"><button id="hl-search" class="btn-primary">Search</button></div>
-      <div class="hl-filters"><select id="hl-language" aria-label="Language"><option value="">All languages</option></select><select id="hl-platform" aria-label="Platform"><option value="">All platforms</option></select><select id="hl-category" aria-label="Category"><option value="">All categories</option></select><select id="hl-repo" aria-label="Repository"><option value="">All repositories</option></select></div></section>
-      <div class="hl-results-head"><span id="hl-count">Loading...</span><span>Original queries · GitHub attribution</span></div><div id="hl-results" class="hl-results"></div>
-      <div class="hl-pages"><button id="hl-prev" class="btn-secondary">Previous</button><span id="hl-page"></span><button id="hl-next" class="btn-secondary">Next</button></div></main>
-      <aside><section class="hl-card"><div class="hl-side-head"><h2>Repositories</h2><span id="hl-running"></span></div><div id="hl-repos"></div>
-      <form id="hl-add-form"><label for="hl-add">Add public repository</label><div><input id="hl-add" placeholder="owner/repo" required><button class="btn-secondary">Add</button></div></form><div id="hl-status" role="status"></div></section></aside></div>
-      <div id="hl-detail" class="hl-overlay" hidden><div class="hl-detail" role="dialog" aria-modal="true" aria-labelledby="hl-detail-title"><button id="hl-close" class="hl-close" type="button" aria-label="Close query details"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button><div id="hl-detail-content"></div></div></div>
-      <div id="hl-converter" class="hl-overlay" hidden><div class="hl-converter" role="dialog" aria-modal="true" aria-labelledby="hl-converter-title"><button id="hl-converter-close" type="button" class="hl-close" aria-label="Close converter"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button><header class="hl-converter-intro"><span class="hl-section-kicker">THREAT HUNTING LIBRARY</span><h2 id="hl-converter-title">Native Query Converter</h2><p>Translate a hunting query between SIEM and EDR platforms using MANTIS AI. Review the output against your own schema before running it.</p></header>
-      <div class="hl-converter-body"><div class="hl-converter-settings"><label for="hl-source">Source platform<select id="hl-source"><option value="">Select source platform</option></select></label><label for="hl-target">Target platform<select id="hl-target"><option value="">Select target platform</option></select></label></div>
-      <div class="hl-converter-editors"><label for="hl-native-input">Original query<textarea id="hl-native-input" spellcheck="false" placeholder="Paste a SIEM or EDR hunting query..."></textarea></label><label for="hl-native-output">Converted query<textarea id="hl-native-output" spellcheck="false" readonly placeholder="Converted query will appear here."></textarea></label></div>
-      <div id="hl-converter-status" role="status" aria-live="polite"></div><div class="hl-converter-actions"><button type="button" id="hl-copy-output" class="btn-secondary" disabled><i class="fa-regular fa-copy" aria-hidden="true"></i> Copy output</button><button type="button" id="hl-run-converter" class="btn-primary"><i class="fa-solid fa-arrow-right-arrow-left" aria-hidden="true"></i> Convert query</button></div></div></div></div></div>`;
+    const PAGE_SIZE=40;
+    const DEFAULT_TYPE='Hunting query';
+    const icon=name=>`<span class="material-symbols-outlined" aria-hidden="true">${name}</span>`;
+    let repos=[], items=[], selected=null, poll=null, page=1, searchTimer=null, searchSeq=0;
+    const selectedRepos=new Set(); // empty = all repositories
+    const tab=(id,glyph,label,active='')=>`<button type="button" class="sigma-nav-tab ${active}" data-hl-tab="${id}">${icon(glyph)} <span>${label}</span></button>`;
+    const filter=(id,aria,label)=>`<select class="sigma-filter-select" id="${id}" aria-label="${aria}"><option value="">${label}</option></select>`;
+    pane.innerHTML=`<header class="page-header"><div class="page-header-main"><div class="page-header-title-row"><span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="hunting-library" aria-hidden="true">target</span><h1 class="page-header-title">Threat Hunting Library</h1></div>
+        <p class="page-header-description">Search, inspect, and convert native hunting queries for SIEM and EDR platforms.</p></div>
+        <div class="page-header-actions"><button type="button" id="hl-sync-all" class="sigma-btn-sync">${icon('sync')} <span>Sync Repos</span></button></div></header>
+      <div class="sigma-header-nav"><div class="sigma-nav-tabs">${tab('explorer','checklist','Queries Explorer','active')}${tab('convert','swap_horiz','Convert Query')}${tab('manager','tune','Manager')}</div></div>
+      <div class="sigma-content-area">
+        <div id="hl-status" class="hd-alert" role="status" hidden></div>
+
+        <div class="sigma-view active" id="hl-view-explorer">
+          <div class="sigma-explorer-toolbar">
+            <div class="sigma-repos-filter-bar" id="hl-repo-pills"></div>
+            <div class="sigma-filters-inputs-row">
+              <div class="sigma-search-wrap">${icon('search')}<input id="hl-q" class="sigma-search-input" placeholder="Search query, title, malware, behavior, or ATT&CK ID..." aria-label="Search hunting queries"></div>
+              ${filter('hl-language','Format or language','All Formats')}${filter('hl-platform','Platform','All Platforms')}${filter('hl-category','Category','All Categories')}${filter('hl-framework','Framework','All Frameworks')}${filter('hl-entry-type','Entry type','All Types')}
+            </div>
+          </div>
+          <div id="hl-results" class="sigma-rules-grid hd-even-grid hd-grid-4"></div>
+          <div class="sigma-pagination-bar" id="hl-pagination" style="display:none"><span class="sigma-pagination-info"></span><div class="sigma-pagination-controls"></div></div>
+        </div>
+
+        <div class="sigma-view" id="hl-view-convert">
+          <div class="sigma-convert-header-bar" id="hl-convert-bar">
+            <div class="hd-convert-fields">
+              <label for="hl-source">From <select id="hl-source" class="sigma-filter-select"><option value="">Select source platform</option></select></label>
+              <label for="hl-target">To <select id="hl-target" class="sigma-filter-select"><option value="">Select target platform</option></select></label>
+            </div>
+            <button type="button" id="hl-run-converter" class="sigma-btn-primary">${icon('swap_horiz')} Convert Query</button>
+          </div>
+          <div id="hl-converter-status" class="hd-alert" role="status" aria-live="polite" hidden></div>
+          <div class="sigma-convert-workspace">
+            <div class="sigma-convert-pane"><div class="sigma-pane-bar"><label class="sigma-pane-title" for="hl-native-input">Original Query</label></div>
+              <textarea id="hl-native-input" class="sigma-editor-area" spellcheck="false" placeholder="Paste a SIEM or EDR hunting query, or open one from Queries Explorer..."></textarea></div>
+            <div class="sigma-convert-pane"><div class="sigma-pane-bar"><label class="sigma-pane-title" for="hl-native-output">Converted Query</label><button type="button" id="hl-copy-output" class="sigma-btn-secondary" disabled>${icon('content_copy')} Copy</button></div>
+              <textarea id="hl-native-output" class="sigma-editor-area" spellcheck="false" readonly placeholder="The converted query appears here. Check fields and syntax against your own environment before running it."></textarea></div>
+          </div>
+        </div>
+
+        <div class="sigma-view" id="hl-view-manager">
+          <div class="sigma-panel sgm-panel">
+            <div class="sigma-panel-header sgm-head"><h3>${icon('database')} Query Repositories</h3><span id="hl-running" class="hd-muted"></span></div>
+            <form id="hl-add-form" class="sgm-add-form"><input id="hl-add" placeholder="owner/repo or public GitHub URL" aria-label="Add public repository" required><button class="sigma-btn-primary">${icon('add')} Add Repository</button></form>
+            <div id="hl-repos" class="sgm-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="hl-detail"><div class="sigma-modal-box" role="dialog" aria-modal="true" aria-labelledby="hl-detail-title">
+        <div class="sigma-modal-topbar"><div class="sigma-modal-topbar-left"><span class="material-symbols-outlined" style="color:#FFCC00" aria-hidden="true">target</span><h3 id="hl-detail-title"></h3><span id="hl-detail-language" class="sigma-badge status"></span></div>
+          <button id="hl-close" class="sigma-btn-close-modal" type="button" title="Close" aria-label="Close query details">${icon('close')}</button></div>
+        <div class="sigma-modal-split-body"><aside class="sigma-modal-left-meta dark-scroll" id="hl-detail-meta"></aside>
+          <div class="sigma-modal-right-code"><div class="sigma-code-toolbar"><span class="hd-code-label">${icon('code')} <span id="hl-code-label"></span></span>
+            <div class="hd-pane-actions"><button id="hl-copy" type="button" class="sigma-btn-secondary">${icon('content_copy')} Copy</button><button id="hl-case" type="button" class="sigma-btn-secondary">${icon('add')} Add to Case</button><button id="hl-convert" type="button" class="sigma-btn-secondary">${icon('swap_horiz')} Convert Query</button></div></div>
+            <div class="sigma-modal-code-stack"><pre class="sigma-modal-code-pre dark-scroll" tabindex="0"><code id="hl-code"></code></pre></div></div></div>
+      </div></div>`;
     const $=id=>document.getElementById(id);
     async function api(path, options){const res=await fetch(base+'/api/hunting-library'+path,options);let data;try{data=await res.json()}catch(_){throw Error('Invalid server response')}if(!res.ok)throw Error(data.detail||`HTTP ${res.status}`);return data}
     const post=(path,body={})=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const setStatus=(msg,error=false)=>{$('hl-status').textContent=msg;$('hl-status').classList.toggle('hl-error',error)};
-    let platforms=[], converterReturnFocus=null, converterGeneration=0;
-    const converterStatus=(msg,error=false)=>{const status=$('hl-converter-status');status.textContent=msg;status.classList.toggle('hl-error',error)};
+    const showMessage=(id,msg,kind)=>{const box=$(id);box.textContent=msg;box.className='hd-alert '+kind;box.hidden=!msg};
+    const setStatus=(msg,error=false)=>showMessage('hl-status',msg,error?'error':'info');
+    const converterStatus=(msg,kind='info')=>showMessage('hl-converter-status',msg,kind===true?'error':kind);
+    let platforms=[], converterGeneration=0;
+
+    function showTab(id){
+        pane.querySelectorAll('[data-hl-tab]').forEach(b=>b.classList.toggle('active',b.dataset.hlTab===id));
+        pane.querySelectorAll('.sigma-view').forEach(v=>v.classList.toggle('active',v.id==='hl-view-'+id));
+        window.dispatchEvent(new Event('mantis:subtab'));
+        if(id==='convert'){window.MantisAIGate?.refresh();if(!platforms.length)loadConverterOptions()}
+        if(id==='manager')loadRepos();
+    }
+    pane.querySelectorAll('[data-hl-tab]').forEach(b=>b.onclick=()=>showTab(b.dataset.hlTab));
+
     function inferSource(language,platform){
         const lang=String(language||'').toUpperCase(), name=String(platform||'');
         if(/Splunk/i.test(name)||lang==='SPL')return 'splunk';
@@ -50,42 +108,22 @@
             }
         }catch(e){converterStatus(e.message,true)}
     }
-    async function openConverter(query='',language='',platform=''){
-        const generation=++converterGeneration;
-        converterReturnFocus=$('hl-detail').hidden?document.activeElement:
-            pane.querySelector('#hl-results [data-index="'+items.indexOf(selected)+'"]');
-        $('hl-detail').hidden=true;
-        $('hl-converter').hidden=false;
-        $('hl-native-input').value=query;
-        $('hl-native-output').value='';
-        $('hl-copy-output').disabled=true;
-        converterStatus('');
-        $('hl-source').value='';$('hl-target').value='';
-        $('hl-source').focus();
+    // Opens the Convert Query tab with a query from the library.
+    async function openConverter(query,language,platform){
+        const input=$('hl-native-input');
+        if(input.value.trim()&&input.value!==query&&!confirm('Replace the query currently in the converter?'))return;
+        closeDetail();
+        input.value=query;
+        invalidateConversion();
+        const generation=converterGeneration;
+        showTab('convert');
         await loadConverterOptions();
-        if($('hl-converter').hidden||generation!==converterGeneration)return;
+        if(generation!==converterGeneration)return;
         const candidate=inferSource(language,platform);
-        if(platforms.some(p=>p.id===candidate))$('hl-source').value=candidate;
-        $('hl-target').value=platforms.find(p=>p.id!==candidate)?.id||'';
-        if(query&&!candidate)converterStatus('Source platform is uncertain. Select the correct platform before converting.');
-        if(!query)$('hl-native-input').focus();
+        $('hl-source').value=platforms.some(p=>p.id===candidate)?candidate:'';
+        if(!$('hl-target').value||$('hl-target').value===candidate)$('hl-target').value=platforms.find(p=>p.id!==candidate)?.id||'';
+        if(platforms.length&&!candidate)converterStatus('Source platform is uncertain. Select the correct platform before converting.');
     }
-    function closeConverter(){
-        if($('hl-converter').hidden)return;
-        converterGeneration++;
-        $('hl-converter').hidden=true;
-        if(converterReturnFocus?.isConnected)converterReturnFocus.focus();
-    }
-    $('hl-open-converter').onclick=()=>openConverter();
-    $('hl-converter-close').onclick=closeConverter;
-    $('hl-converter').onclick=e=>{if(e.target===$('hl-converter'))closeConverter()};
-    $('hl-converter').onkeydown=e=>{
-        if(e.key==='Escape'){e.preventDefault();closeConverter();return}
-        if(e.key!=='Tab')return;
-        const controls=[...$('hl-converter').querySelectorAll('button:not([disabled]),select,input,textarea')];
-        if(e.shiftKey&&document.activeElement===controls[0]){e.preventDefault();controls.at(-1).focus()}
-        else if(!e.shiftKey&&document.activeElement===controls.at(-1)){e.preventDefault();controls[0].focus()}
-    };
     const invalidateConversion=()=>{converterGeneration++;$('hl-native-output').value='';$('hl-copy-output').disabled=true;converterStatus('')};
     $('hl-native-input').oninput=invalidateConversion;
     for(const id of ['hl-source','hl-target']){
@@ -95,94 +133,191 @@
         const query=$('hl-native-input').value,source=$('hl-source').value,target=$('hl-target').value;
         if(!query.trim()||!source||!target){converterStatus('Enter a query and select both platforms.',true);return}
         if(source===target){converterStatus('Choose a different target platform.',true);return}
-        const generation=converterGeneration,button=$('hl-run-converter');button.disabled=true;converterStatus('Converting query...');
+        const generation=converterGeneration,button=$('hl-run-converter');button.disabled=true;$('hl-native-output').value='';$('hl-copy-output').disabled=true;converterStatus('Converting query...');
         try{
             const data=await post('/convert',{query,source,target});
             if(generation!==converterGeneration)return;
             if(!data.revised_query)throw Error('Conversion returned no query');
             $('hl-native-output').value=data.revised_query;
             $('hl-copy-output').disabled=false;
-            converterStatus('Conversion complete. Verify fields and syntax against your environment.');
-        }catch(e){if(generation===converterGeneration)converterStatus(e.message,true)}finally{button.disabled=false}
+            converterStatus('Conversion complete. Verify fields and syntax against your environment.','ok');
+        }catch(e){if(generation===converterGeneration)converterStatus(e.message,true)}finally{button.disabled=false;window.MantisAIGate?.refresh()}
     };
     $('hl-copy-output').onclick=async()=>{
-        try{await navigator.clipboard.writeText($('hl-native-output').value);converterStatus('Converted query copied.')}
+        try{await navigator.clipboard.writeText($('hl-native-output').value);converterStatus('Converted query copied.','ok')}
         catch(e){converterStatus('Copy failed: '+e.message,true)}
     };
+    const openHistory=new Map(); // repository -> history rows shown in the Manager
+
+    function repoRow(r){
+        const facts=[r.license||'License unknown',r.subpath?'/'+r.subpath:'',r.pinned_ref?'pinned to '+r.pinned_ref.slice(0,8):'',r.state==='complete'&&r.last_sync?'synced '+r.last_sync.slice(0,10):r.state].filter(Boolean).map(esc).join(' · ');
+        const history=openHistory.get(r.name);
+        return `<div data-repo="${esc(r.name)}"><div class="sgm-row">
+            <div class="sgm-row-main"><div class="sgm-row-title"><a href="https://github.com/${esc(r.name)}" target="_blank" rel="noopener noreferrer">${esc(r.name)}</a></div>
+              <div class="sgm-row-sub" title="${facts}">${facts}</div></div>
+            <span class="sgm-row-count">${Number(r.count||0).toLocaleString()} entries</span>
+            <div class="sgm-row-actions">
+              <button type="button" class="sgm-icon-btn" data-action="history" aria-expanded="${Boolean(history)}" title="Synchronization history" aria-label="Synchronization history for ${esc(r.name)}">${icon('history')}</button>
+              <button type="button" class="sgm-icon-btn" data-action="sync" title="Synchronize" aria-label="Synchronize ${esc(r.name)}" ${r.state==='running'?'disabled':''}><span class="material-symbols-outlined ${r.state==='running'?'mantis-spin':''}" aria-hidden="true">sync</span></button>
+              <button type="button" class="sgm-icon-btn danger" data-action="remove" title="Remove" aria-label="Remove ${esc(r.name)}">${icon('delete')}</button></div></div>
+            ${r.error?`<div class="hd-alert error">Last synchronization failed: ${esc(r.error)}</div>`:''}
+            ${history?`<div class="hd-history">${history.length?`<table><thead><tr><th>Finished</th><th>Result</th><th>Details</th></tr></thead><tbody>${history.map(h=>`<tr><td>${esc((h.finished||'').slice(0,16).replace('T',' '))}</td><td>${esc(h.state)}</td><td>${esc(h.detail)}</td></tr>`).join('')}</tbody></table>`:'No synchronization history yet.'}</div>`:''}</div>`;
+    }
+
     async function loadRepos(){
-        try { repos=await api('/repos');
-            $('hl-repos').innerHTML=repos.map(r=>`<div class="hl-repo" data-repo="${esc(r.name)}">
-                <div class="hl-repo-info"><strong>${esc(r.name)}</strong><small>${esc(r.license||'License unknown')} · ${esc(r.count)} source queries</small>
-                <small>${esc(r.state)}${r.last_sync?' · '+esc(r.last_sync.slice(0,10)):''}</small>
-                ${r.error?`<details class="hl-repo-error"><summary>Sync failed · view reason</summary><p>${esc(r.error)}</p></details>`:''}</div>
-                <div class="hl-repo-actions"><button data-action="sync" class="btn-secondary" title="Synchronize ${esc(r.name)}"><i class="fa-solid fa-rotate" aria-hidden="true"></i> Sync</button>
-                <button data-action="history" class="btn-secondary">History</button><button data-action="remove" class="btn-secondary" title="Remove ${esc(r.name)}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Remove</button></div></div>`).join('');
-            const select=$('hl-repo'),value=select.value;select.innerHTML='<option value="">All repositories</option>'+repos.map(r=>`<option value="${esc(r.name)}">${esc(r.name)}</option>`).join('');select.value=value;
-            const running=repos.some(r=>r.state==='running');$('hl-running').textContent=running?'Syncing…':'';
-            clearTimeout(poll);if(running)poll=setTimeout(async()=>{await loadRepos();await loadQueries()},4000);
+        try {
+            repos=await api('/repos');
+            $('hl-repos').innerHTML=repos.map(repoRow).join('')||'<div class="sgm-empty">No repositories. Add one above.</div>';
+            const names=new Set(repos.map(r=>r.name));
+            [...selectedRepos].forEach(n=>{if(!names.has(n))selectedRepos.delete(n)});
+            window.renderRepoFilter($('hl-repo-pills'),repos.map(r=>({id:r.name,name:r.name,count:r.count})),selectedRepos,restartSearch);
+            const busy=repos.filter(r=>r.state==='running').length;
+            $('hl-running').textContent=busy?`Synchronizing ${busy} ${busy===1?'repository':'repositories'}...`:'';
+            $('hl-sync-all').disabled=busy>0;
+            $('hl-sync-all').lastElementChild.textContent=busy?'Syncing...':'Sync Repos';
+            clearTimeout(poll);
+            if(busy)poll=setTimeout(async()=>{await loadRepos();await loadQueries(true)},4000);
+            else if(syncing){syncing=false;setStatus('')}
         }catch(e){setStatus(e.message,true)}
     }
-    function populate(id,values,label){const select=$(id),value=select.value;select.innerHTML=`<option value="">All ${label}</option>`+(values||[]).map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join('');select.value=value;}
-    async function loadQueries(){
-        const params=new URLSearchParams({q:$('hl-q').value.trim(),language:$('hl-language').value,platform:$('hl-platform').value,category:$('hl-category').value,repo:$('hl-repo').value,limit:'40',offset:String(offset)});
-        try {const data=await api('/queries?'+params);items=data.items;facets=data.facets;total=data.total;
-            populate('hl-language',facets.language,'languages');populate('hl-platform',facets.platform,'platforms');populate('hl-category',facets.category,'categories');
-            $('hl-count').textContent=`${total.toLocaleString()} unique queries`;$('hl-page').textContent=`${total?offset+1:0}–${Math.min(offset+40,total)} of ${total}`;
-            $('hl-prev').disabled=offset===0;$('hl-next').disabled=offset+40>=total;
-            $('hl-results').innerHTML=items.map((q,i)=>{const source=q.sources[0]||{};return `<article class="hl-item" data-index="${i}" tabindex="0"><div class="hl-item-top"><span class="hl-language">${esc(q.language)}</span><span>${esc(q.platform)}</span></div><h3>${esc(cleanTitle(source.title)||'Untitled query')}</h3><p>${esc(source.description||q.query.slice(0,180))}</p><div class="hl-item-foot"><span>${esc(q.category)}</span><span>${q.sources.length} source${q.sources.length!==1?'s':''}</span></div></article>`}).join('')||'<div class="hl-empty">No queries found. Synchronize a repository or adjust the filters.</div>';
-        }catch(e){$('hl-results').innerHTML=`<div class="hl-empty">${esc(e.message)}</div>`}
+    let syncing=false;
+
+    function populate(id,values,label){
+        const select=$(id),value=select.value;
+        select.replaceChildren(new Option(label,''),...(values||[]).map(v=>new Option(v,v)));
+        select.value=value;
     }
-    function detail(index) {
-        selected=items[index]; if(!selected)return;
-        const q=selected, src=q.sources[0]||{}, count=q.sources.length;
-        const meta=(label,value,basis)=>
-            "<div class='hl-meta-item'><span class='hl-meta-label'>"+label+"</span><strong>"+esc(value||'Not specified')+"</strong><span class='hl-basis "+(basis==='verified'?'hl-basis-verified':basis==='inferred'?'hl-basis-inferred':'')+"'>"+(basis==='verified'?'From source':basis==='inferred'?'Inferred':'Unspecified')+"</span></div>";
+
+    const allMitre=q=>[...new Set(q.sources.flatMap(s=>s.mitre||[]))];
+
+    function queryCard(q,i){
+        const source=q.sources[0]||{}, type=q.entry_type||DEFAULT_TYPE, extra=q.sources.length-1;
+        const title=cleanTitle(source.title)||'Untitled entry', desc=(source.description||'').trim();
+        // Entries are hunting queries unless labelled otherwise.
+        const tags=[type===DEFAULT_TYPE?'':type,q.framework,...allMitre(q).slice(0,3)].filter(Boolean);
+        return `<article class="sigma-rule-card" data-index="${i}"><div>
+            <div class="sigma-card-top"><h4 class="sigma-rule-card-title" title="${esc(title)}">${esc(title)}</h4><div class="sigma-card-badges"><span class="sigma-badge status">${esc(q.language)}</span></div></div>
+            <p class="sigma-rule-card-desc ${desc?'':'hd-mono'}">${esc(desc||q.query.slice(0,180))}</p>
+            <div class="sigma-card-meta-row"><span class="sigma-card-logsource">${icon('desktop_windows')} ${esc(q.platform||'Platform not specified')}</span><span class="sigma-card-logsource">${esc(q.category||'Uncategorized')}</span></div>
+            ${tags.length?`<div class="sigma-card-tags">${tags.map(t=>`<span class="sigma-card-tag">${esc(t)}</span>`).join('')}</div>`:''}</div>
+            <div class="sigma-card-footer"><span class="hd-clip" title="${esc(q.sources.map(s=>s.repo).join(', '))}">${icon('layers')} ${esc(source.repo||'Unknown source')}${extra>0?` +${extra}`:''}</span>
+            <button type="button" class="sigma-card-inspect-btn" title="Inspect query" aria-label="Inspect ${esc(title)}">${icon('arrow_forward')}</button></div></article>`;
+    }
+
+    const empty=(glyph,title,text)=>`<div class="hd-empty">${icon(glyph)}<h3>${title}</h3><p>${esc(text)}</p></div>`;
+    const restartSearch=()=>{page=1;return loadQueries()};
+
+    async function loadQueries(silent=false){
+        const seq=++searchSeq;
+        if(!silent&&!items.length)$('hl-results').innerHTML='<div class="hd-empty"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span><p>Loading queries...</p></div>';
+        const params=new URLSearchParams({
+            q:$('hl-q').value.trim(),
+            language:$('hl-language').value,
+            platform:$('hl-platform').value,
+            framework:$('hl-framework').value,
+            entry_type:$('hl-entry-type').value,
+            category:$('hl-category').value,
+            repo:[...selectedRepos].join(','),
+            limit:String(PAGE_SIZE),
+            offset:String((page-1)*PAGE_SIZE),
+        });
+        let total=0;
+        try {
+            const data=await api('/queries?'+params);
+            if(seq!==searchSeq)return;
+            ({items,total}=data);
+            populate('hl-language',data.facets.language,'All Formats');
+            populate('hl-platform',data.facets.platform,'All Platforms');
+            populate('hl-framework',data.facets.framework,'All Frameworks');
+            populate('hl-entry-type',data.facets.entry_type,'All Types');
+            populate('hl-category',data.facets.category,'All Categories');
+            $('hl-results').innerHTML=items.map(queryCard).join('')||empty('folder_open','No Queries Found','Adjust the search or filters, or synchronize a repository in Manager.');
+        }catch(e){
+            if(seq!==searchSeq)return;
+            items=[];
+            $('hl-results').innerHTML=empty('error','Search Failed',e.message);
+        }
+        window.renderPager($('hl-pagination'),{page,pageSize:PAGE_SIZE,total,noun:'unique entries',onGo:p=>{page=p;loadQueries();pane.scrollTop=0}});
+    }
+
+    function detail(index){
+        const q=selected=items[index]; if(!q)return;
+        const src=q.sources[0]||{}, type=q.entry_type||DEFAULT_TYPE, isReference=type==='Reference resource';
+        const refs=[...new Set(q.sources.flatMap(s=>s.references||[]).filter(u=>/^https?:\/\//i.test(u)))];
+        const section=(label,html)=>`<div class="sigma-meta-section"><div class="sigma-meta-label">${label}</div><div class="sigma-meta-val">${html}</div></div>`;
+        const basis={verified:'from source',inferred:'inferred'};
+        const fact=(label,value,from)=>section(label,esc(value||'Not specified')+(value&&basis[from]?` <span class="hd-muted">(${basis[from]})</span>`:''));
+        const tags=list=>`<div class="sigma-card-tags">${list.map(t=>`<span class="sigma-card-tag">${esc(t)}</span>`).join('')}</div>`;
+        const link=(url,text)=>`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
         const sources=q.sources.map(s=>{
-            const safe=/^https:\/\/github\.com\//i.test(s.url||'')?s.url:'';
-            const title=esc(s.repo)+' / '+esc(s.path);
-            return "<div class='hl-source'><div class='hl-source-title'><i class='fa-brands fa-github' aria-hidden='true'></i>"+
-                (safe?"<a href='"+esc(safe)+"' target='_blank' rel='noopener noreferrer'>"+title+" <i class='fa-solid fa-arrow-up-right-from-square' aria-hidden='true'></i></a>":"<span>"+title+"</span>")+
-                "</div><div class='hl-source-facts'>"+(s.author?"<span>Author: "+esc(s.author)+"</span>":'')+
-                (s.updated?"<span>Repository updated "+esc(s.updated.slice(0,10))+"</span>":'')+
-                ((s.mitre||[]).length?"<span>ATT&CK: "+s.mitre.map(esc).join(', ')+"</span>":'')+
-                (s.tags?"<span>Tags: "+esc(s.tags)+"</span>":'')+"</div></div>";
+            const facts=[s.author&&'Author: '+s.author,s.updated&&'Repository updated '+s.updated.slice(0,10),'License: '+(repos.find(r=>r.name===s.repo)?.license||'unknown'),s.tags&&'Tags: '+s.tags].filter(Boolean);
+            return `<div class="hd-source"><strong>${esc(s.repo)}</strong><div class="hd-mono">${/^https:\/\/github\.com\//i.test(s.url||'')?link(s.url,s.path):esc(s.path)}</div>${facts.map(f=>`<div class="hd-muted">${esc(f)}</div>`).join('')}</div>`;
         }).join('');
-        $('hl-detail-content').innerHTML=
-            "<div class='hl-detail-intro'><div class='hl-detail-eyebrow'><span class='hl-language'>"+esc(q.language)+"</span><span class='hl-detail-separator'></span><span>Hunting query</span><span class='hl-detail-separator'></span><span>"+count+" source"+(count===1?'':'s')+"</span></div>"+
-            "<h2 id='hl-detail-title'>"+esc(cleanTitle(src.title)||'Untitled query')+"</h2>"+(src.description?"<p>"+esc(src.description)+"</p>":'')+"</div>"+
-            "<div class='hl-meta'>"+meta('Platform',q.platform,q.platform_basis)+meta('Category',q.category,q.category_basis)+meta('Required telemetry',q.telemetry,q.telemetry_basis)+"</div>"+
-            "<section class='hl-query-section' aria-label='Original query'><div class='hl-code-head'><div><span class='hl-section-kicker'>ORIGINAL QUERY</span><h3>Source query</h3></div><div class='hl-query-actions'><button id='hl-copy' type='button' class='btn-secondary'><i class='fa-regular fa-copy' aria-hidden='true'></i> Copy query</button><button id='hl-convert' type='button' class='btn-primary'><i class='fa-solid fa-arrow-right-arrow-left' aria-hidden='true'></i> Convert query</button></div></div><pre class='hl-query-code'><code id='hl-code'></code></pre></section>"+
-            "<section class='hl-attribution' aria-label='Sources and attribution'><div class='hl-attribution-head'><span class='hl-section-kicker'>PROVENANCE</span><h3>Sources and attribution <span>"+count+"</span></h3></div><div class='hl-sources'>"+sources+"</div></section>";
-        $('hl-code').textContent=q.query;
-        if(window.hljs){try{window.hljs.highlightElement($('hl-code'))}catch(_){}}
-        $('hl-detail').hidden=false;
+        $('hl-detail-title').textContent=cleanTitle(src.title)||'Untitled entry';
+        $('hl-detail-language').textContent=q.language;
+        $('hl-detail-meta').innerHTML=(src.description?section('Description',esc(src.description)):'')
+            +fact('Platform',q.platform,q.platform_basis)+fact('Category',q.category,q.category_basis)
+            +section('Entry Type',esc(type))+(q.framework?section('Framework',esc(q.framework)):'')
+            +fact('Required Telemetry',q.telemetry,q.telemetry_basis)
+            +(allMitre(q).length?section('ATT&amp;CK',tags(allMitre(q))):'')
+            +section(`Source Attribution (${q.sources.length})`,sources)
+            +(refs.length?section('References',`<div class="hd-links">${refs.map(u=>link(u,u)).join('')}</div>`):'');
+        $('hl-code-label').textContent=isReference?'REFERENCE SUMMARY':'QUERY SOURCE';
+        const code=$('hl-code');
+        code.className='';
+        delete code.dataset.highlighted;
+        code.textContent=q.query;
+        if(!isReference&&window.hljs){try{window.hljs.highlightElement(code)}catch(_){ /* plain text is still readable */ }}
+        $('hl-convert').style.display=isReference?'none':'';
+        $('hl-detail').classList.add('active');
+        code.parentElement.scrollTop=0;
+        $('hl-detail-meta').scrollTop=0;
         $('hl-close').focus();
-        $('hl-copy').onclick=async()=>{
-            const button=$('hl-copy');
-            try {
-                await navigator.clipboard.writeText(q.query);
-                button.innerHTML="<i class='fa-solid fa-check' aria-hidden='true'></i> Copied";
-                setTimeout(()=>{if(button.isConnected)button.innerHTML="<i class='fa-regular fa-copy' aria-hidden='true'></i> Copy query"},1800);
-            } catch(_) { button.textContent='Copy failed'; }
-        };
-        $('hl-convert').onclick=()=>openConverter(q.query,q.language,q.platform);
+        window.MantisAIGate?.apply();
     }
+    function closeDetail(){
+        if(!$('hl-detail').classList.contains('active'))return;
+        $('hl-detail').classList.remove('active');
+        pane.querySelector(`#hl-results [data-index="${items.indexOf(selected)}"] button`)?.focus();
+    }
+    $('hl-copy').onclick=async()=>{
+        const label=$('hl-copy').lastChild;
+        try{await navigator.clipboard.writeText(selected.query);label.textContent=' Copied'}catch(_){label.textContent=' Copy failed'}
+        setTimeout(()=>{label.textContent=' Copy'},1800);
+    };
+    $('hl-case').onclick=()=>{
+        const q=selected,s=q.sources[0]||{},T=window.CaseTools,title=$('hl-detail-title').textContent;
+        T.addToCase({open:'evidence',onOpen:closeDetail,items:[T.evidenceItem({kind:'detection_rule',title,source:`Threat Hunting Library, ${s.repo||'unknown source'}`,record_id:`hunting:${s.repo||''}/${s.path||title}`,url:s.url,snapshot:Object.fromEntries(Object.entries({description:s.description,language:q.language,platform:q.platform,query:q.query}).filter(([,v])=>v))})]});
+    };
+    $('hl-convert').onclick=()=>openConverter(selected.query,selected.language,selected.platform);
     $('hl-results').onclick=e=>{const card=e.target.closest('[data-index]');if(card)detail(Number(card.dataset.index))};
-    $('hl-results').onkeydown=e=>{if(e.key==='Enter'){const card=e.target.closest('[data-index]');if(card)detail(Number(card.dataset.index))}};
-    const closeDetail=()=>{if($('hl-detail').hidden)return;$('hl-detail').hidden=true;const card=pane.querySelector('#hl-results [data-index="'+items.indexOf(selected)+'"]');card?.focus()};
     $('hl-close').onclick=closeDetail;
     $('hl-detail').onclick=e=>{if(e.target===$('hl-detail'))closeDetail()};
-    $('hl-detail').onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();closeDetail()}if(e.key==='Tab'){const controls=[$('hl-close'),$('hl-copy'),$('hl-convert')].filter(Boolean);if(e.shiftKey&&document.activeElement===controls[0]){e.preventDefault();controls.at(-1).focus()}else if(!e.shiftKey&&document.activeElement===controls.at(-1)){e.preventDefault();controls[0].focus()}}};
-    $('hl-search').onclick=()=>{offset=0;loadQueries()};$('hl-q').onkeydown=e=>{if(e.key==='Enter'){offset=0;loadQueries()}};
-    ['hl-language','hl-platform','hl-category','hl-repo'].forEach(id=>$(id).onchange=()=>{offset=0;loadQueries()});
-    $('hl-prev').onclick=()=>{offset=Math.max(0,offset-40);loadQueries()};$('hl-next').onclick=()=>{offset+=40;loadQueries()};
-    $('hl-add-form').onsubmit=async e=>{e.preventDefault();try{const data=await post('/repos',{repo:$('hl-add').value});$('hl-add').value='';await loadRepos();await post('/repos/'+data.repo+'/sync');window.showStartupProgress?.();setStatus('Repository added; synchronization started.');await loadRepos()}catch(err){setStatus(err.message,true)}};
-    $('hl-sync-all').onclick=async()=>{try{await post('/sync');window.showStartupProgress?.();setStatus('Synchronization started.');await loadRepos()}catch(e){setStatus(e.message,true)}};
-    $('hl-repos').onclick=async e=>{const btn=e.target.closest('[data-action]');if(!btn)return;const repo=btn.closest('[data-repo]').dataset.repo;
-        try{if(btn.dataset.action==='remove'){if(!confirm(`Remove ${repo} and its source references?`))return;await api('/repos/'+repo,{method:'DELETE'});await loadQueries()}
-            else if(btn.dataset.action==='sync'){await post('/repos/'+repo+'/sync');window.showStartupProgress?.();setStatus(`Synchronizing ${repo}...`)}
-            else{const rows=await api('/repos/'+repo+'/history');setStatus(rows.length?rows.map(r=>`${r.finished.slice(0,16)} ${r.state}: ${r.detail}`).join(' | '):'No sync history yet.')}
-            await loadRepos();}catch(err){setStatus(err.message,true)}
+    $('hl-detail').onkeydown=e=>{
+        if(e.key==='Escape'){e.preventDefault();closeDetail();return}
+        if(e.key!=='Tab')return;
+        const controls=[...$('hl-detail').querySelectorAll('button:not([disabled]),a[href],[tabindex="0"]')].filter(x=>x.offsetParent);
+        if(e.shiftKey&&document.activeElement===controls[0]){e.preventDefault();controls.at(-1).focus()}
+        else if(!e.shiftKey&&document.activeElement===controls.at(-1)){e.preventDefault();controls[0].focus()}
     };
+    $('hl-q').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(restartSearch,300)};
+    $('hl-q').onkeydown=e=>{if(e.key==='Enter'){clearTimeout(searchTimer);restartSearch()}};
+    ['hl-language','hl-platform','hl-framework','hl-entry-type','hl-category'].forEach(id=>$(id).onchange=restartSearch);
+
+    const startedSync=async msg=>{syncing=true;window.showStartupProgress?.();setStatus(msg);await loadRepos()};
+    $('hl-add-form').onsubmit=async e=>{e.preventDefault();try{const data=await post('/repos',{repo:$('hl-add').value});$('hl-add').value='';await post('/repos/'+data.repo+'/sync');await startedSync(`${data.repo} added. Synchronization started.`)}catch(err){setStatus(err.message,true);loadRepos()}};
+    $('hl-sync-all').onclick=async()=>{try{await post('/sync');await startedSync('Synchronization started.')}catch(e){setStatus(e.message,true)}};
+    $('hl-repos').onclick=async e=>{
+        const btn=e.target.closest('[data-action]');if(!btn)return;
+        const repo=btn.closest('[data-repo]').dataset.repo;
+        try{
+            if(btn.dataset.action==='remove'){
+                if(!confirm(`Remove ${repo} and its source references?`))return;
+                await api('/repos/'+repo,{method:'DELETE'});openHistory.delete(repo);setStatus(`${repo} removed.`);await loadRepos();await restartSearch();
+            }else if(btn.dataset.action==='sync'){await post('/repos/'+repo+'/sync');await startedSync(`Synchronizing ${repo}...`)}
+            else{if(!openHistory.delete(repo))openHistory.set(repo,await api('/repos/'+repo+'/history'));await loadRepos()}
+        }catch(err){setStatus(err.message,true)}
+    };
+    window.MantisAIGate?.apply();
     window.initHuntingLibrary=async()=>{await loadRepos();await loadQueries()};
 })();

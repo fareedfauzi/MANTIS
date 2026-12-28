@@ -3,6 +3,7 @@ uvicorn
 requests
 pydantic
 python-multipart
+defusedxml>=0.7.1
 pyzipper
 feedparser
 yara-x

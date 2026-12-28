@@ -4,7 +4,7 @@ import json
 import logging
 import sqlite3
 import requests
-from feed_intel import KASPERSKY_FEEDS, connect, feed_sync_stages, init_db, kaspersky_token
+from feed_intel import BROKEN_FEEDS, KASPERSKY_FEEDS, SCHEMA_VERSION, _failure_text, connect, disabled_reason, failure_kind, feed_sync_stages, init_db, kaspersky_token
 
 logger = logging.getLogger("mantis.feed_manager")
 
@@ -61,12 +61,14 @@ def sync_catalog():
             if not itype:
                 continue
                 
+            known = BROKEN_FEEDS.get(fid)
+            broken = known[1] if known and known[0] == url else ""
             try:
                 # INSERT OR IGNORE, keeping enabled status if it already exists
                 cursor = conn.execute(
-                    "INSERT INTO feed_sources (id, name, type, source_url, enabled, is_dynamic, indicator_type, description) "
-                    "VALUES (?, ?, 'feed', ?, 1, 1, ?, ?)",
-                    (fid, name, url, itype, desc)
+                    "INSERT INTO feed_sources (id, name, type, source_url, enabled, is_dynamic, indicator_type, description, disabled_kind) "
+                    "VALUES (?, ?, 'feed', ?, ?, 1, ?, ?, ?)",
+                    (fid, name, url, 0 if broken else 1, itype, desc, broken)
                 )
                 if cursor.rowcount > 0:
                     added += 1
@@ -82,27 +84,61 @@ def sync_catalog():
             conn.close()
 
 def get_feed_list(tip_key: str = ""):
+    from datetime import datetime, timezone
+    from feed_intel import INTERVALS
     conn = connect()
     try:
         # Keep status polling read-only after the catalog's first initialization.
-        if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+        if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             init_db()
-        rows = conn.execute("SELECT id, name, source_url, enabled, status, record_count, is_dynamic, indicator_type, description, last_success, error FROM feed_sources ORDER BY is_dynamic ASC, name ASC").fetchall()
+        rows = conn.execute("SELECT id, name, source_url, enabled, status, record_count, is_dynamic, indicator_type, description, last_success, last_attempt, next_refresh, error, disabled_kind FROM feed_sources ORDER BY is_dynamic ASC, name ASC").fetchall()
     finally:
         conn.close()
     sources = [dict(row) for row in rows]
     stages = feed_sync_stages()
+    import phish_feeds
+    openphish = phish_feeds.permission()
     netapi_meta = {}
     try:
         import netapi_service
         netapi_meta = netapi_service.get_sync_status().get("feeds") or {}
     except Exception:
         netapi_meta = {}
+    now_ts = datetime.now(timezone.utc)
     for source in sources:
+        interval_s = int(INTERVALS.get(source["id"], 12 * 3600))
+        source["refresh_interval_seconds"] = interval_s
+        source["last_attempt"] = source.get("last_attempt") or ""
+        source["next_refresh"] = source.get("next_refresh") or ""
+        is_stale = False
+        if source.get("enabled") and source.get("last_success"):
+            try:
+                ls = datetime.fromisoformat(str(source["last_success"]).replace("Z", "+00:00"))
+                if ls.tzinfo is None:
+                    ls = ls.replace(tzinfo=timezone.utc)
+                is_stale = (now_ts - ls).total_seconds() > (2 * interval_s)
+            except Exception:
+                is_stale = False
+        source["is_stale"] = is_stale
+        source.update(problem=failure_kind(source), problem_text=_failure_text(source["error"]), disabled_reason=disabled_reason(source))
         if source["id"] in KASPERSKY_FEEDS:
             source["requires_tip_key"] = True
             if not kaspersky_token(tip_key):
-                source.update(enabled=0, status="not-configured", record_count=0, last_success="", error="")
+                source.update(enabled=0, status="not-configured", record_count=0, last_success="", error="", problem="", problem_text="", is_stale=False)
+        if phish_feeds.is_openphish_url(source["source_url"]):
+            source.update(
+                export_blocked=phish_feeds.LICENSE_NOTE,
+                license_note=phish_feeds.LICENSE_NOTE,
+                license_status="restricted",
+                license_notice=phish_feeds.LICENSE_NOTE,
+                permission_note="" if openphish["allowed"] else openphish["note"],
+            )
+        elif source.get("license_note"):
+            source["license_status"] = "stated"
+            source["license_notice"] = source["license_note"]
+        else:
+            source["license_status"] = "not_stated"
+            source["license_notice"] = "License not stated — verify upstream terms before redistributing."
         if source["id"] in netapi_meta:
             nm = netapi_meta[source["id"]]
             source["feed_updated_at"] = nm.get("feed_updated_at") or ""
@@ -180,7 +216,7 @@ def toggle_feed(fid: str, enabled: bool, tip_key: str = ""):
     init_db()
     conn = connect()
     try:
-        cursor = conn.execute("UPDATE feed_sources SET enabled = ? WHERE id = ?", (1 if enabled else 0, fid))
+        cursor = conn.execute("UPDATE feed_sources SET enabled = ?, disabled_kind = '' WHERE id = ?", (1 if enabled else 0, fid))
         conn.commit()
         if cursor.rowcount == 0:
             return {"ok": False, "reason": "Feed source not found"}

@@ -19,26 +19,29 @@ Leave the type on **Auto-detect** unless the value is ambiguous (for example, a 
 
 - **Search box**: the indicator. Press Enter or **Search**.
 - **Type selector**: Auto-detect, Hash, Domain, IP, URL, Keyword, Infra.
-- **Sources**: the provider list. Sources are grouped into free or local, and API-backed. Sources without a key show as not configured.
-- **Result cards**: one card per source, with reputation, detections, passive DNS, certificates, sightings, MISP context, and so on. Each card opens a drawer with the full record. Some details load lazily when you open them.
+- **Sources**: the provider list, grouped by category. Your selection is saved in the browser and does not change with the indicator type. Dimmed sources do not support the current type, and sources with a lock need an API key. The list closes when a search starts.
+- **Lookup summary**: the indicator, its type, and how many sources were selected, eligible, queried, with results, without records and failed. **Cancel Lookup** keeps what has already arrived. **Retry Failed Sources** asks only the sources that failed or were cancelled.
+- **Actions**: **Add to Case**, **Save Results** (JSON, with the state of every source and the [records that may leave MANTIS](ioc-providers.md#what-may-leave-mantis)) and **Copy Indicator**.
+- **Providers**: a list with search and the filters All Sources, With Results, No Records and Failed. Its order is fixed, and the open provider changes only when you choose another one.
+- **Result cards**: the records of the open provider, with the collection time. Some details load when you open them.
 - **Pivots**: values inside a card (a domain, IP, hash, certificate) can be clicked to run a new lookup.
 
 ## Tutorial: investigate a suspicious domain
 
 1. Open **IOC Intelligence -> IOC Search**.
 2. Type `example.com` and leave the type on Auto-detect.
-3. In **Sources**, keep the free sources (crt.sh, RIPEstat, ThreatMiner, OpenPhish) and add any keyed sources you configured, such as VirusTotal or URLScan.
+3. In **Sources**, keep the free sources (crt.sh, RIPEstat, OpenPhish) and add any keyed sources you configured, such as VirusTotal or URLScan.
 4. Click **Search**. Wait for the cards to fill in. A source that errors shows its message on its own card, so one failing provider does not stop the rest.
 5. Open the crt.sh card to see certificates. Click an IP in the passive DNS section to pivot to it.
 6. Open the **MANTIS AI** panel and choose **Recommend Pivots** to see ranked next steps. Suppressed pivots (placeholders, noisy shared infrastructure, duplicates) are listed with a reason.
-7. Use **Export** to download the results as JSON or CSV, or keep the page open and use **IOC Lookup History** to return to it later.
+7. Use **Save Results** to download the results as JSON, or keep the page open and use **IOC Lookup History** to return to it later.
 
 ## Tutorial: hash triage
 
 1. Enter a SHA-256 and search.
 2. Read the detection and sandbox cards first (VirusTotal, Hybrid Analysis, Triage, MalwareBazaar, if configured).
 3. Open the family or signature fields. A family name can be used as a keyword lookup, which shows related reports and Malware & Tools entries.
-4. If the sample is a real binary you want to study, open **Samples Downloader** or the **AI Binary Analysis Lab** (see [Samples Downloader](vt_bulk_downloader.md) and [AI Binary Analysis Lab](ai_binary_lab.md)).
+4. If the sample is a real binary you want to study, open **Sample Downloader** or the **AI Binary Analysis Lab** (see [Sample Downloader](vt_bulk_downloader.md) and [AI Binary Analysis Lab](ai_binary_lab.md)).
 
 ## Tutorial: keyword research
 
@@ -49,19 +52,34 @@ Leave the type on **Auto-detect** unless the value is ambiguous (for example, a 
 
 ## Sources
 
-Free and local sources need no key: crt.sh, RIPEstat, SANS ISC, OpenPhish, PhishStats, ThreatMiner, ORKL CTI, Malware.News, RansomLook.io, MISP Galaxy, the CTI article database, the PoC/KEV/OSV indexes, Common Crawl and Wayback lookups, and the Telegram and X local caches.
+Free and local sources need no key: crt.sh, RIPEstat, SANS ISC, OpenPhish, PhishStats, ORKL CTI, Malware.News, RansomLook.io, MISP Galaxy, the CTI article database, the PoC/KEV/OSV indexes, Common Crawl and Wayback lookups, and the Telegram and X local caches.
 
-API-backed sources need a key in **Settings -> API Keys**: VirusTotal, Abuse.ch (ThreatFox, MalwareBazaar, URLhaus, YARAify), AlienVault OTX, AbuseIPDB, URLScan.io, Hatching Triage, Hybrid Analysis, MalShare, Kaspersky TIP, Shodan, Censys, Silent Push, Driftnet, Validin, Pulsedive, FOFA, DNSDumpster, GreyNoise, LeakIX, ThreatBook, Ransomware.live PRO, GitHub, and Twitter/X via TwitterAPI.io.
+API-backed sources need a key in **Settings -> API Keys**: VirusTotal, Abuse.ch (ThreatFox, MalwareBazaar, URLhaus, YARAify), AlienVault OTX, AbuseIPDB, URLScan.io, Hatching Triage, Hybrid Analysis, MalShare, Kaspersky TIP, Shodan, Censys, Silent Push, Driftnet, Validin, Pulsedive, FOFA, DNSDumpster, GreyNoise, LeakIX, ThreatBook Community, Ransomware.live PRO, GitHub, and Twitter/X via TwitterAPI.io.
 
-A source with no key does not fail the search. It shows a "not configured" state on its card.
+A source with no key does not fail the search. It is locked in the source list and is not queried.
+
+**No records** means that the source answered and does not know the indicator. It does not show that the indicator is benign. Timeouts, rate limits and errors are listed under **Failed**, because the records of those sources are unknown. **API key rejected** means that the provider did not accept the key. **Access denied** means that the key works, but the plan or the account does not allow this lookup.
+
+**ThreatBook Community** supports IP addresses only, and needs the public IP address of the MANTIS server bound to its key.
+
+**Kaspersky TIP** loads Similar Files and Similar Domains only on a click, because Kaspersky needs up to three minutes. See [Kaspersky TIP](kaspersky-tip.md).
+
+**Reputation Feeds** searches local copies of the feeds and shows which feeds could answer. See [IOC Search Providers](ioc-providers.md) for the feed list and for what MANTIS uses from each provider.
 
 ## History
 
-**IOC Lookup History** keeps a local record of lookups, with filters for **All**, **Hash**, **Domain**, **IP**, **URL** and **Keyword**. Use **Clear History** to remove the local record. It also lists **AI Reports** you saved, so you can reopen or delete them.
+**IOC Lookup History** keeps the newest 50 lookups of each type in the browser profile. On a Team Server, history is therefore not shared between computers. Each account sees only its own lookups, but a person with access to the browser profile can read the others with developer tools.
+
+- The table shows how many of the queried sources completed, the collection status (Completed, Partial, Failed or Cancelled) and the time. Lookups from older versions show "Not recorded".
+- Search, type, date range, status, sorting and page stay as you left them when you return from a result.
+- Click a row or **View Results** to open the saved results. No provider is contacted. VirusTotal relations and article references that were not saved have a button to load them.
+- Saved Pulsedive lookups keep what the page shows, not the original answer. Contacts of a registration are left out.
+- **Run Again** starts a new lookup with the sources that are selected now. Every lookup is its own entry, so earlier results are kept. Retrying sources of a saved lookup also creates a new entry.
+- **Delete History Entry** and **Clear History** remove only saved lookups. Cases, the IOC Registry, evidence and settings are not changed.
 
 ## Data Feeds
 
-The built-in **Offensive AI Intelligence** source synchronizes aggregated AI-framework infrastructure and curated incident IOCs without an API key. IOC cards retain all framework/source associations, ASN and service context, campaigns, actors, research, and distinct publication/synchronization dates. Data Feeds provides manual refresh, enable/disable, snapshot deltas, statistics, and full CSV/JSON export. See [Offensive AI Intelligence](offensive-ai-intelligence.md).
+The built-in **AOF Intelligence** source (data from Offensive AI Intelligence) synchronizes aggregated AI-framework infrastructure and curated incident IOCs without an API key. IOC cards retain all framework/source associations, ASN and service context, campaigns, actors, research, and distinct publication/synchronization dates. Data Feeds provides manual refresh, enable/disable, snapshot deltas, statistics, and full CSV/JSON export. See [Offensive AI Intelligence](offensive-ai-intelligence.md).
 
 **Data Feeds** is the catalog of built-in threat sources (31 at last count, by type: hash, domain, IP, URL, infra, keyword). For each feed you can:
 
@@ -102,7 +120,7 @@ Under **API Key Configuration**, each keyed feed shows configured or not configu
 
 | Symptom | Likely cause |
 | --- | --- |
-| A card says "API key required" | Add the key in **Settings -> API Keys**. |
+| A provider says "API key required" | Add the key in **Settings -> API Keys**. |
 | Few results for a domain | Free passive sources cover limited data. Add a keyed source. |
-| A card says rate limited | The provider quota is used up for the day. Retry later or remove that source for this run. |
+| A provider says rate limited | The provider quota is used up for the day. Retry later or remove that source for this run. |
 | Keyword search is slow the first time | Local indexes load on first use. |

@@ -151,32 +151,22 @@
 
 
     function compactDomContext() {
-
-        if (typeof window.mantisGetState === 'function') return window.mantisGetState();
-
-        const title = document.getElementById('current-tab-title')?.textContent || '';
-
-        const active = document.querySelector('.nav-item.active')?.dataset.tab || '';
-
-        const visible = [...document.querySelectorAll('main [id$="-pane"], #results-container, #settings-view')]
-
-            .find(x => x.offsetParent !== null);
-
+        // Only mantisGetState knows which parts of a page must stay out of AI requests (data-ai-withheld).
+        // Without it nothing of the page content is read or sent.
+        try {
+            const context = typeof window.mantisGetState === 'function' ? window.mantisGetState() : null;
+            if (context && typeof context === 'object') return context;
+        } catch (e) {
+            console.warn('The page content was left out of the AI context.');
+        }
         return {
-
-            page: active,
-
-            title,
-
+            page: document.querySelector('.nav-item.active')?.dataset.tab || '',
+            title: document.getElementById('current-tab-title')?.textContent || '',
             query: { value: document.getElementById('ioc-input')?.value?.trim() || '' },
-
-            visible_text: (visible?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 6000)
-
+            context_meta: { page_content_omitted: true },
+            visible_text: ''
         };
-
     }
-
-
 
     function renderIntelligence(intelligence) {
 
@@ -742,57 +732,57 @@
 
     const NARRATIVE_SECTIONS = new Map([
 
-        ['assessment', { label: 'Assessment', icon: 'fa-scale-balanced', tone: 'assessment' }],
+        ['assessment', { label: 'Assessment', icon: 'balance', tone: 'assessment' }],
 
-        ['executive summary', { label: 'Executive Summary', icon: 'fa-file-lines', tone: 'summary' }],
+        ['executive summary', { label: 'Executive Summary', icon: 'article', tone: 'summary' }],
 
-        ['summary', { label: 'Summary', icon: 'fa-file-lines', tone: 'summary' }],
+        ['summary', { label: 'Summary', icon: 'article', tone: 'summary' }],
 
-        ['key findings', { label: 'Key Findings', icon: 'fa-list-check', tone: 'findings' }],
+        ['key findings', { label: 'Key Findings', icon: 'checklist', tone: 'findings' }],
 
-        ['observed facts', { label: 'Observed Facts', icon: 'fa-fingerprint', tone: 'facts' }],
+        ['observed facts', { label: 'Observed Facts', icon: 'fingerprint', tone: 'facts' }],
 
-        ['facts', { label: 'Observed Facts', icon: 'fa-fingerprint', tone: 'facts' }],
+        ['facts', { label: 'Observed Facts', icon: 'fingerprint', tone: 'facts' }],
 
-        ['provider claims', { label: 'Provider Claims', icon: 'fa-tower-broadcast', tone: 'claims' }],
+        ['provider claims', { label: 'Provider Claims', icon: 'cell_tower', tone: 'claims' }],
 
-        ['analytic inferences', { label: 'Analytic Inferences', icon: 'fa-brain', tone: 'inferences' }],
+        ['analytic inferences', { label: 'Analytic Inferences', icon: 'psychology', tone: 'inferences' }],
 
-        ['inferences', { label: 'Analytic Inferences', icon: 'fa-brain', tone: 'inferences' }],
+        ['inferences', { label: 'Analytic Inferences', icon: 'psychology', tone: 'inferences' }],
 
-        ['attribution assessment', { label: 'Attribution Assessment', icon: 'fa-user-secret', tone: 'attribution' }],
+        ['attribution assessment', { label: 'Attribution Assessment', icon: 'groups', tone: 'attribution' }],
 
-        ['attribution hypotheses', { label: 'Attribution Hypotheses', icon: 'fa-user-secret', tone: 'attribution' }],
+        ['attribution hypotheses', { label: 'Attribution Hypotheses', icon: 'groups', tone: 'attribution' }],
 
-        ['contradictions', { label: 'Contradictions', icon: 'fa-triangle-exclamation', tone: 'contradictions' }],
+        ['contradictions', { label: 'Contradictions', icon: 'warning', tone: 'contradictions' }],
 
-        ['noise / discarded leads', { label: 'Noise / Discarded Leads', icon: 'fa-filter-circle-xmark', tone: 'noise' }],
+        ['noise / discarded leads', { label: 'Noise / Discarded Leads', icon: 'filter_list_off', tone: 'noise' }],
 
-        ['noise/discarded leads', { label: 'Noise / Discarded Leads', icon: 'fa-filter-circle-xmark', tone: 'noise' }],
+        ['noise/discarded leads', { label: 'Noise / Discarded Leads', icon: 'filter_list_off', tone: 'noise' }],
 
-        ['discarded leads', { label: 'Noise / Discarded Leads', icon: 'fa-filter-circle-xmark', tone: 'noise' }],
+        ['discarded leads', { label: 'Noise / Discarded Leads', icon: 'filter_list_off', tone: 'noise' }],
 
-        ['confidence', { label: 'Confidence', icon: 'fa-signal', tone: 'confidence' }],
+        ['confidence', { label: 'Confidence', icon: 'signal_cellular_alt', tone: 'confidence' }],
 
-        ['caveats', { label: 'Caveats', icon: 'fa-circle-exclamation', tone: 'caveats' }],
+        ['caveats', { label: 'Caveats', icon: 'error', tone: 'caveats' }],
 
-        ['recommended passive pivots', { label: 'Recommended Passive Pivots', icon: 'fa-route', tone: 'pivots' }],
+        ['recommended passive pivots', { label: 'Recommended Passive Pivots', icon: 'alt_route', tone: 'pivots' }],
 
-        ['recommended pivots', { label: 'Recommended Passive Pivots', icon: 'fa-route', tone: 'pivots' }],
+        ['recommended pivots', { label: 'Recommended Passive Pivots', icon: 'alt_route', tone: 'pivots' }],
 
-        ['recommended next steps', { label: 'Recommended Next Steps', icon: 'fa-forward-step', tone: 'next' }],
+        ['recommended next steps', { label: 'Recommended Next Steps', icon: 'skip_next', tone: 'next' }],
 
-        ['next steps', { label: 'Recommended Next Steps', icon: 'fa-forward-step', tone: 'next' }],
+        ['next steps', { label: 'Recommended Next Steps', icon: 'skip_next', tone: 'next' }],
 
-        ['do not pivot on', { label: 'Do Not Pivot On', icon: 'fa-ban', tone: 'avoid' }],
+        ['do not pivot on', { label: 'Do Not Pivot On', icon: 'block', tone: 'avoid' }],
 
-        ['open questions', { label: 'Open Questions', icon: 'fa-circle-question', tone: 'questions' }],
+        ['open questions', { label: 'Open Questions', icon: 'help', tone: 'questions' }],
 
-        ['unresolved questions', { label: 'Open Questions', icon: 'fa-circle-question', tone: 'questions' }],
+        ['unresolved questions', { label: 'Open Questions', icon: 'help', tone: 'questions' }],
 
-        ['provenance', { label: 'Provenance', icon: 'fa-code-branch', tone: 'provenance' }],
+        ['provenance', { label: 'Provenance', icon: 'account_tree', tone: 'provenance' }],
 
-        ['reporting guidance', { label: 'Reporting Guidance', icon: 'fa-clipboard-check', tone: 'guidance' }]
+        ['reporting guidance', { label: 'Reporting Guidance', icon: 'assignment_turned_in', tone: 'guidance' }]
 
     ]);
 
@@ -836,7 +826,7 @@
 
         if (/^[A-Z][A-Za-z0-9 /&-]{2,}$/.test(cleaned) && !/[.!?]$/.test(cleaned) && cleaned.split(/\s+/).length <= 5) {
 
-            return { label: cleaned, icon: 'fa-layer-group', tone: 'generic' };
+            return { label: cleaned, icon: 'layers', tone: 'generic' };
 
         }
 
@@ -892,13 +882,13 @@
 
         const ensureSection = (title, meta = null) => {
 
-            const resolved = meta || sectionMeta(title) || { label: cleanNarrativeText(title).replace(/:$/, ''), icon: 'fa-layer-group', tone: 'generic' };
+            const resolved = meta || sectionMeta(title) || { label: cleanNarrativeText(title).replace(/:$/, ''), icon: 'layers', tone: 'generic' };
 
             currentSection = el('section', { class: `ai-narrative-section ai-section-${resolved.tone || 'generic'}` });
 
             const heading = el('div', { class: 'ai-narrative-heading' });
 
-            heading.innerHTML = `<i class="fa-solid ${resolved.icon || 'fa-layer-group'}"></i><span>${escapeHtml(resolved.label)}</span>`;
+            heading.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">${resolved.icon || 'layers'}</span><span>${escapeHtml(resolved.label)}</span>`;
 
             currentSection.appendChild(heading);
 
@@ -1018,7 +1008,7 @@
 
                 const head = el('div', { class: 'ai-action-head' });
 
-                head.innerHTML = `<i class="fa-solid fa-route"></i><span>${escapeHtml(label)}</span>`;
+                head.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">alt_route</span><span>${escapeHtml(label)}</span>`;
 
                 card.appendChild(head);
 
@@ -1026,7 +1016,7 @@
 
                 const btn = el('button', { class: 'btn-primary ai-run-action', 'data-action-id': id });
 
-                btn.innerHTML = '<i class="fa-solid fa-play"></i> Run';
+                btn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">play_arrow</span> Run';
 
                 card.appendChild(btn);
 
@@ -1142,13 +1132,13 @@
 
                 <div class="ai-case-buttons">
 
-                    <button type="button" id="ai-case-sync" class="btn-secondary"><i class="fa-solid fa-arrows-rotate"></i> Sync Case</button>
+                    <button type="button" id="ai-case-sync" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">sync</span> Sync Case</button>
 
-                    <button type="button" id="ai-case-step" class="btn-secondary" disabled><i class="fa-solid fa-route"></i> Next Step</button>
+                    <button type="button" id="ai-case-step" class="btn-secondary" disabled><span class="material-symbols-outlined" aria-hidden="true">alt_route</span> Next Step</button>
 
-                    <button type="button" id="ai-case-run-next" class="btn-secondary" disabled><i class="fa-solid fa-play"></i> Run Next</button>
+                    <button type="button" id="ai-case-run-next" class="btn-secondary" disabled><span class="material-symbols-outlined" aria-hidden="true">play_arrow</span> Run Next</button>
 
-                    <button type="button" id="ai-case-report" class="btn-secondary" disabled><i class="fa-solid fa-file-lines"></i> Case Report</button>
+                    <button type="button" id="ai-case-report" class="btn-secondary" disabled><span class="material-symbols-outlined" aria-hidden="true">article</span> Case Report</button>
 
                 </div>
 
@@ -1212,21 +1202,21 @@
 
             <div class="ai-case-buttons">
 
-                <button type="button" id="ai-case-sync" class="btn-secondary"><i class="fa-solid fa-arrows-rotate"></i> Sync Case</button>
+                <button type="button" id="ai-case-sync" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">sync</span> Sync Case</button>
 
-                <button type="button" id="ai-case-step" class="btn-secondary"><i class="fa-solid fa-route"></i> Next Step</button>
+                <button type="button" id="ai-case-step" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">alt_route</span> Next Step</button>
 
-                <button type="button" id="ai-case-run-next" class="btn-secondary"><i class="fa-solid fa-play"></i> Run Next</button>
+                <button type="button" id="ai-case-run-next" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">play_arrow</span> Run Next</button>
 
-                <button type="button" id="ai-case-assess" class="btn-secondary"><i class="fa-solid fa-scale-balanced"></i> Assess</button>
+                <button type="button" id="ai-case-assess" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">balance</span> Assess</button>
 
-                <button type="button" id="ai-case-report" class="btn-secondary"><i class="fa-solid fa-file-lines"></i> Report</button>
+                <button type="button" id="ai-case-report" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">article</span> Report</button>
 
-                <button type="button" id="ai-case-export-workspace" class="btn-secondary"><i class="fa-solid fa-box-archive"></i> Export AI Workspace</button>
+                <button type="button" id="ai-case-export-workspace" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">archive</span> Export AI Workspace</button>
 
-                <button type="button" id="ai-case-export" class="btn-secondary"><i class="fa-solid fa-download"></i> Export MD</button>
+                <button type="button" id="ai-case-export" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">download</span> Export MD</button>
 
-                <button type="button" id="ai-case-export-json" class="btn-secondary"><i class="fa-solid fa-code"></i> Export JSON</button>
+                <button type="button" id="ai-case-export-json" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">code</span> Export JSON</button>
 
             </div>
 
@@ -1260,7 +1250,7 @@
 
                 <div id="ai-case-related-content" style="padding: 0.5rem; text-align: center;">
 
-                    <button type="button" id="ai-case-load-related" class="btn-secondary"><i class="fa-solid fa-network-wired"></i> Find Related Cases</button>
+                    <button type="button" id="ai-case-load-related" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">lan</span> Find Related Cases</button>
 
                 </div>
 
@@ -1376,8 +1366,6 @@
 
             rwlive_key: input('rwlive-key', 'ioc_rwlive_key'),
 
-            cb_key: input('cb-key', 'ioc_cb_key'),
-
             ransomlook_key: input('ransomlook-key', 'ioc_ransomlook_key'),
 
             threatbook_key: local('ioc_threatbook_key'),
@@ -1404,7 +1392,6 @@
 
             dnsdumpster_key: local('ioc_dnsdumpster_key'),
 
-            twitter_key: local('ioc_twitter_key'),
 
             github_key: local('ioc_github_key'),
 
@@ -1532,7 +1519,7 @@
 
         if (!box) return;
 
-        box.innerHTML = '<div class="ai-case-empty"><i class="fa-solid fa-spinner fa-spin"></i> Loading...</div>';
+        box.innerHTML = '<div class="ai-case-empty"><span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Loading...</div>';
 
         try {
 
@@ -1640,7 +1627,7 @@
 
         const status = document.getElementById('ai-status');
 
-        if (status) status.textContent = state.settings?.available ? 'Ready' : 'Not configured';
+        if (status) status.textContent = availabilityLabel(state.settings, 'Ready');
 
     }
 
@@ -1656,7 +1643,13 @@
 
         const meta = ctx?.context_meta || {};
 
-        if (meta.omitted_raw_result || meta.backend_truncated || ctx?.truncated) {
+        if (meta.page_content_omitted) {
+            notice.style.display = 'block';
+            notice.textContent = 'AI context: the content of this page could not be read safely and is not sent. Reload MANTIS to try again.';
+        } else if (meta.page_withheld) {
+            notice.style.display = 'block';
+            notice.textContent = 'AI context: the content of this page stays in MANTIS and is not sent. The assistant cannot see it.';
+        } else if (meta.omitted_raw_result || meta.backend_truncated || ctx?.truncated) {
 
             const providers = meta.providers_in_snapshot !== undefined ? `${meta.providers_in_snapshot} provider snapshot(s)` : 'compact evidence snapshot';
 
@@ -1699,6 +1692,7 @@
         const prompt = text || '';
 
         if (!prompt.trim()) return;
+        if (window.MantisAIGate && !window.MantisAIGate.require(document.getElementById('ai-send'), 'MANTIS AI assistance')) return;
 
         updateContextNotice();
 
@@ -2232,7 +2226,7 @@
 
             button.disabled = true;
 
-            button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Comparing...';
+            button.innerHTML = '<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Comparing...';
 
         }
 
@@ -2284,7 +2278,7 @@
 
                 button.disabled = false;
 
-                button.innerHTML = oldHtml || '<i class="fa-solid fa-code-compare"></i> Compare Relationship';
+                button.innerHTML = oldHtml || '<span class="material-symbols-outlined" aria-hidden="true">compare_arrows</span> Compare Relationship';
 
             }
 
@@ -2338,7 +2332,7 @@
 
             button.disabled = true;
 
-            button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Assessing...';
+            button.innerHTML = '<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Assessing...';
 
         }
 
@@ -2394,7 +2388,7 @@
 
                 button.disabled = false;
 
-                button.innerHTML = oldHtml || '<i class="fa-solid fa-scale-balanced"></i> Assess Evidence';
+                button.innerHTML = oldHtml || '<span class="material-symbols-outlined" aria-hidden="true">balance</span> Assess Evidence';
 
             }
 
@@ -2724,11 +2718,11 @@
 
                 <div class="ai-evidence-value">${escapeHtml(item.type || '')}: ${escapeHtml(item.value || '')}</div>
 
-                <div class="ai-evidence-meta">Entities: ${escapeHtml((item.entities || []).join(' ↔ '))}</div>
+                <div class="ai-evidence-meta">Entities: ${(item.entities || []).map(escapeHtml).join(' <span class="material-symbols-outlined ms-xs" aria-hidden="true">compare_arrows</span> ')}</div>
 
                 <div class="ai-evidence-meta">Sources: ${escapeHtml(sources || 'MANTIS')}</div>
 
-                ${item.first_seen || item.last_seen ? `<div class="ai-evidence-meta">Time: ${escapeHtml(item.first_seen || '?')} → ${escapeHtml(item.last_seen || '?')}</div>` : ''}
+                ${item.first_seen || item.last_seen ? `<div class="ai-evidence-meta">Time: ${escapeHtml(item.first_seen || '?')} – ${escapeHtml(item.last_seen || '?')}</div>` : ''}
 
                 <div class="ai-evidence-actions">
 
@@ -2756,7 +2750,8 @@
 
         if (!runId) return;
 
-        const note = mark === 'false_positive' ? (prompt('Optional note for this evidence item:') || '') : '';
+        const note = mark === 'false_positive' ? prompt('Optional note for this evidence item:') : '';
+        if (note === null) return; // cancelled
 
         try {
 
@@ -2824,6 +2819,18 @@
 
     let settingsController = null;
 
+    // One source of truth: settings changes update every AI-gated control.
+    function publishAvailability(settings) {
+        if (settings?.availability) window.MantisAIGate?.set(settings.availability);
+        else window.MantisAIGate?.refresh();
+    }
+
+    function availabilityLabel(settings, readyLabel) {
+        const s = settings?.availability?.state;
+        if (s === 'available' || (!s && settings?.available)) return readyLabel;
+        return { disconnected: 'Disconnected', disabled: 'Disabled' }[s] || 'Not configured';
+    }
+
     // Purge any legacy insecure browser-storage backups of AI keys/settings
     try {
         localStorage.removeItem('mantis_ai_key');
@@ -2842,11 +2849,10 @@
             const status = document.getElementById('ai-status');
             if (status) {
                 const verStatus = state.settings?.verification?.status;
-                status.textContent = state.settings.available
-                    ? (verStatus === 'verified' ? 'Verified' : 'Configured')
-                    : 'Not configured';
+                status.textContent = availabilityLabel(state.settings, verStatus === 'verified' ? 'Verified' : 'Configured');
             }
             updateStatusBadge();
+            publishAvailability(state.settings);
         } catch (e) {
             state.settings = { available: false };
             const status = document.getElementById('ai-status');
@@ -2875,17 +2881,17 @@
         if (connEl) {
             if (!isReady) {
                 connEl.className = 'ai-ov-status neutral';
-                connEl.innerHTML = '<i class="fa-regular fa-circle" aria-hidden="true"></i> Not Configured';
+                connEl.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">fiber_manual_record</span> ' + availabilityLabel(s, 'Ready');
             } else if (verStatus === 'verified') {
                 const ms = ver.latency_ms ? ` · ${ver.latency_ms}ms` : '';
                 connEl.className = 'ai-ov-status verified';
-                connEl.innerHTML = `<i class="fa-solid fa-circle-check" aria-hidden="true"></i> Verified${ms}`;
+                connEl.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">check_circle</span> Verified${ms}`;
             } else if (verStatus === 'failed') {
                 connEl.className = 'ai-ov-status failed';
-                connEl.innerHTML = '<i class="fa-solid fa-circle-xmark" aria-hidden="true"></i> Failed';
+                connEl.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">cancel</span> Failed';
             } else {
                 connEl.className = 'ai-ov-status warning';
-                connEl.innerHTML = '<i class="fa-solid fa-circle-dot" aria-hidden="true"></i> Configured (Unverified)';
+                connEl.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">radio_button_checked</span> Configured (Unverified)';
             }
         }
         if (authEl) {
@@ -2930,7 +2936,7 @@
             <div id="mantis-ai-settings" class="ai-workbench">
                 <header class="ai-workbench-header">
                     <div class="ai-workbench-title">
-                        <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                        ${window.MantisNavIcons ? window.MantisNavIcons.renderHeaderIcon(window.MantisNavIcons.forSettings('ai')) : '<span class="material-symbols-outlined page-header-icon" data-nav-icon-settings="ai" aria-hidden="true">auto_awesome</span>'}
                         <div>
                             <h3>MANTIS AI Settings</h3>
                             <p>Configure the active inference engine used across investigations, CTI briefs, YARA assistance, reporting, and Binary Analysis Lab.</p>
@@ -2949,7 +2955,7 @@
                     </div>
                     <div class="ai-ov-item">
                         <span class="ai-ov-label">Connection</span>
-                        <span class="ai-ov-status neutral" id="ai-status-pill"><i class="fa-regular fa-circle" aria-hidden="true"></i> Not Configured</span>
+                        <span class="ai-ov-status neutral" id="ai-status-pill"><span class="material-symbols-outlined" aria-hidden="true">fiber_manual_record</span> Not Configured</span>
                     </div>
                     <div class="ai-ov-item">
                         <span class="ai-ov-label">Authentication</span>
@@ -2974,10 +2980,9 @@
                     updateStatusBadge();
                     const status = document.getElementById('ai-status');
                     if (status) {
-                        status.textContent = updated?.available
-                            ? (updated?.verification?.status === 'verified' ? 'Verified' : 'Configured')
-                            : 'Not configured';
+                        status.textContent = availabilityLabel(updated, updated?.verification?.status === 'verified' ? 'Verified' : 'Configured');
                     }
+                    publishAvailability(updated);
                 },
                 onTestComplete: () => {
                     loadSettings({ preserveDirty: true });
@@ -3010,7 +3015,7 @@
 
                 <div>
 
-                    <h3><i class="fa-solid fa-wand-magic-sparkles"></i> MANTIS AI</h3>
+                    <h3><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> MANTIS AI</h3>
 
                     <span id="ai-status">Disabled</span>
 
@@ -3018,9 +3023,9 @@
 
                 <div class="ai-panel-tools">
 
-                    <button type="button" id="ai-minimize" title="Minimize"><i class="fa-solid fa-window-minimize"></i></button>
+                    <button type="button" id="ai-minimize" title="Minimize"><span class="material-symbols-outlined" aria-hidden="true">minimize</span></button>
 
-                    <button type="button" id="ai-close" title="Close"><i class="fa-solid fa-xmark"></i></button>
+                    <button type="button" id="ai-close" title="Close"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>
 
                 </div>
 
@@ -3032,11 +3037,11 @@
 
                     <div class="ai-quick-actions">
 
-                        <button type="button" id="ai-summary" class="btn-secondary"><i class="fa-solid fa-list-check"></i> Summarize Findings</button>
+                        <button type="button" id="ai-summary" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">checklist</span> Summarize Findings</button>
 
-                        <button type="button" id="ai-pivots" class="btn-secondary"><i class="fa-solid fa-route"></i> Recommend Pivots</button>
+                        <button type="button" id="ai-pivots" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">alt_route</span> Recommend Pivots</button>
 
-                        <button type="button" id="ai-report" class="btn-secondary"><i class="fa-solid fa-file-lines"></i> Draft Report</button>
+                        <button type="button" id="ai-report" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">article</span> Draft Report</button>
 
                     </div>
 
@@ -3066,9 +3071,9 @@
 
                         <div class="ai-agent-buttons">
 
-                            <button type="button" id="ai-agent-start" class="btn-primary"><i class="fa-solid fa-play"></i> Start Agent Investigation</button>
+                            <button type="button" id="ai-agent-start" class="btn-primary"><span class="material-symbols-outlined" aria-hidden="true">play_arrow</span> Start Agent Investigation</button>
 
-                            <button type="button" id="ai-agent-stop" class="btn-secondary" disabled><i class="fa-solid fa-stop"></i> Stop</button>
+                            <button type="button" id="ai-agent-stop" class="btn-secondary" disabled><span class="material-symbols-outlined" aria-hidden="true">stop</span> Stop</button>
 
                         </div>
 
@@ -3080,13 +3085,13 @@
 
                     <details id="ai-correlation-controls" class="ai-correlation-controls ai-toolbox">
 
-                        <summary><i class="fa-solid fa-code-compare"></i> Correlation</summary>
+                        <summary><span class="material-symbols-outlined" aria-hidden="true">compare_arrows</span> Correlation</summary>
 
                         <div class="ai-toolbox-body">
 
                             <textarea id="ai-correlation-input" rows="3" placeholder="Paste another result, hash, domain, or campaign note..."></textarea>
 
-                            <button type="button" id="ai-correlation-run" class="btn-secondary"><i class="fa-solid fa-code-compare"></i> Compare Relationship</button>
+                            <button type="button" id="ai-correlation-run" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">compare_arrows</span> Compare Relationship</button>
 
                             <div id="ai-correlation-result"></div>
 
@@ -3096,13 +3101,13 @@
 
                     <details id="ai-attribution-controls" class="ai-correlation-controls ai-toolbox">
 
-                        <summary><i class="fa-solid fa-scale-balanced"></i> Attribution</summary>
+                        <summary><span class="material-symbols-outlined" aria-hidden="true">balance</span> Attribution</summary>
 
                         <div class="ai-toolbox-body">
 
                             <textarea id="ai-attribution-candidates" rows="2" placeholder="Optional actor or cluster names, separated by comma or newline..."></textarea>
 
-                            <button type="button" id="ai-attribution-run" class="btn-secondary"><i class="fa-solid fa-scale-balanced"></i> Assess Evidence</button>
+                            <button type="button" id="ai-attribution-run" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">balance</span> Assess Evidence</button>
 
                             <div id="ai-attribution-result"></div>
 
@@ -3122,7 +3127,7 @@
 
                         <textarea id="ai-input" rows="2" placeholder="Ask about the current findings..."></textarea>
 
-                        <button type="button" id="ai-send" class="btn-primary"><i class="fa-solid fa-paper-plane"></i></button>
+                        <button type="button" id="ai-send" class="btn-primary"><span class="material-symbols-outlined" aria-hidden="true">send</span></button>
 
                     </div>
 
@@ -3422,16 +3427,16 @@
 
             <div class="report-viewer-header">
                 <div class="report-viewer-title">
-                    <i class="fa-solid fa-file-shield report-viewer-icon" aria-hidden="true"></i>
+                    <span class="material-symbols-outlined report-viewer-icon" aria-hidden="true">verified_user</span>
                     <div class="report-viewer-heading">
                         <h2>Threat Intelligence Report</h2>
                         <code>${escapeHtml(indicator || caseId)}</code>
                     </div>
                 </div>
                 <div class="report-viewer-actions">
-                    <button type="button" class="btn-secondary" id="report-modal-open-tab" title="Open in new tab" aria-label="Open report in new tab"><i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i></button>
-                    <a class="btn-secondary" id="report-modal-download" href="#" download="${escapeHtml(filename || 'mantis_report.html')}"><i class="fa-solid fa-download" aria-hidden="true"></i> Download HTML</a>
-                    <button type="button" class="btn-secondary" id="report-modal-close" title="Close report" aria-label="Close report"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                    <button type="button" class="btn-secondary" id="report-modal-open-tab" title="Open in new tab" aria-label="Open report in new tab"><span class="material-symbols-outlined" aria-hidden="true">open_in_new</span></button>
+                    <a class="btn-secondary" id="report-modal-download" href="#" download="${escapeHtml(filename || 'mantis_report.html')}"><span class="material-symbols-outlined" aria-hidden="true">download</span> Download HTML</a>
+                    <button type="button" class="btn-secondary" id="report-modal-close" title="Close report" aria-label="Close report"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>
                 </div>
             </div>
 
@@ -3482,7 +3487,7 @@
 
 
     async function runAeadWorkflow(explicitTarget = null, explicitType = null) {
-        // Deprecated: AI Investigation feature merged into primary Threat Assessment workflow
+        // Retired. Saved reports stay available.
         return;
     }
 
@@ -3578,7 +3583,7 @@
 
         testConnection: testConnection,
 
-        isAvailable: () => Boolean(state.settings?.available),
+        isAvailable: () => Boolean(state.settings?.availability?.available ?? state.settings?.available),
 
         ask: (text = '') => {
 

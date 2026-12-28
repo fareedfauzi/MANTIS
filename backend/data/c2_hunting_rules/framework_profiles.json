@@ -1,0 +1,708 @@
+{
+ "schema_version": 1,
+ "review_status": "pending_review",
+ "provenance": {
+  "basis": "mantis_curated_registry",
+  "recorded_on": "2026-12-27",
+  "checked_against_sources": false,
+  "last_reviewed": null
+ },
+ "generic_labels": [
+  "(No Name Provided)",
+  "Banking Trojans",
+  "C2 Framework",
+  "C2 Frameworks",
+  "C2 Infrastructure",
+  "C2 Threat Feed",
+  "Command & Control (C2)",
+  "CryptoMiners",
+  "CVE Hunting",
+  "DDoS & Flood Tools",
+  "Generic C2 Indicators",
+  "Info Stealers",
+  "KVM Tools (Potential C2 Access)",
+  "Loaders & Droppers",
+  "Malware Loaders & Droppers",
+  "Offensive Security Hacktools",
+  "Open Directories & Payload Hosting",
+  "Other C2 & Tools",
+  "Phishing Tools",
+  "Ransomware",
+  "RATs",
+  "Red Team Tools",
+  "Remote Access Trojans",
+  "Tunneling Tools"
+ ],
+ "ambiguous_labels": [
+  "Fake Updates (ClickFix/SmartApeSG)",
+  "ICEDID / GOZI / BOKBOT (Banking Trojan)",
+  "NJRat / XWorm",
+  "PANDA C2 / PANDA STEALER",
+  "PANDA C2 / PANDA STEALER (Collector Stealer Variant)",
+  "Qakbot / Pikabot",
+  "Solarmarker / Jupyter",
+  "VBREVSHELL / Vshell"
+ ],
+ "profiles": [
+  {
+   "slug": "agent-tesla",
+   "name": "Agent Tesla",
+   "aliases": [
+    "AgentTesla"
+   ],
+   "category": "information_stealer",
+   "description": "Windows .NET spyware that collects credentials and keystrokes.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0331",
+     "url": "https://attack.mitre.org/software/S0331/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "agent-zero",
+   "name": "Agent Zero",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "amadey",
+   "name": "Amadey",
+   "aliases": [],
+   "category": "loader_botnet",
+   "description": "Windows bot used to collect host information and deliver further malware.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S1025",
+     "url": "https://attack.mitre.org/software/S1025/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "artex",
+   "name": "ARTEX",
+   "aliases": [
+    "ARTEX family"
+   ],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "asyncrat",
+   "name": "AsyncRAT",
+   "aliases": [],
+   "category": "remote_access_trojan",
+   "description": "Open-source .NET remote access tool that is frequently abused as a RAT.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": "open_source",
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S1087",
+     "url": "https://attack.mitre.org/software/S1087/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "azorult",
+   "name": "Azorult",
+   "aliases": [],
+   "category": "information_stealer",
+   "description": "Windows information stealer that can also download further payloads.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0344",
+     "url": "https://attack.mitre.org/software/S0344/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "cairn",
+   "name": "Cairn",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "cobalt-strike",
+   "name": "Cobalt Strike",
+   "aliases": [
+    "COBALT STRIKE (Beacon / Team Server)",
+    "COBALT STRIKE (CERT / JARM)"
+   ],
+   "category": "c2_framework",
+   "description": "Commercial adversary-emulation platform whose Beacon payload is also widely abused by intruders.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": [
+    "http",
+    "https",
+    "dns",
+    "smb"
+   ],
+   "distribution": "commercial",
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0154",
+     "url": "https://attack.mitre.org/software/S0154/",
+     "source_checked": true
+    },
+    {
+     "type": "project",
+     "source": "Cobalt Strike",
+     "identifier": null,
+     "url": "https://www.cobaltstrike.com/"
+    }
+   ]
+  },
+  {
+   "slug": "covenant",
+   "name": "Covenant",
+   "aliases": [],
+   "category": "c2_framework",
+   "description": "Open-source .NET C2 framework.",
+   "platforms": null,
+   "transports": null,
+   "distribution": "open_source",
+   "references": [
+    {
+     "type": "project",
+     "source": "GitHub",
+     "identifier": null,
+     "url": "https://github.com/cobbr/Covenant"
+    }
+   ]
+  },
+  {
+   "slug": "cyberstrike",
+   "name": "CyberStrike",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "cyberstrikeai",
+   "name": "CyberStrikeAI",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "darkcomet",
+   "name": "DarkComet",
+   "aliases": [
+    "DarkComet RAT"
+   ],
+   "category": "remote_access_trojan",
+   "description": "Windows remote access tool that has been used maliciously.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0334",
+     "url": "https://attack.mitre.org/software/S0334/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "decepticon",
+   "name": "Decepticon",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "gophish",
+   "name": "Gophish",
+   "aliases": [
+    "GOPHISH (Phishing Framework)"
+   ],
+   "category": "phishing_framework",
+   "description": "Open-source phishing simulation framework.",
+   "platforms": null,
+   "transports": null,
+   "distribution": "open_source",
+   "references": [
+    {
+     "type": "project",
+     "source": "GitHub",
+     "identifier": null,
+     "url": "https://github.com/gophish/gophish"
+    }
+   ]
+  },
+  {
+   "slug": "havoc",
+   "name": "Havoc",
+   "aliases": [
+    "Havoc C2"
+   ],
+   "category": "c2_framework",
+   "description": "Open-source post-exploitation C2 framework.",
+   "platforms": null,
+   "transports": null,
+   "distribution": "open_source",
+   "references": [
+    {
+     "type": "project",
+     "source": "GitHub",
+     "identifier": null,
+     "url": "https://github.com/HavocFramework/Havoc"
+    }
+   ]
+  },
+  {
+   "slug": "latrodectus",
+   "name": "Latrodectus",
+   "aliases": [],
+   "category": "loader_botnet",
+   "description": "Windows loader used to deliver further payloads.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S1160",
+     "url": "https://attack.mitre.org/software/S1160/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "lokibot",
+   "name": "LokiBot",
+   "aliases": [],
+   "category": "information_stealer",
+   "description": "Information-stealing malware that targets stored credentials.",
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0447",
+     "url": "https://attack.mitre.org/software/S0447/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "lumma-stealer",
+   "name": "Lumma Stealer",
+   "aliases": [
+    "Lumma",
+    "LummaC2"
+   ],
+   "category": "information_stealer",
+   "description": "Windows information stealer offered as a service.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S1213",
+     "url": "https://attack.mitre.org/software/S1213/",
+     "source_checked": true
+    },
+    {
+     "type": "defensive_advisory",
+     "source": "FBI and CISA",
+     "identifier": "AA25-141B",
+     "url": "https://www.cisa.gov/sites/default/files/2025-05/aa25-141b-threat-actors-deploy-lummac2-malware-to-exfiltrate-sensitive-data-from-organizations.pdf",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "metasploit",
+   "name": "Metasploit",
+   "aliases": [],
+   "category": "offensive_tool",
+   "description": "Open-source penetration-testing framework maintained by Rapid7.",
+   "platforms": null,
+   "transports": null,
+   "distribution": "open_source",
+   "references": [
+    {
+     "type": "project",
+     "source": "GitHub",
+     "identifier": null,
+     "url": "https://github.com/rapid7/metasploit-framework"
+    }
+   ]
+  },
+  {
+   "slug": "mythic",
+   "name": "Mythic",
+   "aliases": [
+    "Mythic C2"
+   ],
+   "category": "c2_framework",
+   "description": "Open-source collaborative C2 framework with separately developed agents.",
+   "platforms": null,
+   "transports": null,
+   "distribution": "open_source",
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0699",
+     "url": "https://attack.mitre.org/software/S0699/",
+     "source_checked": true
+    },
+    {
+     "type": "project",
+     "source": "GitHub",
+     "identifier": null,
+     "url": "https://github.com/its-a-feature/Mythic"
+    }
+   ]
+  },
+  {
+   "slug": "nanocore",
+   "name": "NanoCore",
+   "aliases": [
+    "NanoCore RAT"
+   ],
+   "category": "remote_access_trojan",
+   "description": "Modular .NET remote access trojan.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0336",
+     "url": "https://attack.mitre.org/software/S0336/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "pentagi",
+   "name": "PentAGI",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "plugx",
+   "name": "PlugX",
+   "aliases": [],
+   "category": "backdoor",
+   "description": "Modular Windows remote access backdoor.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0013",
+     "url": "https://attack.mitre.org/software/S0013/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "qakbot",
+   "name": "QakBot",
+   "aliases": [
+    "QAKBOT (Banking Trojan)"
+   ],
+   "category": "banking_trojan",
+   "description": "Modular Windows malware that began as a banking trojan and later served as a loader.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0650",
+     "url": "https://attack.mitre.org/software/S0650/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "quasar-rat",
+   "name": "Quasar RAT",
+   "aliases": [],
+   "category": "remote_access_trojan",
+   "description": "Open-source .NET remote access tool that has been used in intrusions.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": "open_source",
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0262",
+     "url": "https://attack.mitre.org/software/S0262/",
+     "source_checked": true
+    },
+    {
+     "type": "project",
+     "source": "GitHub",
+     "identifier": null,
+     "url": "https://github.com/quasar/Quasar"
+    }
+   ]
+  },
+  {
+   "slug": "redamon",
+   "name": "RedAmon",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "redcell",
+   "name": "redcell",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "responder",
+   "name": "Responder",
+   "aliases": [
+    "RESPONDER (LLMNR/NBT-NS Poisoning)"
+   ],
+   "category": "offensive_tool",
+   "description": "Open-source LLMNR, NBT-NS and mDNS poisoning tool.",
+   "platforms": null,
+   "transports": null,
+   "distribution": "open_source",
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0174",
+     "url": "https://attack.mitre.org/software/S0174/",
+     "source_checked": true
+    },
+    {
+     "type": "project",
+     "source": "GitHub",
+     "identifier": null,
+     "url": "https://github.com/lgandx/Responder"
+    }
+   ]
+  },
+  {
+   "slug": "scopeweaver",
+   "name": "ScopeWeaver",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "shadowpad",
+   "name": "ShadowPad",
+   "aliases": [],
+   "category": "backdoor",
+   "description": "Modular backdoor platform used in targeted intrusions.",
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0596",
+     "url": "https://attack.mitre.org/software/S0596/",
+     "source_checked": true
+    }
+   ]
+  },
+  {
+   "slug": "sliver",
+   "name": "Sliver",
+   "aliases": [
+    "Sliver C2"
+   ],
+   "category": "c2_framework",
+   "description": "Open-source cross-platform adversary-emulation and C2 framework published by Bishop Fox.",
+   "platforms": [
+    "windows",
+    "linux",
+    "macos"
+   ],
+   "transports": [
+    "mtls",
+    "wireguard",
+    "http",
+    "https",
+    "dns"
+   ],
+   "distribution": "open_source",
+   "references": [
+    {
+     "type": "attack_software",
+     "source": "MITRE ATT&CK",
+     "identifier": "S0633",
+     "url": "https://attack.mitre.org/software/S0633/",
+     "source_checked": true
+    },
+    {
+     "type": "project",
+     "source": "GitHub",
+     "identifier": null,
+     "url": "https://github.com/BishopFox/sliver"
+    }
+   ]
+  },
+  {
+   "slug": "strix",
+   "name": "Strix",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "supershell",
+   "name": "Supershell",
+   "aliases": [],
+   "category": "c2_framework",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": [
+    {
+     "type": "project",
+     "source": "GitHub",
+     "identifier": null,
+     "url": "https://github.com/tdragon6/Supershell"
+    }
+   ]
+  },
+  {
+   "slug": "xalgorix",
+   "name": "Xalgorix",
+   "aliases": [],
+   "category": "ai_red_team",
+   "description": null,
+   "platforms": null,
+   "transports": null,
+   "distribution": null,
+   "references": []
+  },
+  {
+   "slug": "zeus",
+   "name": "Zeus",
+   "aliases": [],
+   "category": "banking_trojan",
+   "description": "Windows banking trojan whose source code leaked and produced many variants.",
+   "platforms": [
+    "windows"
+   ],
+   "transports": null,
+   "distribution": null,
+   "references": []
+  }
+ ]
+}

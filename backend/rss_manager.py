@@ -1,4 +1,5 @@
 import feedparser
+import requests
 import logging
 import sqlite3
 import re
@@ -145,12 +146,23 @@ def extract_iocs(text: str):
     # Remove duplicates
     return list(set(iocs))
 
+MAX_FEED_BYTES = 20 * 1024 * 1024
+
 def _fetch_feed(feed_name: str, url: str):
     """Fetch one feed (network-bound). Runs in a worker thread with timing logs."""
     t0 = time.monotonic()
     logger.info("fetching feed: %s", feed_name)
     try:
-        feed = feedparser.parse(url)
+        # feedparser itself has no time limit, so a server that never answers would block the refresh.
+        with requests.get(url, timeout=(10, 30), stream=True, headers={"User-Agent": "Mozilla/5.0 (compatible; MANTIS)"}) as resp:
+            body, end = b"", time.monotonic() + 60
+            for chunk in resp.iter_content(65536):
+                body += chunk
+                if len(body) > MAX_FEED_BYTES or time.monotonic() > end:
+                    raise RuntimeError("feed is too large or too slow")
+            feed = feedparser.parse(body)
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP {resp.status_code}")
         entries = list(getattr(feed, "entries", []) or [])
         if not entries:
             # feedparser rarely raises: network/parse failures surface via
@@ -235,6 +247,41 @@ def update_feeds(max_workers: int = 4):
     logger.info("RSS refresh finished in %.2fs: %d new articles, %d new IOC mappings.",
                 time.monotonic() - t0, new_articles, new_iocs)
     conn.close()
+
+STALE_HOURS = 72
+
+
+def lookup(text: str, exact_only: bool = False, limit: int = 200) -> dict:
+    """Articles whose extracted indicators equal the value, or else whose title holds every word. Reads the local database only."""
+    from ioc_identity import refang
+    from local_dataset import dataset, iso
+    text = refang(" ".join((text or "").split()))
+    if not os.path.exists(DB_PATH):
+        return {"data": [], "total": 0, "dataset": dataset()}
+    values = {text.lower()} | {value.lower() for value, _type in extract_iocs(text)} if text else set()
+    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10)
+    try:
+        fields = "a.id, a.title, a.link, a.published_date, a.source_feed"
+        rows = conn.execute(f"SELECT {fields}, i.ioc_type, i.ioc_value FROM iocs i JOIN articles a ON a.id = i.article_id WHERE i.ioc_value IN ({','.join('?' * len(values))})", tuple(values)).fetchall() if values else []
+        words = [w for w in re.split(r"\s+", text.lower()) if w][:8]
+        if not rows and words and not exact_only:
+            like = " AND ".join(["LOWER(a.title) LIKE ? ESCAPE '!'"] * len(words))
+            rows = conn.execute(f"SELECT {fields}, 'title', NULL FROM articles a WHERE {like}", tuple("%" + re.sub(r"([!%_])", r"!\1", w) + "%" for w in words)).fetchall()
+        records, newest = conn.execute("SELECT COUNT(*), MAX(id) FROM articles").fetchone()
+        feeds = [r[0] for r in conn.execute("SELECT DISTINCT source_feed FROM articles")]
+        last = conn.execute("SELECT published_date FROM articles WHERE id = ?", (newest,)).fetchone() if newest else None
+    finally:
+        conn.close()
+    found = {}
+    for key, title, link, published, feed, kind, value in rows:
+        entry = found.setdefault(key, {"title": title, "link": link if re.match(r"https?://", link or "") else "", "published_date": published, "published": iso(published), "source_feed": feed,
+                                       "matched_type": kind, "matched_value": value, "match": "title" if kind == "title" else "exact", "matches": []})
+        if value and {"type": kind, "value": value} not in entry["matches"]:
+            entry["matches"].append({"type": kind, "value": value})
+    data = sorted(found.values(), key=lambda e: e["published"], reverse=True)
+    synced = max((os.path.getmtime(p) for p in (DB_PATH, DB_PATH + "-wal") if os.path.exists(p)), default=0)
+    return {"data": data[:limit], "total": len(data), "dataset": dataset(synced, records, STALE_HOURS, feeds=feeds, last_stored_article=iso(last[0]) if last else "")}
+
 
 def purge_fp_iocs(conn):
     try:

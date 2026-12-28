@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from ai_case_agent import analyze_case_hypotheses, discover_candidate_pivots, generate_case_assessment
 from ai_pivot_policy import classify_action, filter_actions as filter_pivot_actions, validate_candidate_pivot
 from ai_pivot_registry import resolve_sources_for_pivot
-from ai_provider_normalizers import classify_noise, normalize_case_findings, normalize_provider
+from ai_provider_normalizers import classify_noise, normalize_case_findings, normalize_provider, without_restricted
 from ai_source_router import plan_next_step, source_skill_inventory
 from intel_query import is_domain, is_hash, is_ip, is_url, normalize_domain, normalize_ip, normalize_url
 
@@ -27,7 +27,9 @@ URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.I)
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
 
 
-def sync_case_from_context(context: Dict[str, Any], note: str = "") -> Dict[str, Any]:
+def sync_case_from_context(context: Dict[str, Any], note: str = "", *, observations=None) -> Dict[str, Any]:
+    from ai_provider_normalizers import withhold_restricted
+    context = withhold_restricted(context)  # what a case stores is read by the AI later
     init_db()
     root_type, root_value = root_from_context(context)
     case_id = case_id_for(root_type, root_value)
@@ -44,6 +46,12 @@ def sync_case_from_context(context: Dict[str, Any], note: str = "") -> Dict[str,
         _record_timeline(db, case_id, "acquire", "Case evidence synced", note or "Updated case from current MANTIS context.", "mantis_ui", "complete", {"root_type": root_type, "root_value": root_value})
         _store_source_snapshots(db, case_id, context)
         _store_observations(db, case_id, context)
+        for item in observations or ():
+            _insert_observation(
+                db, case_id, item["type"], item["value"], "binary_lab",
+                item["statement"], item["confidence"], item["provenance"], now,
+                pivot_value=False,
+            )
         _store_candidate_pivots(db, case_id, context)
     return get_case(case_id)
 
@@ -243,8 +251,13 @@ def run_case_auto(payload: Dict[str, Any]) -> Dict[str, Any]:
     return get_case(case_id) | {"executions": executions}
 
 
+def case_for_export(case_id: str) -> Dict[str, Any]:
+    """The case without commercial Kaspersky records. Cases of earlier versions can contain them, and the database keeps them."""
+    return without_restricted(get_case(case_id))
+
+
 def draft_case_report(case_id: str) -> Dict[str, Any]:
-    case = get_case(case_id)
+    case = case_for_export(case_id)
     root = case["root"]
     assessment = case.get("assessment") or {}
     ai_assessment = (case.get("ai_assessment") or [{}])[0]
@@ -308,7 +321,7 @@ def draft_case_report(case_id: str) -> Dict[str, Any]:
 
 def export_case_markdown(case_id: str) -> Dict[str, Any]:
     report = draft_case_report(case_id)
-    case = report["case"]
+    case = without_restricted(report["case"])
     root = case.get("root") or {}
     lines = [
         f"# MANTIS Intelligence Report",
@@ -896,7 +909,6 @@ def _run_single_source(root_type: str, root_value: str, source_id: str, keys: Di
         "abusech_key": key("abusech_key") or key("tf_key"),
         "otx_key": key("otx_key"),
         "tip_key": key("tip_key"),
-        "cb_key": key("cb_key"),
         "triage_key": key("triage_key"),
         "ha_key": key("ha_key"),
         "silentpush_key": key("silentpush_key"),
@@ -910,7 +922,6 @@ def _run_single_source(root_type: str, root_value: str, source_id: str, keys: Di
         "validin_key": key("validin_key"),
         "netlas_key": key("netlas_key"),
         "zoomeye_key": key("zoomeye_key"),
-        "twitter_key": key("twitter_key"),
         "github_key": key("github_key"),
         "dnsdumpster_key": key("dnsdumpster_key"),
         "leakix_key": key("leakix_key"),
@@ -927,7 +938,6 @@ def _run_single_source(root_type: str, root_value: str, source_id: str, keys: Di
             common["otx_key"],
             triage_key=common["triage_key"],
             tip_key=common["tip_key"],
-            cb_key=common["cb_key"],
             ha_key=common["ha_key"],
             malshare_key=key("malshare_key"),
             silentpush_key=common["silentpush_key"],
@@ -936,17 +946,16 @@ def _run_single_source(root_type: str, root_value: str, source_id: str, keys: Di
             fofa_key=common["fofa_key"],
             validin_key=common["validin_key"],
             urlscan_key=common["urlscan_key"],
-            twitter_key=common["twitter_key"],
             github_key=common["github_key"],
             sources=source_list,
             github_repos=github_repos,
         )
     if root_type == "domain":
-        return do_domain_intel(root_value, common["vt_key"], common["abusech_key"], common["otx_key"], tip_key=common["tip_key"], cb_key=common["cb_key"], rwlive_key=common["rwlive_key"], triage_key=common["triage_key"], ha_key=common["ha_key"], silentpush_key=common["silentpush_key"], driftnet_key=common["driftnet_key"], urlscan_key=common["urlscan_key"], shodan_key=common["shodan_key"], censys_key=common["censys_key"], etugen_key=common["etugen_key"], pulsedive_key=common["pulsedive_key"], fofa_key=common["fofa_key"], validin_key=common["validin_key"], netlas_key=common["netlas_key"], zoomeye_key=common["zoomeye_key"], twitter_key=common["twitter_key"], github_key=common["github_key"], dnsdumpster_key=common["dnsdumpster_key"], leakix_key=common["leakix_key"], phishstats_key=common["phishstats_key"], sources=source_list, netapi_key=common["netapi_key"])
+        return do_domain_intel(root_value, common["vt_key"], common["abusech_key"], common["otx_key"], tip_key=common["tip_key"], rwlive_key=common["rwlive_key"], triage_key=common["triage_key"], ha_key=common["ha_key"], silentpush_key=common["silentpush_key"], driftnet_key=common["driftnet_key"], urlscan_key=common["urlscan_key"], shodan_key=common["shodan_key"], censys_key=common["censys_key"], etugen_key=common["etugen_key"], pulsedive_key=common["pulsedive_key"], fofa_key=common["fofa_key"], validin_key=common["validin_key"], netlas_key=common["netlas_key"], zoomeye_key=common["zoomeye_key"], github_key=common["github_key"], dnsdumpster_key=common["dnsdumpster_key"], leakix_key=common["leakix_key"], phishstats_key=common["phishstats_key"], sources=source_list, netapi_key=common["netapi_key"])
     if root_type == "ip":
-        return do_ip_intel(root_value, common["vt_key"], common["abusech_key"], common["otx_key"], tip_key=common["tip_key"], cb_key=common["cb_key"], threatbook_key=key("threatbook_key"), triage_key=common["triage_key"], ha_key=common["ha_key"], silentpush_key=common["silentpush_key"], driftnet_key=common["driftnet_key"], urlscan_key=common["urlscan_key"], shodan_key=common["shodan_key"], censys_key=common["censys_key"], etugen_key=common["etugen_key"], pulsedive_key=common["pulsedive_key"], fofa_key=common["fofa_key"], validin_key=common["validin_key"], netlas_key=common["netlas_key"], zoomeye_key=common["zoomeye_key"], twitter_key=common["twitter_key"], github_key=common["github_key"], abuseipdb_key=key("abuseipdb_key"), greynoise_key=key("greynoise_key"), leakix_key=common["leakix_key"], phishstats_key=common["phishstats_key"], sources=source_list, netapi_key=common["netapi_key"])
+        return do_ip_intel(root_value, common["vt_key"], common["abusech_key"], common["otx_key"], tip_key=common["tip_key"], threatbook_key=key("threatbook_key"), triage_key=common["triage_key"], ha_key=common["ha_key"], silentpush_key=common["silentpush_key"], driftnet_key=common["driftnet_key"], urlscan_key=common["urlscan_key"], shodan_key=common["shodan_key"], censys_key=common["censys_key"], etugen_key=common["etugen_key"], pulsedive_key=common["pulsedive_key"], fofa_key=common["fofa_key"], validin_key=common["validin_key"], netlas_key=common["netlas_key"], zoomeye_key=common["zoomeye_key"], github_key=common["github_key"], abuseipdb_key=key("abuseipdb_key"), greynoise_key=key("greynoise_key"), leakix_key=common["leakix_key"], phishstats_key=common["phishstats_key"], sources=source_list, netapi_key=common["netapi_key"])
     if root_type == "url":
-        return do_url_intel(root_value, common["vt_key"], common["abusech_key"], common["otx_key"], tip_key=common["tip_key"], cb_key=common["cb_key"], triage_key=common["triage_key"], ha_key=common["ha_key"], silentpush_key=common["silentpush_key"], urlscan_key=common["urlscan_key"], pulsedive_key=common["pulsedive_key"], github_key=common["github_key"], phishstats_key=common["phishstats_key"], sources=source_list, netapi_key=common["netapi_key"])
+        return do_url_intel(root_value, common["vt_key"], common["abusech_key"], common["otx_key"], tip_key=common["tip_key"], triage_key=common["triage_key"], ha_key=common["ha_key"], silentpush_key=common["silentpush_key"], urlscan_key=common["urlscan_key"], pulsedive_key=common["pulsedive_key"], github_key=common["github_key"], phishstats_key=common["phishstats_key"], sources=source_list, netapi_key=common["netapi_key"])
     if root_type == "infra":
         return do_infra_intel(root_value, silentpush_key=common["silentpush_key"], driftnet_key=common["driftnet_key"], shodan_key=common["shodan_key"], censys_key=common["censys_key"], etugen_key=common["etugen_key"], pulsedive_key=common["pulsedive_key"], fofa_key=common["fofa_key"], validin_key=common["validin_key"], ha_key=common["ha_key"], abuseipdb_key=key("abuseipdb_key"), urlscan_key=common["urlscan_key"], dnsdumpster_key=common["dnsdumpster_key"], greynoise_key=key("greynoise_key"), sources=source_list, netapi_key=common["netapi_key"])
     return do_keyword_intel(
@@ -958,7 +967,6 @@ def _run_single_source(root_type: str, root_value: str, source_id: str, keys: Di
         tip_key=common["tip_key"],
         malshare_key=key("malshare_key"),
         rwlive_key=common["rwlive_key"],
-        cb_key=common["cb_key"],
         ha_key=common["ha_key"],
         urlscan_key=common["urlscan_key"],
         silentpush_key=common["silentpush_key"],
@@ -969,7 +977,6 @@ def _run_single_source(root_type: str, root_value: str, source_id: str, keys: Di
         pulsedive_key=common["pulsedive_key"],
         fofa_key=common["fofa_key"],
         validin_key=common["validin_key"],
-        twitter_key=common["twitter_key"],
         github_key=common["github_key"],
         dnsdumpster_key=common["dnsdumpster_key"],
         sources=source_list,
@@ -1717,8 +1724,6 @@ def _clean_obs_source(raw_source: str, value: str, obs_type: str, stmt: str) -> 
         return "DNSDumpster / Edge"
     if "virustotal" in val or "virustotal" in st:
         return "VirusTotal"
-    if "orkl" in st or "hijacking" in st or "tunneling" in st or "oilrig" in st:
-        return "ORKL CTI"
     if s in ("engine_name", "scumware.org", "bfore.ai", "desenmascara.me", "alphamountain.ai", "dr.web", "hunt.io"):
         return "VirusTotal Engine"
     if s in ("href", "self", "id", "url") and ("api/v3" in val or "virustotal" in val):
@@ -1734,7 +1739,7 @@ def _clean_obs_source(raw_source: str, value: str, obs_type: str, stmt: str) -> 
 def generate_case_html_report(case_id: str) -> Dict[str, Any]:
     from html import escape
 
-    case = get_case(case_id)
+    case = case_for_export(case_id)
     root = case["root"]
     root_type = str(root.get("type") or "indicator").upper()
     raw_root_val = str(root.get("value") or "")
@@ -2010,11 +2015,11 @@ def list_saved_reports() -> List[Dict[str, Any]]:
 
 
 def run_case_aead(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Retired: AI AEAD autonomous workflow has been removed in favor of Threat Assessment.
+    """Retired: AI AEAD autonomous workflow has been removed.
     Historical cases and saved reports remain accessible via list_saved_reports/get_case.
     """
     return {
         "ok": False,
         "deprecated": True,
-        "message": "The AI AEAD workflow has been retired. Use the primary Threat Assessment workflow instead. Historical reports remain available under History -> AI Reports.",
+        "message": "The AI AEAD workflow has been retired. Historical reports remain available under History -> AI Reports.",
     }

@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import sqlite3
 import hashlib
@@ -134,7 +135,7 @@ def update_env_admin_password(new_password: str) -> None:
     logger.info("Skipping plaintext MANTIS_ADMIN_PASSWORD write to .env (stored hashed in users.db).")
 
 
-def set_user_password(user_id: str, new_password: str, persist_env: bool = False) -> None:
+def set_user_password(user_id: str, new_password: str, persist_env: bool = False, ephemeral: bool = False) -> None:
     """Update password hash and salt for an existing user account."""
     if not new_password or len(new_password) < MIN_ADMIN_PASSWORD_LEN:
         raise ValueError(f"Password must be at least {MIN_ADMIN_PASSWORD_LEN} characters long.")
@@ -145,8 +146,8 @@ def set_user_password(user_id: str, new_password: str, persist_env: bool = False
         row = conn.execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
         is_admin_account = bool(row and row["role"] == "admin")
         conn.execute(
-            "UPDATE users SET password_hash = ?, salt = ? WHERE id = ?",
-            (pw_hash, salt.hex(), user_id),
+            "UPDATE users SET password_hash = ?, salt = ?, password_ephemeral = ? WHERE id = ?",
+            (pw_hash, salt.hex(), 1 if ephemeral else 0, user_id),
         )
         conn.commit()
     revoke_user_sessions(user_id)
@@ -177,8 +178,23 @@ def init_users_db(rotate_admin: bool = False) -> None:
                 salt TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'analyst',
                 is_active INTEGER NOT NULL DEFAULT 1,
+                password_ephemeral INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 last_login INTEGER
+            );
+        """)
+        # Additive migration for existing databases: existing accounts default to permanent (0)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "password_ephemeral" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN password_ephemeral INTEGER NOT NULL DEFAULT 0")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_preferences (
+                user_id TEXT NOT NULL,
+                pref_key TEXT NOT NULL COLLATE NOCASE,
+                pref_value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (user_id, pref_key),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
         """)
         # Session revocation: logout kills one token; a password change kills every
@@ -221,11 +237,17 @@ def init_users_db(rotate_admin: bool = False) -> None:
 
         # Check if an admin user already exists
         row = conn.execute(
-            "SELECT id, username FROM users WHERE role = 'admin' AND id != 'workstation_user' LIMIT 1"
+            "SELECT id, username, password_hash, salt, password_ephemeral FROM users WHERE role = 'admin' AND id != 'workstation_user' LIMIT 1"
         ).fetchone()
+        admin_ephemeral = 1
+        admin_existing_hash = ""
+        admin_existing_salt = ""
         if row:
             admin_id = row["id"]
             admin_username = row["username"]
+            admin_ephemeral = int(row["password_ephemeral"] or 0)
+            admin_existing_hash = row["password_hash"] or ""
+            admin_existing_salt = row["salt"] or ""
 
     default_user = admin_username or os.environ.get("MANTIS_ADMIN_USER", "admin").strip() or "admin"
     explicit_pw = os.environ.get("MANTIS_ADMIN_PASSWORD", "").strip()
@@ -238,25 +260,39 @@ def init_users_db(rotate_admin: bool = False) -> None:
     # In workstation mode, login is not needed so skip rotating admin password & banner output
     if not deployment_config.is_server_mode():
         if not admin_id:
-            create_user(username=default_user, password=explicit_pw or secrets.token_urlsafe(16), role="admin")
+            create_user(username=default_user, password=explicit_pw or secrets.token_urlsafe(16), role="admin", ephemeral=not bool(explicit_pw))
         return
 
     # If admin already exists and we are not asked to rotate on server startup, keep existing credentials
     if admin_id and not rotate_admin:
         return
     elif explicit_pw:
-        # Honour MANTIS_ADMIN_PASSWORD. Previously the explicit password was validated
-        # above and then discarded, so a random one silently replaced it on every start.
+        # Honour MANTIS_ADMIN_PASSWORD without revoking sessions if hash already matches
         admin_pass = explicit_pw
         is_random = False
+        if admin_id and admin_existing_hash and admin_existing_salt:
+            try:
+                if hmac.compare_digest(admin_existing_hash, _hash_password(admin_pass, bytes.fromhex(admin_existing_salt))):
+                    if admin_ephemeral:
+                        with get_db_connection() as conn:
+                            conn.execute("UPDATE users SET password_ephemeral = 0 WHERE id = ?", (admin_id,))
+                            conn.commit()
+                    logger.info("Admin user '%s' verified against MANTIS_ADMIN_PASSWORD (sessions preserved).", default_user)
+                    return
+            except ValueError:
+                pass
+    elif admin_id and not admin_ephemeral:
+        # Admin set a permanent password (or upgraded from legacy DB); preserve it and active sessions across restarts (TS-04)
+        logger.info("Admin user '%s' has a permanent password; preserving credentials and sessions on restart.", default_user)
+        return
     else:
         admin_pass = secrets.token_urlsafe(16)
         is_random = True
 
     if admin_id:
-        set_user_password(admin_id, admin_pass)
+        set_user_password(admin_id, admin_pass, ephemeral=is_random)
     else:
-        created = create_user(username=default_user, password=admin_pass, role="admin")
+        created = create_user(username=default_user, password=admin_pass, role="admin", ephemeral=is_random)
         admin_id = created["id"]
 
     border = "=" * 68
@@ -286,11 +322,14 @@ def _hash_password(password: str, salt: bytes) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000).hex()
 
 
-def create_user(username: str, password: str, role: str = "analyst") -> Dict[str, Any]:
+USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,64}$")
+
+
+def create_user(username: str, password: str, role: str = "analyst", ephemeral: bool = False) -> Dict[str, Any]:
     """Create a new user account."""
-    username = username.strip().lower()
-    if not username or len(username) < 3:
-        raise ValueError("Username must be at least 3 characters long.")
+    username = (username or "").strip().lower()
+    if not USERNAME_RE.fullmatch(username):
+        raise ValueError("Username must be 3-64 characters using only letters, numbers, '.', '_' or '-'.")
     if not password or len(password) < MIN_ADMIN_PASSWORD_LEN:
         raise ValueError(f"Password must be at least {MIN_ADMIN_PASSWORD_LEN} characters long.")
     if role not in ("admin", "analyst"):
@@ -303,13 +342,13 @@ def create_user(username: str, password: str, role: str = "analyst") -> Dict[str
 
     with get_db_connection() as conn:
         conn.execute(
-            """INSERT INTO users (id, username, password_hash, salt, role, is_active, created_at)
-               VALUES (?, ?, ?, ?, ?, 1, ?)""",
-            (user_id, username, pw_hash, salt.hex(), role, now)
+            """INSERT INTO users (id, username, password_hash, salt, role, is_active, password_ephemeral, created_at)
+               VALUES (?, ?, ?, ?, ?, 1, ?, ?)""",
+            (user_id, username, pw_hash, salt.hex(), role, 1 if ephemeral else 0, now)
         )
         conn.commit()
 
-    return {"id": user_id, "username": username, "role": role, "created_at": now}
+    return {"id": user_id, "username": username, "role": role, "is_active": 1, "created_at": now}
 
 
 def authenticate_user(username: str, password: str) -> Optional[Dict[str, Any]]:
@@ -352,12 +391,75 @@ def list_users() -> List[Dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
-def delete_user(user_id: str) -> bool:
-    """Delete a user account."""
+def set_user_active(user_id: str, is_active: bool) -> Optional[Dict[str, Any]]:
+    """Activate or deactivate a user account, protecting the last active administrator."""
     with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT id, username, role, is_active, created_at, last_login FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return None
+        if not is_active and row["role"] == "admin" and row["is_active"] == 1:
+            other_admins = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1 AND id != 'workstation_user' AND id != ?",
+                (user_id,),
+            ).fetchone()[0]
+            if other_admins < 1:
+                raise ValueError("Cannot deactivate the last active administrator.")
+        conn.execute("UPDATE users SET is_active = ? WHERE id = ?", (1 if is_active else 0, user_id))
+        conn.commit()
+    if not is_active:
+        revoke_user_sessions(user_id)
+    return get_user_by_id(user_id)
+
+
+def delete_user(user_id: str) -> bool:
+    """Delete a user account, protecting the last active administrator."""
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT role, is_active FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            return False
+        if row["role"] == "admin" and row["is_active"] == 1:
+            other_admins = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1 AND id != 'workstation_user' AND id != ?",
+                (user_id,),
+            ).fetchone()[0]
+            if other_admins < 1:
+                raise ValueError("Cannot delete the last active administrator.")
         cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
         conn.commit()
-        return cur.rowcount > 0
+        removed = cur.rowcount > 0
+    if removed:
+        revoke_user_sessions(user_id)
+    _key_changed(user_id, None)
+    return removed
+
+
+def get_user_preference(user_id: str, pref_key: str) -> Optional[str]:
+    """Read a non-secret per-user preference string (e.g. github_repos)."""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT pref_value FROM user_preferences WHERE user_id = ? AND pref_key = ?",
+            (user_id, pref_key.strip().lower()),
+        ).fetchone()
+        return row["pref_value"] if row else None
+
+
+def set_user_preference(user_id: str, pref_key: str, pref_value: str) -> None:
+    """Save or clear a non-secret per-user preference string."""
+    key = pref_key.strip().lower()
+    with get_db_connection() as conn:
+        if pref_value is None:
+            conn.execute("DELETE FROM user_preferences WHERE user_id = ? AND pref_key = ?", (user_id, key))
+        else:
+            conn.execute(
+                """INSERT INTO user_preferences (user_id, pref_key, pref_value, updated_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(user_id, pref_key) DO UPDATE SET pref_value = excluded.pref_value, updated_at = excluded.updated_at""",
+                (user_id, key, str(pref_value), int(time.time())),
+            )
+        conn.commit()
 
 
 def get_user_by_id(user_id: str) -> Optional[Dict[str, Any]]:
@@ -546,6 +648,31 @@ def _decrypt_key(encrypted_b64: str, nonce_b64: str) -> str:
     raise last
 
 
+# Names that older versions saved by mistake: "input" came from the search field of IOC Search and holds a searched value.
+NOT_A_PROVIDER = frozenset({"input"})
+
+
+def invalid_key_entries() -> List[Dict[str, Any]]:
+    """Entries that are no API keys, with user and time and without their value."""
+    marks = ",".join("?" * len(NOT_A_PROVIDER))
+    with get_db_connection() as conn:
+        return [dict(r) for r in conn.execute(f"SELECT k.user_id, u.username, k.provider, k.updated_at FROM user_api_keys k LEFT JOIN users u ON u.id = k.user_id WHERE k.provider IN ({marks})", tuple(NOT_A_PROVIDER))]
+
+
+_KEY_LISTENERS: List[Any] = []
+
+
+def on_key_change(listener) -> None:
+    """Calls `listener(user_id, provider)` after a key was saved or removed. The provider is None when the account was deleted."""
+    if listener not in _KEY_LISTENERS:
+        _KEY_LISTENERS.append(listener)
+
+
+def _key_changed(user_id: str, provider: Optional[str]) -> None:
+    for listener in _KEY_LISTENERS:
+        listener(user_id, provider)
+
+
 def save_user_api_key(user_id: str, provider: str, raw_key: str) -> None:
     """Encrypt and store an API key for a specific user."""
     provider = provider.strip().lower()
@@ -568,6 +695,7 @@ def save_user_api_key(user_id: str, provider: str, raw_key: str) -> None:
             (user_id, provider, enc_key, nonce, now)
         )
         conn.commit()
+    _key_changed(user_id, provider)
 
 
 def delete_user_api_key(user_id: str, provider: str) -> bool:
@@ -579,7 +707,9 @@ def delete_user_api_key(user_id: str, provider: str) -> bool:
             (user_id, provider)
         )
         conn.commit()
-        return cur.rowcount > 0
+        removed = cur.rowcount > 0
+    _key_changed(user_id, provider)
+    return removed
 
 
 def get_user_api_key(user_id: str, provider: str) -> Optional[str]:
@@ -631,7 +761,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="MANTIS User & Admin Account CLI Management")
     parser.add_argument("--reset-admin", nargs="?", const="", help="Reset admin password (autogenerates if no password provided)")
     parser.add_argument("--username", default="admin", help="Admin username to reset (default: admin)")
+    parser.add_argument("--list-invalid-keys", action="store_true", help="List saved entries that are no API keys. Their values are not shown")
+    parser.add_argument("--delete-invalid-keys", action="store_true", help="Delete the entries that --list-invalid-keys shows. Real API keys stay")
     args = parser.parse_args()
+
+    if args.list_invalid_keys or args.delete_invalid_keys:
+        entries = invalid_key_entries()
+        for entry in entries:
+            print(f"{entry['provider']}  user {entry['username'] or entry['user_id']}  saved {time.strftime('%Y-%m-%d', time.gmtime(entry['updated_at'] or 0))}")
+            if args.delete_invalid_keys:
+                delete_user_api_key(entry["user_id"], entry["provider"])
+        print(f"{len(entries)} invalid entries {'deleted' if args.delete_invalid_keys else 'found, nothing was changed'}.")
+        sys.exit(0)
 
     if args.reset_admin is not None:
         new_pw = args.reset_admin.strip()

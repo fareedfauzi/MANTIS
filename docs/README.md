@@ -16,11 +16,14 @@ Start with the guide that matches your task. Each feature guide has the same lay
 | Guide | Sidebar group | Covers |
 | --- | --- | --- |
 | [IOC Search](ioc-search.md) | IOC Intelligence | Hash, domain, IP, URL, keyword lookups; source selection; pivots; history; data feeds. |
+| [Kaspersky TIP](kaspersky-tip.md) | IOC Intelligence | Lookups, quota, license questions and a table of all ten APIs. |
+| [IOC Search Providers](ioc-providers.md) | IOC Intelligence | Provider coverage, reputation feed list and limits. |
+| [IOC Search closure](ioc-search-closure.md) | IOC Intelligence | Refinement completed, live validation outstanding. State of all 55 sources, corrected findings, permissions and remaining limitations. |
 | [Offensive AI Intelligence](offensive-ai-intelligence.md) | IOC and infrastructure intelligence | Keyless framework infrastructure, curated incidents, snapshots, case evidence, and AI retrieval. |
 | [MANTIS AI](mantis-ai.md) | Panel (all pages) | Chat, pivot recommendations, agent runs, case sync, attribution, reports, AI workspace export. |
-| [Infrastructure Hunting](infrastructure-hunting.md) | IOC Intelligence | Seed fingerprinting, C2 playbooks, multi-engine hunts, pivots, confidence tiers, scheduled runs. |
+| [Infrastructure Hunting](infrastructure-hunting.md) | IOC Intelligence | Seed fingerprinting, C2 playbooks, multi-engine searches, relationship evidence, saved hunts, OpenDir Hunt with Evidence Collection. |
 | [Threat Intelligence](threat-intelligence.md) | Threat Intelligence | Today's Intelligence, CTI Articles, Ransomware Monitor, Intel Reports, PoC Index, OSV. |
-| [Threat Knowledge](threat-knowledge.md) | Threat Knowledge | Threat Actors, Kaspersky TIP, Malware & Tools, Hunting Library. |
+| [Threat Knowledge](threat-knowledge.md) | Threat Knowledge | Threat Actors, Malware & Tools, Hunting Library. |
 | [Sigma Rules](sigma-rules.md) | Threat Knowledge | Rules Explorer, Stats, Emerging Threats, MITRE ATT&CK, Convert, Manager. |
 | [YARA](yara.md) | Threat Knowledge | Rule Explorer, Sample Scanner, Rule Workbench. |
 | [Similarity](similarity.md) | Threat Knowledge | Families, reference samples, multi-format extraction, comparison and score bands. |
@@ -29,9 +32,10 @@ Start with the guide that matches your task. Each feature guide has the same lay
 
 | Guide | Sidebar group | Covers |
 | --- | --- | --- |
-| [Monitoring](monitoring.md) | Monitor | X Monitor, Breach Watcher, Credential Stealer. |
+| [Exposure Management](exposure-management.md) | Investigation | Organization profiles, assets, imported assessment results, CVE applicability, findings and relevant threats. |
+| [Monitoring](monitoring.md) | Monitor | X Monitor, Breach Monitoring, Stealer Intelligence. |
 | [Telegram Toolkit](telegram-toolkit.md) | Telegram Toolkit | Account login, channel monitoring, targets, bots, message dumps, Discord C2 dump. |
-| [Samples Downloader](vt_bulk_downloader.md) | Samples Downloader | Batch VirusTotal sample acquisition, folder or encrypted ZIP. |
+| [Sample Downloader](vt_bulk_downloader.md) | Sample Downloader | Check hashes and download samples from VirusTotal or MalwareBazaar. |
 
 ## Reverse engineering and drawing
 

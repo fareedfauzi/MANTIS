@@ -37,11 +37,12 @@ class BulkRulesTests(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def test_export_only_valid_rule_from_mixed_file(self):
-        path, count = yara_repos.export_valid_rules(["test"])
+        path, count, withheld = yara_repos.export_valid_rules(["test"])
         self.addCleanup(lambda: Path(path).unlink(missing_ok=True))
-        self.assertEqual(count, 1)
+        self.assertEqual((count, withheld), (1, 0))
         with zipfile.ZipFile(path) as archive:
-            self.assertEqual(archive.namelist(), ["test/mixed.yar"])
+            self.assertEqual(archive.namelist(), ["test/mixed.yar", "LICENSES.csv"])
+            self.assertIn("Good,test/mixed.yar,,Not stated,,Not stated", archive.read("LICENSES.csv").decode("utf-8-sig"))
             source = archive.read("test/mixed.yar").decode()
             self.assertIn('import "pe"', source)
             self.assertIn("rule Good", source)

@@ -22,3 +22,63 @@ This document tracks known security risks that were evaluated during Phases 2–
 - **Linux / Docker Validation (Release Check):** Phases 2–7 were validated on Windows; execute full Team Server and Workstation startup, staging permissions, and reverse-engineering tool discovery checks on Linux/Docker before tagging a public release.
 - **Dependency Advisory Verification (Release Check):** Run automated vulnerability scanning (`pip-audit` / `safety`) in CI against `requirements.txt` and evaluate upgrading `urllib3` from `1.26.20` to `>=2.2.2` when migrating off the 1.26 line.
 - **Incremental Modularization:** Continue extracting remaining domain route groups from `backend/main.py` into `backend/routers/` and self-contained modules from `frontend/app.js` using the established `build_router(...)` and `window.MantisUtils` patterns.
+
+## 5. Security and Privacy Debt after the IOC Search Closure
+
+Recorded on 26 December 2026. All are outstanding. The missing permission check for exports of Infrastructure Hunting was closed. The missing owners of saved hunts and runs were closed. The missing AI boundary of the Telegram pages was closed on 27 December 2026.
+
+| Issue | Priority | Current limitation | Proposed resolution | Affected components |
+| --- | --- | --- | --- | --- |
+| Scheduled infrastructure hunts | Medium | Switched off. They ran the hunts of all people with keys of the server | Review owners, keys, request limits and storage first | `backend/infra_hunt_service.py` |
+| Provider answers in old infrastructure runs | Medium | Two of five single runs from before IS-1 hold original answers in `infra_hunts.db`, and so does the backup from before the migration. Nothing in MANTIS reads them, but they stay on the disk, and the retention terms of the providers were not checked | Delete the runs and the backup after approval | `backend/data/infra_hunts.db`, `backend/data/backups/` |
+| Storage terms of infrastructure sources | Medium | By default a workstation saves records of VirusTotal, Shodan and GreyNoise in investigations. The terms were not verified. Other commercial sources are closed until an administrator confirms them | Check the terms and set `MANTIS_STORAGE_TERMS_CONFIRMED` | `backend/ai_provider_normalizers.py` |
+| Open directories without an owner | Low | Records of older versions with several or no known owners are read-only for administrators on a Team Server | Assign or delete them after a decision | `backend/opendir_owner_migration.py` |
+| Provider keys in the browser | Medium | Keys are plain text in the storage of the browser. On a Team Server MANTIS separates them by account, but a person with access to the same browser profile can still read them with developer tools | Use only the keys of the account on a Team Server, after all features can read them there | `frontend/auth.js`, `frontend/app.js` |
+| Credential verification limits | Medium | Offline regression supports the accepted cross-module consistency checkpoint. Real provider access, plans, quotas and shared-browser account transitions still need controlled validation | Validate with authorized accounts, a documented request budget and explicit human approval. Keep C2 & Tool Exposure credential execution changes in a separate step | API Keys, Team Server, C2 & Tool Exposure |
+| Shared exposure snapshots | Low | Records of providers without confirmed storage terms are no longer saved or shared on a Team Server. Snapshots still have no owner. A database from a workstation keeps its older records on the disk, but a Team Server does not show them | Owners and keys on the server | `backend/exposure_monitor.py` |
+| Parsing of samples in the MANTIS process | Medium | Static Triage and Evidence Collection limit the size of a file, not the time or memory of the parser (audit M3) | Parse in a separate process with a deadline | `backend/static_triage.py` |
+| Waiting uploads and jobs | Low | Each upload has limits, but there is no common limit for all of them (audit M4) | One budget for disk and queue | `backend/binary_lab.py` |
+| Comparison of backups | Low | A backup is checked by tables and rows, not by views, triggers and indexes (audit M5) | Compare them, and rehearse a complete restore | `backend/data_safety.py` |
+| Request limit of C2 & Tool Exposure | Low | It holds for one check in one process (audit M7) | Shared state, when several workers are used | `backend/exposure_monitor.py` |
+| Evidence files at rest | Medium | Collected files are stored unencrypted, as in the Malware Repository | Disk encryption, or a decision about encryption in MANTIS | `backend/data/evidence/` |
+| Copies of provider answers on the disk | Low | The answer cache keeps original answers, separated by key and account, until they expire. Files older than a day are deleted | Check the storage terms of each provider | `backend/persistent_snapshot.py` |
+| Retention of open directories | Low | Saved directories and file names have no time limit | Decide on a period | `backend/opendir_hunt.py` |
+| Retention of investigations | Low | Every lookup and search for related hosts is saved for its analyst, without a limit | Decide on a period or a number | `backend/infra_hunt_service.py` |
+| Telegram secrets at rest | Medium | Bot tokens are stored as plain text in `telegram_intel.db`, and the Telegram session and API hash as plain text in `.env` | Encrypt them with the existing key storage of MANTIS, and keep old entries readable | `backend/tg_intel.py` |
+
+## 6. Functional and Test Debt
+
+Recorded on 25 December 2026. None of these is a security risk.
+
+| Issue | Priority | Current limitation | Proposed resolution | Affected components |
+| --- | --- | --- | --- | --- |
+| Controlled live provider verification | High | The refined IOC Search providers were checked with synthetic answers. Real accounts, plans and quotas were not tested. Pending requests: Hybrid Analysis 2, YARAify 1, Kaspersky TIP 5 to 6, Silent Push 1, Validin 2. MISP needs an instance | One documented lookup for each provider with harmless public indicators, started by an administrator, with the used quota written down | `backend/intel_query.py`, `frontend/ioc-*.js`, API Keys |
+| Team Server Lookup History synchronization | Medium | History is stored in the browser profile, separated by account. It is not shared between computers, and a person with access to the profile can read it with developer tools | Store history for each user on the server, with import of existing entries, a limit and deletion | `frontend/app.js` (history), `frontend/ioc-search.js`, a new route, user permissions |
+| Setting `extra_extensions` of the Telegram harvester | Low | The value is saved but has no effect, because MANTIS downloads only file types that its importer reads | Remove the setting or explain it | `backend/credential_stealer.py` |
+| Misleading clickable values in provider result cards | Medium | Some older cards link values that start a new search without saying so. The refined providers use labelled buttons | Correct them with each provider refinement | `frontend/app.js` renderers of providers that are not refined yet |
+| HTTP 200 for some failed requests | Low | Deleting a record that does not exist, and converting an invalid Sigma rule, answer with HTTP 200 and `deleted: false` or `success: false`. The pages depend on it | Change the status together with the pages | `backend/main.py`, `frontend/app.js` |
+| Playwright test environment | Medium | Playwright and its browsers are not installed, so `test_ai_provider_ui_playwright.py` does not run | Add an optional test requirements file and an install step, and run it in CI | `backend/test_ai_provider_ui_playwright.py`, CI |
+
+### Integration options
+
+These are possible extensions, not faults. Each one needs approval first. The tables in [IOC Search Providers](ioc-providers.md) have the details.
+
+| Option | Priority | Benefit |
+| --- | --- | --- |
+| Kaspersky TIP: Data Feeds and TAXII, Reporting, Hunt Hub, Digital Footprint | Open | Listed in [Kaspersky TIP](kaspersky-tip.md). License terms for storage, sharing and AI have to be settled first |
+| MalShare `hashlookup` | Medium | Checks a whole Sample Downloader list with one request |
+| Hybrid Analysis archive contents | Low | Shows the files of an archive |
+| MalShare daily lists | Low | Daily statistics of file types and sources |
+
+### MANTIS AI: Contextual Analysis & Deep Research
+
+Deferred. Nothing is designed, selected or built yet. It is the possible successor of Threat Assessment & Triage, which was removed because its classifications were unreliable.
+
+- AI assistance that knows the context of the open module
+- Deep research that only the analyst starts, including public web sources
+- Findings with evidence and citations, and a check of attribution evidence
+- Follow-up questions
+- Optional connection to external agents, including Hermes
+- Results can be added to Case Manager
+
+**Condition**: MANTIS stays a complete intelligence workbench without AI and without an external agent framework.

@@ -515,3 +515,5 @@ body.mantis-user-analyst #settings-nav-users,
 body:not(.mantis-user-admin) #settings-nav-users {
     display: none !important;
 }
+
+.user-form-problem { margin: 10px 0 0; }

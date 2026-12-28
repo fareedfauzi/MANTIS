@@ -65,14 +65,14 @@
             }
 
             const isDanger = !!opts.danger;
-            const iconClass = opts.icon || (isDanger ? 'fa-triangle-exclamation' : 'fa-circle-question');
+            const iconClass = opts.icon || (isDanger ? 'warning' : 'help');
             const iconBoxClass = isDanger ? 'mantis-dialog-icon-danger' : 'mantis-dialog-icon-warning';
 
             root.innerHTML = `
                 <div class="mantis-dialog-card" id="mantis-dialog-card">
                     <div class="mantis-dialog-header">
                         <div class="mantis-dialog-icon-box ${iconBoxClass}">
-                            <i class="fa-solid ${iconClass}"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">${iconClass}</span>
                         </div>
                         <div class="mantis-dialog-title-wrap">
                             <h3 class="mantis-dialog-title">${opts.title}</h3>
@@ -144,10 +144,10 @@
             }
 
             const iconMap = {
-                error: { icon: 'fa-circle-xmark', box: 'mantis-dialog-icon-danger' },
-                warning: { icon: 'fa-triangle-exclamation', box: 'mantis-dialog-icon-warning' },
-                success: { icon: 'fa-circle-check', box: 'mantis-dialog-icon-success' },
-                info: { icon: 'fa-circle-info', box: 'mantis-dialog-icon-info' }
+                error: { icon: 'cancel', box: 'mantis-dialog-icon-danger' },
+                warning: { icon: 'warning', box: 'mantis-dialog-icon-warning' },
+                success: { icon: 'check_circle', box: 'mantis-dialog-icon-success' },
+                info: { icon: 'info', box: 'mantis-dialog-icon-info' }
             };
 
             const cfg = iconMap[opts.type] || iconMap.info;
@@ -156,7 +156,7 @@
                 <div class="mantis-dialog-card" id="mantis-dialog-card">
                     <div class="mantis-dialog-header">
                         <div class="mantis-dialog-icon-box ${cfg.box}">
-                            <i class="fa-solid ${cfg.icon}"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">${cfg.icon}</span>
                         </div>
                         <div class="mantis-dialog-title-wrap">
                             <h3 class="mantis-dialog-title">${opts.title}</h3>

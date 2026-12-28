@@ -14,6 +14,7 @@
         done: 'Ready',
         skipped: 'Cached',
         error: 'Failed',
+        timed_out: 'Timed out',
     };
 
     let overlay = null;
@@ -85,12 +86,12 @@
         if (!overlay || !overlay._pill) return;
         var tasks = (lastSnapshot && lastSnapshot.tasks) || [];
         var finished = tasks.filter(function (t) {
-            return t.state === 'done' || t.state === 'skipped' || t.state === 'error';
+            return t.state === 'done' || t.state === 'skipped' || t.state === 'error' || t.state === 'timed_out';
         }).length;
         var text = 'Preparing threat-intel data';
         if (tasks.length) text += ' — ' + finished + '/' + tasks.length + ' ready';
         overlay._pill.replaceChildren(
-            el('i', 'fa-solid fa-circle-notch mantis-spin'),
+            el('span', 'material-symbols-outlined ms-spin', 'progress_activity'),
             el('span', null, text));
     }
 
@@ -105,7 +106,7 @@
         const fill = el('div', 'startup-loader-fill');
         let pct;
         if (task.state === 'done' || task.state === 'skipped') pct = 100;
-        else if (task.state === 'error') pct = 100;
+        else if (task.state === 'error' || task.state === 'timed_out') pct = 100;
         else if (task.state === 'waiting') pct = 0; // not started yet: empty bar, no animation
         else if (task.total && task.total > 0) pct = Math.min(100, Math.round((task.done / task.total) * 100));
         else pct = null; // running with unknown total: indeterminate
@@ -124,7 +125,31 @@
                 : task.done + ' / ' + task.total;
             detail = counts + (task.message ? ' · ' + task.message : '');
         }
-        row.appendChild(el('div', 'startup-loader-detail', detail));
+        const foot = el('div', 'startup-loader-foot');
+        foot.appendChild(el('div', 'startup-loader-detail', detail));
+        if (task.state === 'error' || task.state === 'timed_out') {
+            const retryBtn = el('button', 'startup-loader-retry', 'Retry');
+            retryBtn.type = 'button';
+            retryBtn.addEventListener('click', async function () {
+                retryBtn.disabled = true;
+                retryBtn.textContent = 'Retrying…';
+                try {
+                    await fetch(API_BASE + '/api/meta/startup-progress/retry/' + encodeURIComponent(task.key), {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                    });
+                    if (!timer) {
+                        timer = setInterval(() => { if (!dismissed) poll(); }, POLL_MS);
+                    }
+                    poll();
+                } catch (_) {
+                    retryBtn.disabled = false;
+                    retryBtn.textContent = 'Retry';
+                }
+            });
+            foot.appendChild(retryBtn);
+        }
+        row.appendChild(foot);
         return row;
     }
 

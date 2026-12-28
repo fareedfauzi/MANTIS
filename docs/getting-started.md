@@ -110,7 +110,21 @@ Each analyst stores their own provider keys in **Settings -> API Keys**. Keys ar
 
 ## 5. Add API keys
 
-Open **Settings -> API Keys** and paste the keys for the providers you use. Badges show which sources are ready. The Data Feeds page shows the same readiness under **API Key Configuration**.
+Open **Settings -> API Keys** and paste the keys for the providers you use. Every page shows the same state of a key:
+
+| State | Meaning |
+| --- | --- |
+| Configured, or only in this browser | This browser has the key. On a Team Server, enter it again if your account does not have it yet |
+| Saved in account | The server keeps the key for your account. IOC Search, Infra Search, OpenDir Hunt and the Sample Downloader use it |
+| Server key | You have no key of your own, and the administrator lets you use the key of the server |
+| Saved key unreadable | The server cannot decrypt the key. Enter it again |
+| Setup incomplete | The key is there, but the server lacks a setting, such as the organization ID of Censys |
+| Key rejected, Limited by plan | What the provider last answered, with the date. MANTIS forgets it after a restart. You can still try again |
+| Not verified | No provider has answered yet with this key. An available key does not prove that your plan covers a request |
+
+A lookup uses the key of the browser first, then the key of your account, then a shared key of the server. These features use only a key that is in your browser: C2 & Tool Exposure (except Validin), sandbox submissions of the AI Binary Lab, Kaspersky actor profiles and reports, Leak-Lookup, and X Monitoring. They say so when your key is only in the account.
+
+On a Team Server, the keys in a browser belong to the account that entered them. When somebody else signs in, MANTIS sets them aside and restores them only for their owner. Keys from before this rule have no owner, so enter them again.
 
 You can also set server-side environment variables, for example:
 
@@ -118,11 +132,14 @@ You can also set server-side environment variables, for example:
 export SHODAN_API_KEY=...
 export RANSOMWARE_LIVE_API_KEY=...
 export GREYNOISE_API_KEY=...
+export MANTIS_CONTACT=...        # optional contact for providers that ask for one, such as SANS ISC
 ```
 
 Supported names include `GITHUB_TOKEN`, `CENSYS_PAT`, `CENSYS_API_KEY`, `DRIFTNET_API_TOKEN`, `SILENT_PUSH_API_KEY`, `VALIDIN_API_KEY`, `ETUGEN_API_KEY`, `NETLAS_API_KEY`, `ZOOMEYE_API_KEY`, `PULSEDIVE_API_KEY`, and `IOCINTEL_*` / `MANTIS_*` variants read by `intel_query.py`. The VirusTotal downloader accepts `IOCINTEL_VT_KEY`.
 
-Keyless sources (crt.sh, RIPEstat, OpenPhish, ThreatMiner, the local CTI and PoC databases, and others) work without any key.
+In Team Server mode, the Shodan key of the server is used only for analysts without their own key, and only with `MANTIS_SHODAN_SHARED_KEY=true`. This includes Infrastructure Hunting and OpenDir Hunt. Infrastructure Hunting uses the GreyNoise key of the server only with `MANTIS_GREYNOISE_SHARED_KEY=true`. FOFA, ZoomEye, Netlas, LeakIX, Silent Push and Validin have the same rule with `MANTIS_FOFA_SHARED_KEY`, `MANTIS_ZOOMEYE_SHARED_KEY`, `MANTIS_NETLAS_SHARED_KEY`, `MANTIS_LEAKIX_SHARED_KEY`, `MANTIS_SILENTPUSH_SHARED_KEY` and `MANTIS_VALIDIN_SHARED_KEY`. Check the terms of the provider first.
+
+Keyless sources (crt.sh, RIPEstat, OpenPhish, the local CTI and PoC databases, and others) work without any key.
 
 ## 6. Configure MANTIS AI
 
@@ -132,7 +149,7 @@ Reasoning models spend output tokens on hidden reasoning. If you see "The AI pro
 
 ## 7. Configure GitHub sources
 
-Under **Settings -> GitHub**, list the repositories the GitHub Threat Intel Repo search should query. These are used by IOC lookups with the GitHub source.
+Under **Settings -> GitHub**, list the repositories the GitHub Threat Intel Repo search should query. These are used by the source GitHub Threat Intel Repos. It searches at most ten repositories. If a search fails, click **Check Repositories** in the result to find entries that were moved or are not available.
 
 ## 8. Data locations
 

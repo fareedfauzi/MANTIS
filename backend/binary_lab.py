@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
-import io
 import json
 import os
 import queue
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 import zipfile
+import zlib
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+
+import pyzipper  # reads AES, which malware archives often use
 
 import ai_case_service
 import ai_providers as _ap
@@ -60,6 +65,7 @@ OUTPUT_DIR = DATA_DIR / "output"
 RUNTIME_DIR = BASE_DIR / "omni_runtime"
 SETTINGS_PATH = Path(os.environ.get("MANTIS_BINARY_LAB_SETTINGS") or (DATA_DIR / "settings.json"))
 MAX_EVENTS = 500
+MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 512
 MAX_ARCHIVE_MEMBER_BYTES = 256 * 1024 * 1024
@@ -136,6 +142,18 @@ _ADMIN_ONLY_TOOL_KEYS = frozenset({"ida_path", "ghidra_path", "goresym_path", "i
 
 _LOCK = threading.RLock()
 _CANCEL: Dict[str, threading.Event] = {}
+_REPORT_RETRIES: set[str] = set()
+_ACTIVE = frozenset({"queued", "running", "cancelling"})
+
+
+def _max_parallel_jobs() -> int:
+    try:
+        return max(1, min(16, int(os.environ.get("MANTIS_BINARY_LAB_MAX_JOBS") or 2)))
+    except ValueError:
+        return 2
+
+
+_SLOTS = threading.BoundedSemaphore(_max_parallel_jobs())
 
 
 def _ensure_dirs() -> None:
@@ -286,6 +304,7 @@ def get_settings(
         "max_output_tokens": mantis_ai.get("max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
         "available": bool(mantis_ai.get("available")),
         "unavailable_reason": mantis_ai.get("unavailable_reason", ""),
+        "availability": mantis_ai.get("availability"),
         "api_key_set": bool(mantis_ai.get("api_key_set")),
         "verification": mantis_ai.get("verification") or {},
         "account_status": mantis_ai.get("account_status"),
@@ -440,37 +459,98 @@ def engine_status() -> Dict[str, Any]:
         "ghidra_path": settings["ghidra_path"],
         "ghidra_available": settings["ghidra_available"],
         "ilspycmd_path": settings.get("ilspycmd_path", ""),
+        "dotnet_available": True,
         "capabilities": {
-            "native": True,
+            "native": bool(settings["ida_available"] or settings["ghidra_available"]),
             "dotnet": True,
             "ida": settings["ida_available"],
             "ghidra": settings["ghidra_available"],
             "workspace_export": True,
-            "function_renaming": True,
-            "variable_renaming": True,
+            "function_renaming": bool(settings["ida_available"]),
+            "variable_renaming": bool(settings["ida_available"]),
             "workspace_analysis": True,
-            "autonomous_investigation": True,
+            "autonomous_investigation": bool(settings["ida_available"]),
             "threat_attribution_lookup": True,
             "reports": ["md", "html", "pdf"],
         },
     }
 
 
-def stage_uploads(files: Iterable[Any]) -> List[str]:
+_ARCHIVE_PASSWORDS = ("infected", "malware", "clean", "password", "1234")
+_BAD_MEMBER = (RuntimeError, NotImplementedError, zipfile.BadZipFile, pyzipper.BadZipFile, zlib.error, EOFError, OSError, ValueError)
+
+
+def _unique_path(folder: Path, name: str) -> Path:
+    path, counter = folder / name, 1
+    while path.exists():
+        path = folder / f"{Path(name).stem}-{counter}{Path(name).suffix}"
+        counter += 1
+    return path
+
+
+def _extract_member(archive: Any, member: Any, passwords: List[Optional[bytes]], target: Path) -> bool:
+    """Write one member. The size in the archive is only a claim, so the real size is limited too."""
+    for password in passwords:
+        try:
+            size = 0
+            with archive.open(member, pwd=password) as source, open(target, "wb") as out:
+                while chunk := source.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > MAX_ARCHIVE_MEMBER_BYTES or size > member.file_size:
+                        raise ValueError("The member is larger than the archive says.")
+                    out.write(chunk)
+            if size:
+                return True
+        except _BAD_MEMBER:
+            pass
+        target.unlink(missing_ok=True)
+    return False
+
+
+def _extract_archive(path: Path, folder: Path, password: str, budget: int) -> tuple[List[str], List[dict], int]:
+    """Extracted files, skipped members with the reason, and the number of bytes written."""
+    extracted: List[str] = []
+    skipped: List[dict] = []
+    written = 0
+    known = [password] if password else []
+    passwords = [None, *(p.encode("utf-8") for p in dict.fromkeys([*known, *_ARCHIVE_PASSWORDS]))]
+
+    def skip(name: str, reason: str) -> None:
+        skipped.append({"path": f"{path.name}: {name}", "reason": reason})
+
+    with pyzipper.AESZipFile(path, "r") as archive:
+        members = [m for m in archive.infolist()
+                   if not m.is_dir() and m.file_size > 0 and not m.filename.startswith((".", "__MACOSX"))]
+        if len(members) > MAX_ARCHIVE_MEMBERS:
+            skip(f"{len(members) - MAX_ARCHIVE_MEMBERS} files", f"Only the first {MAX_ARCHIVE_MEMBERS} files of an archive are read.")
+        for member in members[:MAX_ARCHIVE_MEMBERS]:
+            if member.file_size > MAX_ARCHIVE_MEMBER_BYTES:
+                skip(member.filename, f"Larger than {MAX_ARCHIVE_MEMBER_BYTES // 1024 ** 2} MB.")
+                continue
+            if written + member.file_size > budget:
+                raise ValueError("Binary Lab archive expands beyond the 1 GiB batch limit.")
+            encrypted = bool(member.flag_bits & 0x1)
+            target = _unique_path(folder, f"extracted_{_safe_name(Path(member.filename).name)}")
+            if _extract_member(archive, member, passwords[1:] if encrypted else [None], target):
+                written += target.stat().st_size
+                extracted.append(str(target))
+            else:
+                skip(member.filename, "The archive password is not known." if encrypted else "The file could not be extracted.")
+    return extracted, skipped, written
+
+
+def stage_uploads(files: Iterable[Any], password: str = "", skipped: Optional[List[dict]] = None) -> List[str]:
+    """Store uploads and unpack ZIP archives. Members that could not be read are added to `skipped`."""
     _ensure_dirs()
-    staging_id = f"upload-{uuid.uuid4().hex[:12]}"
-    target = UPLOADS_DIR / staging_id
+    skipped = skipped if skipped is not None else []
+    target = UPLOADS_DIR / f"upload-{uuid.uuid4().hex[:12]}"
     target.mkdir(parents=True, exist_ok=True)
     paths: List[str] = []
     total = 0
+    unpacked = 0
     try:
         for upload in files:
-            name = _safe_name(getattr(upload, "filename", "sample"))
-            path = target / name
-            suffix = 1
-            while path.exists():
-                path = target / f"{Path(name).stem}-{suffix}{Path(name).suffix}"
-                suffix += 1
+            path = _unique_path(target, _safe_name(getattr(upload, "filename", "sample")))
             with open(path, "wb") as handle:
                 while True:
                     chunk = upload.file.read(1024 * 1024)
@@ -486,35 +566,12 @@ def stage_uploads(files: Iterable[Any]) -> List[str]:
             if not zipfile.is_zipfile(path):
                 paths.append(str(path))
                 continue
-
-            extracted: List[str] = []
-            with zipfile.ZipFile(path, "r") as archive:
-                passwords = [None, b"infected", b"malware", b"clean", b"password", b"1234"]
-                extracted_total = 0
-                for member in archive.infolist()[:MAX_ARCHIVE_MEMBERS]:
-                    if member.is_dir() or member.filename.startswith((".", "__MACOSX")):
-                        continue
-                    if member.file_size <= 0 or member.file_size > MAX_ARCHIVE_MEMBER_BYTES:
-                        continue
-                    if extracted_total + member.file_size > MAX_UPLOAD_BYTES:
-                        raise ValueError("Binary Lab archive expands beyond the 1 GiB batch limit.")
-                    member_name = _safe_name(Path(member.filename).name)
-                    member_path = target / f"extracted_{member_name}"
-                    counter = 1
-                    while member_path.exists():
-                        member_path = target / f"extracted_{Path(member_name).stem}-{counter}{Path(member_name).suffix}"
-                        counter += 1
-                    data = None
-                    for password in passwords:
-                        try:
-                            data = archive.read(member, pwd=password)
-                            break
-                        except (RuntimeError, zipfile.BadZipFile):
-                            continue
-                    if data:
-                        member_path.write_bytes(data)
-                        extracted_total += len(data)
-                        extracted.append(str(member_path))
+            try:
+                extracted, missed, written = _extract_archive(path, target, password, MAX_UPLOAD_BYTES - unpacked)
+            except (zipfile.BadZipFile, pyzipper.BadZipFile, NotImplementedError, struct.error) as exc:
+                extracted, missed, written = [], [{"path": path.name, "reason": f"The archive could not be read: {exc}"}], 0
+            unpacked += written
+            skipped.extend(missed)
             paths.extend(extracted or [str(path)])
         if not paths:
             shutil.rmtree(target, ignore_errors=True)
@@ -558,6 +615,7 @@ def start_job(
     *,
     scope_id: Optional[str] = None,
     is_admin: bool = True,
+    skipped: Optional[List[dict]] = None,
 ) -> Dict[str, Any]:
     _ensure_dirs()
     resolved_scope = scope_id or _ap_storage.SCOPE_WORKSTATION
@@ -592,22 +650,53 @@ def start_job(
         effective["executable_path"] = overrides["executable"]
     if effective.get("disassembler") == "ghidra":
         effective["autonomous_investigation"] = False
+        effective["rename_functions"] = False
+        effective["rename_variables"] = False
+        effective["rename_functions_with_address"] = False
+        effective["generate_workspace"] = True
+    workflow_mode = str(overrides.get("workflow_mode") or "").strip().lower()
+    if workflow_mode:
+        effective["workflow_mode"] = workflow_mode
+    if workflow_mode == "ida_enrichment":
+        if effective.get("disassembler") != "ida":
+            raise ValueError("IDA Database Enrichment requires the IDA Pro engine.")
+        effective["analyze_workspace"] = False
+        effective["autonomous_investigation"] = False
+    elif workflow_mode == "workspace_export":
+        effective["generate_workspace"] = True
+        effective["analyze_workspace"] = False
+        effective["autonomous_investigation"] = False
+        effective["rename_functions"] = False
+        effective["rename_variables"] = False
+        effective["threat_attribution_lookup"] = False
+    if effective.get("dotnet_mode") not in {"skip", "decompile"}:
+        effective["dotnet_mode"] = base.get("dotnet_mode", "decompile")
     samples, rejected = _discover_paths(paths, bool(effective.get("recursive", True)))
+    rejected = [*(skipped or []), *rejected]
     if not samples:
         reason = rejected[0]["reason"] if rejected else "No supported samples were found."
         raise ValueError(reason)
+    # The same content twice would be analysed, and paid for, twice.
+    unique: Dict[str, Sample] = {}
+    for sample in samples:
+        digest = _sha256(sample.path)
+        if digest in unique:
+            rejected.append({"path": str(sample.path), "reason": f"Same content as {unique[digest].path.name}."})
+        else:
+            unique[digest] = sample
+    samples = list(unique.values())
     job_id = f"bl_{uuid.uuid4().hex[:16]}"
     output_root = OUTPUT_DIR / job_id
     output_root.mkdir(parents=True, exist_ok=True)
     sample_rows = []
-    for index, sample in enumerate(samples):
+    for index, (digest, sample) in enumerate(unique.items()):
         sample_rows.append({
             "index": index,
             "path": str(sample.path),
             "name": sample.path.name,
             "size": sample.size,
             "kind": sample.kind.job_value,
-            "sha256": _sha256(sample.path),
+            "sha256": digest,
             "status": "queued",
             "stage": "Queued",
             "message": "",
@@ -631,10 +720,15 @@ def start_job(
         for sample in sample_rows:
             sample["sandbox"] = {name: {"status": "queued", "message": "Waiting to start"} for name in enabled}
             sample["sandbox"]["combined"] = {"status": "queued", "message": "Waiting for analysis"}
-    _write_json(_job_path(job_id), job)
+    _CANCEL[job_id] = threading.Event()  # before the record exists, so the list never takes the job for an interrupted one
+    try:
+        _write_json(_job_path(job_id), job)
+    except Exception:
+        _CANCEL.pop(job_id, None)
+        raise
     if enabled:
         import binary_lab_sandbox
-        threading.Thread(target=binary_lab_sandbox.run, args=(job_id, sample_rows, effective, sandbox_options), daemon=True, name=f"sandbox-{job_id}").start()
+        threading.Thread(target=binary_lab_sandbox.run, args=(job_id, sample_rows, effective, sandbox_options, _CANCEL[job_id]), daemon=True, name=f"sandbox-{job_id}").start()
     thread = threading.Thread(target=_run_job, args=(job_id, samples, effective), daemon=True, name=f"binary-lab-{job_id}")
     thread.start()
     return job
@@ -648,11 +742,13 @@ def create_job_from_uploads(
     is_admin: bool = True,
 ) -> Dict[str, Any]:
     """Stage uploaded files to disk and start a new analysis job."""
-    paths = stage_uploads(files)
+    overrides = dict(overrides) if isinstance(overrides, dict) else {}
+    skipped: List[dict] = []
+    paths = stage_uploads(files, str(overrides.pop("archive_password", "") or ""), skipped)
     if not paths:
         raise ValueError("No valid supported files could be staged from the upload.")
     try:
-        return start_job(paths, overrides, scope_id=scope_id, is_admin=is_admin)
+        return start_job(paths, overrides, scope_id=scope_id, is_admin=is_admin, skipped=skipped)
     except Exception:
         uploads_root = UPLOADS_DIR.resolve()
         for raw_path in paths:
@@ -848,21 +944,59 @@ def _append_event(job: Dict[str, Any], kind: str, data: Dict[str, Any]) -> None:
     job["events"] = job["events"][-MAX_EVENTS:]
 
 
-def _run_job(job_id: str, samples: List[Sample], effective: Dict[str, Any], is_resume: bool = False) -> None:
+def _event_text(event: Dict[str, Any], *keys: str) -> str:
+    """A field of a saved event. Older records nest the fields in `data`."""
+    nested = event.get("data") if isinstance(event.get("data"), dict) else {}
+    for key in keys:
+        value = event.get(key) or nested.get(key)
+        if value:
+            return str(value)
+    return ""
+
+
+def _run_job(job_id: str, samples: List[Sample], effective: Dict[str, Any], is_resume: bool = False,
+             indexes: Optional[List[int]] = None) -> None:
+    """Wait for a free slot, then run the job. `indexes` gives the place of each sample in the saved job."""
+    cancel = _CANCEL.setdefault(job_id, threading.Event())
+    held = _SLOTS.acquire(blocking=False)
     try:
-        _run_job_inner(job_id, samples, effective, is_resume)
+        if not held:
+            _update_job(job_id, lambda job: job.update({"stage_message": "Waiting for another Binary Lab job to finish"}))
+            while not held and not cancel.is_set():
+                held = _SLOTS.acquire(timeout=0.5)
+        if cancel.is_set():
+            def stopped(job: Dict[str, Any]) -> None:
+                job.update({"status": "cancelled", "current_stage": "cancelled", "finished_at": _now()})
+                for sample in job.get("samples") or []:
+                    if sample.get("status") == "queued":
+                        sample.update({"status": "cancelled", "stage": "cancelled"})
+                job["summary"] = _summary(job, True)
+            _update_job(job_id, stopped)
+            return
+        _run_job_inner(job_id, samples, effective, is_resume, indexes, cancel)
     except Exception as exc:
-        def fail(job: Dict[str, Any]) -> None:
-            job["status"] = "failed"
-            job["finished_at"] = _now()
-            _append_event(job, "adapter_error", {"message": str(exc)[:1000]})
-        _update_job(job_id, fail)
+        _fail_job(job_id, exc)
     finally:
+        if held:
+            _SLOTS.release()
         _CANCEL.pop(job_id, None)
 
 
+def _fail_job(job_id: str, exc: Exception) -> None:
+    def fail(job: Dict[str, Any]) -> None:
+        job["status"] = "failed"
+        job["finished_at"] = _now()
+        _append_event(job, "adapter_error", {"message": str(exc)[:1000]})
+    _update_job(job_id, fail)
 
-def _run_job_inner(job_id: str, samples: List[Sample], effective: Dict[str, Any], is_resume: bool = False) -> None:
+
+def _summary(job: Dict[str, Any], cancelled: bool) -> Dict[str, Any]:
+    states = [sample.get("status") for sample in job.get("samples") or []]
+    return {"total": len(states), "succeeded": states.count("complete"), "failed": states.count("failed"), "cancelled": cancelled}
+
+
+def _run_job_inner(job_id: str, samples: List[Sample], effective: Dict[str, Any], is_resume: bool = False,
+                   indexes: Optional[List[int]] = None, cancel: Optional[threading.Event] = None) -> None:
     effective = dict(effective)
     effective["output_root"] = str(OUTPUT_DIR / job_id)
     app_settings, api_key, fallback_key = _provider_profile(effective)
@@ -874,9 +1008,9 @@ def _run_job_inner(job_id: str, samples: List[Sample], effective: Dict[str, Any]
         samples=samples,
         is_resume=is_resume,
     )
-    cancel = runner.start(request, event_queue)
-    _CANCEL[job_id] = cancel
-    _update_job(job_id, lambda job: job.update({"status": "running", "started_at": _now()}))
+    _update_job(job_id, lambda job: job.update({
+        "status": "cancelling" if cancel is not None and cancel.is_set() else "running", "started_at": _now(), "stage_message": ""}))
+    runner.start(request, event_queue, cancel)
     try:
         while True:
             try:
@@ -885,6 +1019,8 @@ def _run_job_inner(job_id: str, samples: List[Sample], effective: Dict[str, Any]
                 continue
             kind = str(event.kind)
             data = dict(event.data)
+            if indexes and isinstance(data.get("index"), int) and 0 <= data["index"] < len(indexes):
+                data["index"] = indexes[data["index"]]
 
             def apply(job: Dict[str, Any]) -> None:
                 _append_event(job, kind, data)
@@ -897,30 +1033,14 @@ def _run_job_inner(job_id: str, samples: List[Sample], effective: Dict[str, Any]
                 tot_val = data.get("total")
 
                 if kind == "ida_log_line":
-                    line = str(data.get("line") or "")
-                    if "OMNI_EVENT" in line:
-                        try:
-                            omni_json_str = line.split("OMNI_EVENT", 1)[1].strip()
-                            parsed_omni = json.loads(omni_json_str)
-                            if isinstance(parsed_omni, dict):
-                                stage_val = parsed_omni.get("stage") or stage_val
-                                msg_val = parsed_omni.get("message") or msg_val
-                                curr_val = parsed_omni.get("current") or curr_val
-                                tot_val = parsed_omni.get("total") or tot_val
-                        except Exception:
-                            pass
+                    return
                 elif kind in {"genesect_event", "omni_event", "progress"}:
                     stage_val = data.get("stage") or stage_val
                     msg_val = data.get("message") or msg_val
                     curr_val = data.get("current") or curr_val
                     tot_val = data.get("total") or tot_val
                 elif kind == "log":
-                    msg_val = data.get("message") or msg_val
-                    low_m = str(msg_val).lower()
-                    if "analyzing" in low_m:
-                        stage_val = "investigation"
-                    elif "attribution" in low_m:
-                        stage_val = "attribution"
+                    return
                 elif kind == "sample_stage":
                     stage_val = data.get("stage") or stage_val
                     msg_val = data.get("message") or msg_val
@@ -954,7 +1074,8 @@ def _run_job_inner(job_id: str, samples: List[Sample], effective: Dict[str, Any]
                         sample["stage"] = data.get("stage") or sample["stage"]
                     elif kind == "sample_finished":
                         sample["status"] = "complete" if data.get("ok") else ("cancelled" if data.get("stopped") else "failed")
-                        sample["stage"] = "complete" if data.get("ok") else "failed"
+                        stage_val = sample["status"]
+                        sample["stage"] = stage_val
                         sample["message"] = data.get("message") or ""
                         sample["result"] = data.get("result") or {}
                     if stage_val:
@@ -965,249 +1086,220 @@ def _run_job_inner(job_id: str, samples: List[Sample], effective: Dict[str, Any]
                 if kind == "progress":
                     job["progress"] = data
                 if kind == "batch_finished":
-                    job["summary"] = {
-                        "total": len(job.get("samples") or []),
-                        "succeeded": int(data.get("succeeded") or 0),
-                        "failed": int(data.get("failed") or 0),
-                        "cancelled": bool(data.get("cancelled")),
-                    }
-                    job["status"] = "cancelled" if data.get("cancelled") else ("failed" if data.get("failed") and not data.get("succeeded") else "complete")
+                    for sample in job.get("samples") or []:
+                        if data.get("cancelled") and sample.get("status") in ("queued", "running"):
+                            sample.update({"status": "cancelled", "stage": "cancelled"})
+                    job["summary"] = _summary(job, bool(data.get("cancelled")))
+                    job["status"] = "cancelled" if data.get("cancelled") else ("failed" if data.get("failed") and not job["summary"]["succeeded"] else "complete")
                     job["current_stage"] = "complete" if job["status"] == "complete" else job["status"]
                     job["finished_at"] = _now()
 
-            job = _update_job(job_id, apply)
+            _update_job(job_id, apply)
             if kind == "batch_finished":
                 break
-    except Exception as exc:
-        def fail(job: Dict[str, Any]) -> None:
-            job["status"] = "failed"
-            job["finished_at"] = _now()
-            _append_event(job, "adapter_error", {"message": str(exc)[:1000]})
-        _update_job(job_id, fail)
-    finally:
-        _CANCEL.pop(job_id, None)
+    except Exception:
+        if cancel is not None:
+            cancel.set()  # the analysis must not go on without a job that records it
+        raise
 
 
-def get_job(job_id: str) -> Dict[str, Any]:
+def job_record(job_id: str) -> Dict[str, Any]:
+    """The saved job without a scan of its output files."""
     job = _read_json(_job_path(job_id), {})
     if not job:
         raise ValueError("Unknown Binary Lab job.")
-    root = OUTPUT_DIR / job_id
-    if root.is_dir():
-        # Deduplicate deliverables to 1 canonical publication report per sample/directory
-        # Group by containing directory to eliminate duplicate base_names (workspace_analysis, malware_analysis_report)
-        report_groups = {}
-        all_files = [p for p in root.rglob("*") if p.is_file() and "sandbox_evidence" not in p.relative_to(root).parts]
+    return job
 
-        # 1. First locate HTML reports
-        for p in all_files:
-            name_l = p.name.lower()
-            if name_l.endswith((".html", ".htm")):
-                # Folder identifier
-                parent_key = str(p.parent.relative_to(root).as_posix())
-                if parent_key not in report_groups:
-                    report_groups[parent_key] = {"html": None, "pdf": None, "md": None, "dir": p.parent, "companions": []}
 
-                cur_html = report_groups[parent_key]["html"]
-                # Preference order: report.html > workspace_analysis.html > malware_analysis_report.html > others
-                if cur_html is None:
-                    report_groups[parent_key]["html"] = p
-                else:
-                    if p.name.lower() == "report.html":
-                        report_groups[parent_key]["html"] = p
-                    elif p.name.lower() == "workspace_analysis.html" and cur_html.name.lower() not in ("report.html", "report.htm"):
-                        report_groups[parent_key]["html"] = p
+def sample_output(job: Dict[str, Any], sample_index: int) -> Optional[Path]:
+    """The output folder of one sample. Names alone are not enough: a.exe and aa.exe can be in the same job."""
+    root = OUTPUT_DIR / _validate_job_id(job.get("job_id"))
+    samples = job.get("samples") or []
+    if not (0 <= sample_index < len(samples)) or not root.is_dir():
+        return None
+    folders = [d for d in root.iterdir()
+               if d.is_dir() and d.name != "sandbox_evidence" and not d.name.startswith(".") and ".failed-" not in d.name]
+    digest = str(samples[sample_index].get("sha256") or "").lower()
+    if digest:
+        for folder in folders:
+            if folder.name.lower().endswith(f"-{digest[:12]}"):
+                return folder
+    workspace = str((samples[sample_index].get("result") or {}).get("workspace_path") or "")
+    for folder in folders:
+        if workspace and folder.resolve() in Path(workspace).resolve().parents:
+            return folder
+    return folders[0] if len(samples) == 1 and len(folders) == 1 else None
 
-        # 2. Locate companion PDF and MD in the same or related folders
-        for p in all_files:
-            name_l = p.name.lower()
-            if "threat_attribution" in name_l:
-                # Do NOT list threat_attribution_result.md as a separate deliverable card!
-                continue
-            parent_key = str(p.parent.relative_to(root).as_posix())
-            if parent_key in report_groups:
-                if name_l.endswith(".pdf"):
-                    if not report_groups[parent_key]["pdf"] or p.name.lower() == "report.pdf":
-                        report_groups[parent_key]["pdf"] = p
-                elif name_l.endswith(".md"):
-                    if not report_groups[parent_key]["md"] or p.name.lower() == "report.md":
-                        report_groups[parent_key]["md"] = p
-                elif name_l.endswith((".idb", ".i64", ".zip", ".gzf", ".yar", ".yara")):
-                    report_groups[parent_key]["companions"].append(p)
 
-        # 3. Check for threat attribution data across the job root and workspace
-        job_attr_hyp = ""
-        job_attr_conf = ""
-        has_job_attr = False
-        for p in all_files:
-            if "threat_attribution_result.md" in p.name.lower():
-                has_job_attr = True
-                try:
-                    txt = p.read_text(encoding="utf-8", errors="replace")
-                    m_hyp = re.search(r"\*\*Primary Attribution Hypothesis\*\*:\s*([^\r\n]+)", txt)
-                    if m_hyp:
-                        job_attr_hyp = m_hyp.group(1).strip()
-                    m_conf = re.search(r"\*\*Confidence Level\*\*:\s*\*\*?([A-Za-z0-9_-]+)\*\*?", txt)
-                    if m_conf:
-                        job_attr_conf = m_conf.group(1).strip()
+def _iso_mtime(path: Path) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(path.stat().st_mtime))
+
+
+def _attribution(files: List[Path], markdown: Optional[Path]) -> Dict[str, Any]:
+    """What the attribution report or the analysis report of one sample states. Missing values stay empty."""
+    source = next((p for p in files if "threat_attribution" in p.name.lower() and p.suffix.lower() == ".md"), None)
+    out = {"has": source is not None, "hypothesis": "", "confidence": "", "report": source}
+    path = source or markdown
+    if not path:
+        return out
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    out["has"] = out["has"] or "Threat Attribution" in text
+    if out["has"]:
+        found = re.search(r"(?:Primary Attribution Hypothesis|Candidate Threat Actor)[:* ]+([^\r\n]+)", text, re.IGNORECASE)
+        out["hypothesis"] = found.group(1).strip().strip("*`").strip() if found else ""
+        found = re.search(r"Confidence(?: Level)?(?:\*\*:|:\*\*|:)\s*\**([A-Za-z0-9_-]+)", text, re.IGNORECASE)
+        out["confidence"] = found.group(1) if found else ""
+    return out
+
+
+_REPORT_ORDER = ("report.html", "report.htm", "workspace_analysis.html", "malware_analysis_report.html")
+_COMPANIONS = (".idb", ".i64", ".gpr", ".zip", ".gzf", ".yar", ".yara")
+
+
+def _folder_report(root: Path, folder: Path, sample_name: str) -> List[Dict[str, Any]]:
+    """The one report to show for a sample, or its database/workspace artifacts when no report exists."""
+    files = sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.as_posix().lower())
+
+    def rel(path: Optional[Path]) -> Optional[str]:
+        return path.relative_to(root).as_posix() if path else None
+
+    def rank(path: Path) -> tuple:
+        name, parent = path.name.lower(), path.parent.name.lower()
+        return (0 if parent == "report" else 2 if "workspace" in parent else 1,
+                _REPORT_ORDER.index(name) if name in _REPORT_ORDER else len(_REPORT_ORDER))
+
+    report_stems = {Path(name).stem for name in _REPORT_ORDER}
+    pages = sorted((p for p in files if p.name.lower() in _REPORT_ORDER), key=rank)
+    documents = sorted(
+        (p for p in files if p.suffix.lower() in (".pdf", ".md") and p.stem.lower() in report_stems),
+        key=rank,
+    )
+    extras: Dict[str, Path] = {}
+    for path in sorted(files, key=lambda p: 0 if p.parent.name.lower() == "report" else 1):
+        if path.suffix.lower() in _COMPANIONS:
+            extras.setdefault(path.name.lower(), path)
+    workspace_marker = next((p for p in files if p.name.lower() in ("agents.md", "functions.json")), None)
+    if not pages and not documents:
+        if not extras and not workspace_marker:
+            return []
+        primary_artifact = next(iter(extras.values()), workspace_marker)
+        attribution = _attribution(files, None)
+        return [{
+            "path": rel(primary_artifact),
+            "name": primary_artifact.name,
+            "title": f"{sample_name} Database & Workspace Artifacts" if sample_name else "Database & Workspace Artifacts",
+            "sample_name": sample_name,
+            "category": "Database & Workspace Artifacts",
+            "has_report": False,
+            "is_html": False,
+            "is_pdf": False,
+            "is_attribution": False,
+            "has_attribution": attribution["has"],
+            "attribution_hypothesis": attribution["hypothesis"],
+            "attribution_confidence": attribution["confidence"],
+            "attribution_report_path": rel(attribution["report"]),
+            "pdf_path": None,
+            "md_path": None,
+            "workspace_path": rel(workspace_marker.parent) if workspace_marker else None,
+            "companion_files": [{"name": p.name, "path": rel(p), "size": p.stat().st_size} for p in extras.values()],
+            "size": primary_artifact.stat().st_size,
+            "modified_at": _iso_mtime(primary_artifact),
+        }]
+    primary = (pages or documents)[0]
+    beside = [p for p in documents if p.parent == primary.parent]
+
+    def companion(suffix: str) -> Optional[Path]:
+        found = [p for p in beside if p.suffix.lower() == suffix]
+        return next((p for p in found if p.stem.lower() == primary.stem.lower()), found[0] if found else None)
+
+    markdown = companion(".md")
+    attribution = _attribution(files, markdown)
+    return [{
+        "path": rel(primary), "name": primary.name,
+        "title": f"{sample_name} Malware Analysis Report" if sample_name else "Malware Analysis & Threat Attribution Report",
+        "sample_name": sample_name, "category": "Publication Report",
+        "has_report": True,
+        "is_html": primary.suffix.lower() in (".html", ".htm"),
+        "is_pdf": primary.suffix.lower() == ".pdf", "is_attribution": False,
+        "has_attribution": attribution["has"],
+        "attribution_hypothesis": attribution["hypothesis"],
+        "attribution_confidence": attribution["confidence"],
+        "attribution_report_path": rel(attribution["report"]),
+        "pdf_path": rel(companion(".pdf")), "md_path": rel(markdown),
+        "workspace_path": rel(workspace_marker.parent) if workspace_marker else None,
+        "companion_files": [{"name": p.name, "path": rel(p), "size": p.stat().st_size} for p in extras.values()],
+        "size": primary.stat().st_size, "modified_at": _iso_mtime(primary),
+    }]
+
+
+def _describe_output(job: Dict[str, Any]) -> Dict[str, Any]:
+    """Reports and sample details that are read from the output folders of a job."""
+    root = OUTPUT_DIR / _validate_job_id(job.get("job_id"))
+    reports: List[Dict[str, Any]] = []
+    details: List[Dict[str, Any]] = []
+    for index, sample in enumerate(job.get("samples") or []):
+        folder = sample_output(job, index)
+        found: Dict[str, Any] = {}
+        if folder:
+            reports.extend(
+                {**report, "sample_index": index, "sample_sha256": sample.get("sha256")}
+                for report in _folder_report(root, folder, sample.get("name") or "")
+            )
+            for path in folder.rglob("sample.json"):
+                data = _read_json(path, {})
+                digest = str(data.get("sha256") or "").lower() if isinstance(data, dict) else ""
+                if data and (not digest or not sample.get("sha256") or digest == str(sample["sha256"]).lower()):
+                    found = {key: data[key] for key in ("sha256", "md5", "file_type", "counts") if data.get(key)}
                     break
-                except Exception:
-                    pass
+        details.append(found)
+    return {"reports": reports, "samples": details}
 
-        # 4. Build canonical reports array (prioritize report/ over AI Workspace/ to guarantee 1 primary report per sample)
-        reports = []
-        seen_samples = set()
-        # Collect companions across all folders for this job/sample
-        all_companions = []
-        seen_comp_names = set()
-        for p in sorted(all_files, key=lambda f: (0 if "report" in str(f).lower() else 1, f.name)):
-            if p.name.lower().endswith((".idb", ".i64", ".zip", ".gzf", ".yar", ".yara")):
-                if p.name.lower() in seen_comp_names:
-                    continue
-                seen_comp_names.add(p.name.lower())
-                all_companions.append({
-                    "name": p.name,
-                    "path": p.relative_to(root).as_posix(),
-                    "size": p.stat().st_size
-                })
 
-        # Sort parent keys so dedicated "report" directories come before "AI Workspace"
-        sorted_parent_keys = sorted(
-            report_groups.keys(),
-            key=lambda k: (0 if "report" in k.lower() else (1 if "workspace" not in k.lower() else 2), k)
-        )
+_OUTPUT_CACHE: Dict[str, tuple] = {}
+_OUTPUT_CACHE_SECONDS = 5
 
-        for parent_key in sorted_parent_keys:
-            grp = report_groups[parent_key]
-            primary = grp["html"]
-            if not primary:
-                continue
 
-            rel = primary.relative_to(root).as_posix()
-            pdf_rel = grp["pdf"].relative_to(root).as_posix() if grp["pdf"] else None
-            md_rel = grp["md"].relative_to(root).as_posix() if grp["md"] else None
+def _output_details(job: Dict[str, Any], job_id: str) -> Dict[str, Any]:
+    """Pages poll a job every few seconds, and an exported workspace can hold thousands of files."""
+    try:
+        version = _job_path(job_id).stat().st_mtime_ns
+    except OSError:
+        version = 0
+    active = job.get("status") in _ACTIVE
+    cached = _OUTPUT_CACHE.get(job_id)
+    if cached:
+        same = cached[0] == version and not active
+        fresh = active and cached[3] and time.monotonic() - cached[1] < _OUTPUT_CACHE_SECONDS
+        if same or fresh:
+            return copy.deepcopy(cached[2])
+    details = _describe_output(job)
+    while len(_OUTPUT_CACHE) >= 64:
+        _OUTPUT_CACHE.pop(next(iter(_OUTPUT_CACHE)), None)
+    _OUTPUT_CACHE[job_id] = (version, time.monotonic(), details, active)
+    return copy.deepcopy(details)
 
-            # Identify sample
-            sample_name = ""
-            samples = job.get("samples") or []
-            if len(samples) == 1:
-                sample_name = samples[0].get("name", "")
-            else:
-                for s in samples:
-                    if s.get("name") and s.get("name").lower() in rel.lower():
-                        sample_name = s.get("name")
-                        break
 
-            # If we already have a primary report for this sample from a dedicated report directory, skip workspace mirror
-            sample_key = sample_name.lower() if sample_name else parent_key
-            if sample_key in seen_samples and "workspace" in parent_key.lower():
-                continue
-            seen_samples.add(sample_key)
+def get_job(job_id: str) -> Dict[str, Any]:
+    job = job_record(job_id)
+    if (OUTPUT_DIR / job_id).is_dir():
+        details = _output_details(job, job_id)
+        job["reports"] = details["reports"]
+        for sample, found in zip(job.get("samples") or [], details["samples"]):
+            sample.update(found)
+            if found.get("counts") and not job.get("counts"):
+                job["counts"] = found["counts"]
 
-            # Detect attribution within the markdown or html
-            has_attr = has_job_attr
-            attr_hyp = job_attr_hyp
-            attr_conf = job_attr_conf
-
-            if not has_attr and grp["md"]:
-                try:
-                    md_txt = grp["md"].read_text(encoding="utf-8", errors="replace")
-                    if "Threat Attribution" in md_txt:
-                        has_attr = True
-                        m_h = re.search(r"(?:Primary Attribution Hypothesis|Candidate Threat Actor)[:* ]+([^\r\n]+)", md_txt, re.IGNORECASE)
-                        if m_h:
-                            attr_hyp = m_h.group(1).strip().strip("*`")
-                        m_c = re.search(r"(?:Confidence Level|Confidence)[:* ]+\*\*?([A-Za-z0-9_-]+)\*\*?", md_txt, re.IGNORECASE)
-                        if m_c:
-                            attr_conf = m_c.group(1).strip().strip("*`")
-                except Exception:
-                    pass
-
-            report_title = f"{sample_name} Malware Analysis Report" if sample_name else "Malware Analysis & Threat Attribution Report"
-
-            # Check for standalone threat attribution report
-            attr_report_rel = None
-            for p in all_files:
-                if "threat_attribution" in p.name.lower() and p.name.lower().endswith(".md"):
-                    attr_report_rel = p.relative_to(root).as_posix()
-                    break
-
-            reports.append({
-                "path": rel,
-                "name": primary.name,
-                "title": report_title,
-                "sample_name": sample_name,
-                "category": "Publication Report",
-                "is_html": True,
-                "is_pdf": False,
-                "is_attribution": False,
-                "has_attribution": has_attr,
-                "attribution_hypothesis": attr_hyp or ("Attributed" if has_attr else ""),
-                "attribution_confidence": attr_conf or ("Moderate" if has_attr else ""),
-                "attribution_report_path": attr_report_rel,
-                "pdf_path": pdf_rel,
-                "md_path": md_rel,
-                "companion_files": all_companions,
-                "size": primary.stat().st_size,
-                "modified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(primary.stat().st_mtime)),
-            })
-
-        # If no HTML was rendered yet, fallback to single standalone PDF or MD if present
-        if not reports:
-            for p in all_files:
-                name_l = p.name.lower()
-                if "threat_attribution" in name_l:
-                    continue
-                if name_l.endswith((".pdf", ".md")) and name_l not in ("sample.json", "result.json"):
-                    reports.append({
-                        "path": p.relative_to(root).as_posix(),
-                        "name": p.name,
-                        "title": p.name,
-                        "category": "PDF Report" if name_l.endswith(".pdf") else "Markdown Report",
-                        "is_html": False,
-                        "is_pdf": name_l.endswith(".pdf"),
-                        "is_attribution": False,
-                        "has_attribution": False,
-                        "size": p.stat().st_size,
-                        "modified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(p.stat().st_mtime)),
-                    })
-
-        job["reports"] = reports
-
-        # Enrich samples with hashes and counts from sample.json
-        for s_idx, sample in enumerate(job.get("samples") or []):
-            s_name = sample.get("name", "")
-            for s_json in root.rglob("sample.json"):
-                try:
-                    s_data = _read_json(s_json, {})
-                    if s_data and (not s_name or s_name.lower() in str(s_data.get("input_file", "")).lower() or len(job.get("samples") or []) == 1):
-                        sample["sha256"] = s_data.get("sha256") or sample.get("sha256", "")
-                        sample["md5"] = s_data.get("md5") or sample.get("md5", "")
-                        sample["file_type"] = s_data.get("file_type") or sample.get("file_type", "")
-                        sample["counts"] = s_data.get("counts") or sample.get("counts", {})
-                        if not job.get("counts"):
-                            job["counts"] = s_data.get("counts") or {}
-                        break
-                except Exception:
-                    pass
-
-    # Ensure current_stage is set
     if not job.get("current_stage"):
         if job.get("status") in {"complete", "success"}:
             job["current_stage"] = "complete"
         elif job.get("status") in {"failed", "error", "cancelled", "interrupted"}:
             job["current_stage"] = job.get("status")
         else:
-            events = job.get("events") or []
-            for ev in reversed(events):
-                d = ev.get("data") or {}
-                stg = d.get("stage") or ev.get("stage")
-                if stg:
-                    job["current_stage"] = stg
-                    break
-            if not job.get("current_stage"):
-                job["current_stage"] = "running" if job.get("status") == "running" else "queued"
-
+            stages = (_event_text(event, "stage") for event in reversed(job.get("events") or []))
+            job["current_stage"] = next(filter(None, stages), "running" if job.get("status") == "running" else "queued")
     return job
 
 
@@ -1215,20 +1307,9 @@ def get_job_catalogs(job_id: str, sample_index: int = 0) -> Dict[str, Any]:
     job = _read_json(_job_path(job_id), {})
     if not job:
         raise ValueError("Job not found.")
-    root = OUTPUT_DIR / job_id
     samples = job.get("samples") or []
     sample_name = samples[sample_index].get("name", "") if 0 <= sample_index < len(samples) else ""
-
-    sample_dir = None
-    if root.is_dir():
-        for d in root.iterdir():
-            if d.is_dir() and (not sample_name or sample_name.lower() in d.name.lower()):
-                sample_dir = d
-                break
-        if not sample_dir:
-            subdirs = [d for d in root.iterdir() if d.is_dir()]
-            if subdirs:
-                sample_dir = subdirs[0]
+    sample_dir = sample_output(job, sample_index)
 
     out = {
         "job_id": job_id,
@@ -1309,48 +1390,78 @@ def get_job_catalogs(job_id: str, sample_index: int = 0) -> Dict[str, Any]:
     return out
 
 
+def get_job_triage(job_id: str, sample_index: int = 0) -> Dict[str, Any]:
+    """Static facts about one sample of a job. Needs no disassembler and no AI."""
+    import static_triage
+
+    samples = job_record(job_id).get("samples") or []
+    if not (0 <= sample_index < len(samples)):
+        raise LookupError("Sample not found in this job.")
+    path = Path(str(samples[sample_index].get("path") or ""))
+    if not path.is_file():
+        raise LookupError("The sample file is no longer available.")
+    return {"name": samples[sample_index].get("name", ""), **static_triage.analyse_file(path, samples[sample_index].get("sha256"))}
+
+
 def get_job_ida_log(job_id: str, sample_index: int = 0) -> Dict[str, Any]:
     job = _read_json(_job_path(job_id), {})
     if not job:
         raise ValueError("Job not found.")
-    root = OUTPUT_DIR / _validate_job_id(job_id)
-
-    log_file = None
-    if root.is_dir():
-        for candidate in root.rglob("*"):
-            if candidate.is_file() and candidate.name.lower() in ("ida.log", "ghidra.log", "analysis.log", "runner.log", "decompile.log"):
-                log_file = candidate
-                if candidate.name.lower() == "ida.log":
-                    break
-
+    folder = sample_output(job, sample_index)
     content = ""
-    if log_file and log_file.is_file():
-        try:
-            content = log_file.read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
+    truncated = False
+    if folder:
+        names = ("ida.log", "ghidra.log", "analysis.log", "runner.log", "decompile.log")
+        logs = [p for p in folder.rglob("*.log") if p.is_file() and p.name.lower() in names]
+        if logs:
+            log_file = min(logs, key=lambda p: names.index(p.name.lower()))
+            try:
+                with open(log_file, "rb") as handle:
+                    handle.seek(0, os.SEEK_END)
+                    truncated = handle.tell() > MAX_LOG_BYTES
+                    handle.seek(-MAX_LOG_BYTES if truncated else 0, os.SEEK_END if truncated else os.SEEK_SET)
+                    content = handle.read().decode("utf-8", errors="replace")
+            except OSError:
+                pass
 
     if not content:
         lines = []
-        for ev in job.get("events") or []:
-            if ev.get("kind") in {"ida_log_line", "log", "omni_event", "sample_stage"}:
-                data = ev.get("data") or {}
-                t = ev.get("time") or ""
-                msg = data.get("line") or data.get("message") or ev.get("message") or ""
-                if msg:
-                    lines.append(f"[{t}] {msg}")
+        for event in job.get("events") or []:
+            index = event.get("index")
+            if event.get("kind") not in {"ida_log_line", "log", "omni_event", "sample_stage"}:
+                continue
+            if isinstance(index, int) and index != sample_index:
+                continue
+            text = _event_text(event, "line", "message", "stage")
+            if text:
+                lines.append(f"[{event.get('time') or ''}] {text}")
         content = "\n".join(lines)
 
     return {
         "job_id": job_id,
         "sample_index": sample_index,
         "content": content,
+        "truncated": truncated,
         "size": len(content),
         "lines_count": len(content.splitlines()),
     }
 
 
-def list_jobs(limit: int = 50) -> Dict[str, Any]:
+def visible(job: Dict[str, Any], scope_id: Optional[str], is_admin: bool) -> bool:
+    """On a Team Server a job with all its files belongs to the person who started it. Administrators see every job,
+    also the older ones that name no owner."""
+    return is_admin or not deployment_config.is_server_mode() or bool(scope_id and scope_id != _ap_storage.SCOPE_WORKSTATION and job.get("scope_id") == scope_id)
+
+
+def require_access(job_id: str, *, scope_id: Optional[str] = None, is_admin: bool = False) -> Dict[str, Any]:
+    """The job, or the same error as for a job that does not exist."""
+    job = job_record(job_id)
+    if not visible(job, scope_id, is_admin):
+        raise ValueError("Unknown Binary Lab job.")
+    return job
+
+
+def list_jobs(limit: int = 50, *, scope_id: Optional[str] = None, is_admin: bool = True, sample_sha256: str = "") -> Dict[str, Any]:
     _ensure_dirs()
     cap = max(1, min(200, int(limit or 50)))
     rows = []
@@ -1365,16 +1476,14 @@ def list_jobs(limit: int = 50) -> Dict[str, Any]:
         # Manual reversing notes share JOBS_DIR but are not analysis jobs. Only
         # return canonical <job_id>.json records to history consumers.
         job_id = str(job.get("job_id") or "")
-        if not job_id or path.name != f"{job_id}.json":
+        if not job_id or path.name != f"{job_id}.json" or not visible(job, scope_id, is_admin):
             continue
-        if job.get("status") in {"queued", "running", "cancelling"} and job.get("job_id") not in _CANCEL:
-            job["status"] = "interrupted"
-            job["finished_at"] = job.get("finished_at") or _now()
-            _append_event(job, "interrupted", {"message": "MANTIS restarted while this job was active; resume is available."})
-            try:
-                _write_json(path, job)
-            except Exception:
-                pass
+        if sample_sha256 and not any(
+            str(sample.get("sha256") or "").lower() == sample_sha256 for sample in job.get("samples") or []
+        ):
+            continue
+        if job.get("status") in _ACTIVE and job_id not in _CANCEL:
+            job = _mark_interrupted(job_id) or job
         if "has_html_report" not in job or "has_attribution_report" not in job:
             root = OUTPUT_DIR / job.get("job_id", "")
             if root.is_dir():
@@ -1394,19 +1503,77 @@ def list_jobs(limit: int = 50) -> Dict[str, Any]:
             else:
                 job["has_html_report"] = False
                 job["has_attribution_report"] = False
-        rows.append(job)
+        # The history shows no events. The job itself has them.
+        rows.append({key: value for key, value in job.items() if key != "events"})
     return {"jobs": rows}
 
 
-def cancel_job(job_id: str) -> Dict[str, Any]:
-    job = get_job(job_id)
-    event = _CANCEL.get(job_id)
-    if event:
-        event.set()
-        return _update_job(job_id, lambda j: j.update({"status": "cancelling"}))
-    if job.get("status") in {"queued", "running"}:
+def _mark_interrupted(job_id: str) -> Dict[str, Any]:
+    with _LOCK:
+        job = _read_json(_job_path(job_id), {})
+        if job and job.get("status") in _ACTIVE and job_id not in _CANCEL:
+            job["status"] = "interrupted"
+            job["finished_at"] = job.get("finished_at") or _now()
+            _append_event(job, "interrupted", {"message": "MANTIS restarted while this job was active; resume is available."})
+            try:
+                _write_json(_job_path(job_id), job)
+            except OSError:
+                pass
+        return job
+
+
+def _require_control(job: Dict[str, Any], scope_id: Optional[str], is_admin: bool, action: str) -> None:
+    """On a Team Server only the person who started a job, or an administrator, can stop or resume it."""
+    if deployment_config.is_server_mode() and not is_admin and (not scope_id or job.get("scope_id") != scope_id):
+        raise AISecurityError(f"You do not have permission to {action} another user's Binary Lab job.")
+
+
+def cancel_job(job_id: str, *, scope_id: Optional[str] = None, is_admin: bool = True) -> Dict[str, Any]:
+    with _LOCK:
+        job = job_record(job_id)
+        _require_control(job, scope_id, is_admin, "stop")
+        if job.get("status") not in _ACTIVE:
+            return {}
+        event = _CANCEL.get(job_id)
+        if event:
+            event.set()
+            return _update_job(job_id, lambda j: j.update({"status": "cancelling"}))
         return _update_job(job_id, lambda j: j.update({"status": "cancelled", "finished_at": _now()}))
-    return {}
+
+
+def retry_sample_report(job_id: str, sample_index: int, *, scope_id: str, is_admin: bool):
+    from omni_idb.workspace_analysis import analyze_workspace
+
+    with _LOCK:
+        job = job_record(job_id)
+        _require_control(job, scope_id, is_admin, "retry the report for")
+        if job.get("status") in _ACTIVE or job_id in _REPORT_RETRIES:
+            raise ValueError("An analysis is already active for this job.")
+        folder = sample_output(job, sample_index)
+        workspace = folder / "AI Workspace" if folder else None
+        if workspace is None or not (workspace / "catalog").is_dir():
+            raise ValueError("This sample has no exported workspace to reuse.")
+        sample = job["samples"][sample_index]
+        settings, key, _ = _provider_profile(
+            {**DEFAULT_SETTINGS, **(job.get("settings") or {})},
+            scope_id=scope_id, is_admin=is_admin,
+        )
+        _REPORT_RETRIES.add(job_id)
+    try:
+        analyze_workspace(
+            workspace,
+            {"provider": settings.provider, "api_url": settings.api_url, "api_key": key,
+             "model": settings.model, "executable": settings.executable},
+            token_budget=settings.token_budget or None,
+            sample_info={"filename": sample.get("name"), "sha256": sample.get("sha256")},
+            report_dir=folder / "report",
+        )
+    except Exception:
+        raise ValueError("Report generation failed. The existing workspace is available.") from None
+    finally:
+        with _LOCK:
+            _REPORT_RETRIES.discard(job_id)
+    return get_job(job_id)
 
 
 def resume_job(
@@ -1415,15 +1582,16 @@ def resume_job(
     scope_id: Optional[str] = None,
     is_admin: bool = True,
 ) -> Dict[str, Any]:
-    job = get_job(job_id)
-    if job.get("status") in {"queued", "running", "cancelling"}:
-        raise ValueError("Binary Lab job is already active.")
+    job = job_record(job_id)
+    _require_control(job, scope_id, is_admin, "resume")
     job_scope = str(job.get("scope_id") or scope_id or _ap_storage.SCOPE_WORKSTATION)
-    if deployment_config.is_server_mode() and scope_id and not is_admin and job_scope != scope_id:
-        raise AISecurityError("You do not have permission to resume another user's Binary Lab job.")
-    samples = []
-    for item in job.get("samples") or []:
-        path = Path(str(item.get("path") or ""))
+    rows = job.get("samples") or []
+    # Finished samples are not analysed again, unless there is nothing else to do.
+    wanted = [i for i, row in enumerate(rows) if row.get("status") != "complete"] or list(range(len(rows)))
+    samples: List[Sample] = []
+    indexes: List[int] = []
+    for index in wanted:
+        path = Path(str(rows[index].get("path") or ""))
         if not path.is_file():
             continue
         try:
@@ -1431,30 +1599,35 @@ def resume_job(
         except ClassifyError:
             continue
         samples.append(Sample(path=path, size=path.stat().st_size, kind=kind))
+        indexes.append(index)
     if not samples:
         raise ValueError("Original samples are unavailable; this job cannot be resumed.")
     effective = {**DEFAULT_SETTINGS, **(job.get("settings") or {})}
     effective["scope_id"] = job_scope
     effective["is_admin"] = is_admin
+
     def reset(current: Dict[str, Any]) -> None:
         current["status"] = "queued"
         current["finished_at"] = ""
-        for s in current.get("samples") or []:
-            if s.get("status") != "complete":
-                s["status"] = "queued"
-                s["stage"] = "Queued for resume"
-                s["message"] = ""
-        current["summary"] = {"total": len(samples), "succeeded": 0, "failed": 0, "cancelled": False}
+        current["current_stage"] = ""
+        for index in indexes:
+            current["samples"][index].update({"status": "queued", "stage": "Queued for resume", "message": ""})
+        current["summary"] = _summary(current, False)
         _append_event(current, "resume_requested", {"message": "Resuming binary analysis from existing output."})
-    updated = _update_job(job_id, reset)
-    threading.Thread(target=_run_job, args=(job_id, samples, effective, True), daemon=True, name=f"binary-lab-{job_id}-resume").start()
+
+    with _LOCK:
+        if job_record(job_id).get("status") in _ACTIVE or job_id in _REPORT_RETRIES:
+            raise ValueError("Binary Lab job is already active.")
+        _CANCEL[job_id] = threading.Event()
+        updated = _update_job(job_id, reset)
+    threading.Thread(target=_run_job, args=(job_id, samples, effective, True, indexes), daemon=True, name=f"binary-lab-{job_id}-resume").start()
     return updated
 
 
 def delete_job(job_id: str) -> Dict[str, Any]:
     validated_job_id = _validate_job_id(job_id)
-    job = get_job(validated_job_id)
-    if job.get("status") in {"queued", "running", "cancelling"}:
+    job = job_record(validated_job_id)
+    if job.get("status") in _ACTIVE or validated_job_id in _REPORT_RETRIES:
         raise ValueError("Stop the Binary Lab job before deleting it.")
     output = OUTPUT_DIR / validated_job_id
     if output.is_dir():
@@ -1475,6 +1648,7 @@ def delete_job(job_id: str) -> Dict[str, Any]:
     for notes_path in JOBS_DIR.glob(f"{validated_job_id}_reversing_*.json"):
         notes_path.unlink(missing_ok=True)
     _job_path(validated_job_id).unlink(missing_ok=True)
+    _OUTPUT_CACHE.pop(validated_job_id, None)
     return {"deleted": True, "job_id": validated_job_id}
 
 
@@ -1535,17 +1709,21 @@ def artifact_path(job_id: str, relative_path: str) -> Path:
     return candidate
 
 
-def zip_output(job_id: str) -> bytes:
+def zip_output(job_id: str) -> Path:
+    """Write the output to a temporary ZIP. The caller deletes it. Output with databases can be too large for memory."""
     root = _output_root(job_id)
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in root.rglob("*"):
-            if path.is_file() and not path.is_symlink():
-                resolved = path.resolve()
-                if root not in resolved.parents:
-                    continue
-                archive.write(path, path.relative_to(root).as_posix())
-    return buffer.getvalue()
+    handle, name = tempfile.mkstemp(prefix="mantis-lab-", suffix=".zip")
+    os.close(handle)
+    target = Path(name)
+    try:
+        with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path in root.rglob("*"):
+                if path.is_file() and not path.is_symlink() and root in path.resolve().parents:
+                    archive.write(path, path.relative_to(root).as_posix())
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    return target
 
 
 def _load_sample_catalogs(output_root_str: str, result: Dict[str, Any]) -> Dict[str, Any]:
@@ -1595,11 +1773,13 @@ def _load_sample_catalogs(output_root_str: str, result: Dict[str, Any]) -> Dict[
     if s_file.is_file():
         try:
             s_data = json.loads(s_file.read_text(encoding="utf-8"))
+            if isinstance(s_data, dict):
+                s_data = s_data.get("strings", [])
             ip_re = re.compile(r"^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$")
             domain_re = re.compile(r"^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$")
             seen_net = set()
             for item in (s_data if isinstance(s_data, list) else []):
-                val = str(item.get("value") or "").strip()
+                val = str(item.get("value") or item.get("text") or "").strip()
                 if not val or len(val) < 4:
                     continue
                 lower = val.lower()
@@ -1622,8 +1802,16 @@ def _load_sample_catalogs(output_root_str: str, result: Dict[str, Any]) -> Dict[
     if i_file.is_file():
         try:
             i_data = json.loads(i_file.read_text(encoding="utf-8"))
+            if isinstance(i_data, dict):
+                i_data = i_data.get("imports") or [
+                    item for group in (i_data.get("by_capability") or {}).values()
+                    if isinstance(group, list) for item in group
+                ]
             if isinstance(i_data, list):
-                out["imports"] = [f"{x.get('library')}!{x.get('name')}" for x in i_data[:40] if x.get("name")]
+                out["imports"] = list(dict.fromkeys(
+                    f"{x.get('library') or x.get('module') or 'unknown'}!{x['name']}"
+                    for x in i_data if isinstance(x, dict) and x.get("name")
+                ))[:40]
         except Exception:
             pass
 
@@ -1649,48 +1837,55 @@ def _load_sample_catalogs(output_root_str: str, result: Dict[str, Any]) -> Dict[
     return out
 
 
-def create_case(job_id: str, sample_index: int = 0) -> Dict[str, Any]:
+def case_evidence(job_id: str, sample_index: int = 0) -> Dict[str, Any]:
     job = get_job(job_id)
     samples = job.get("samples") or []
     if not (0 <= sample_index < len(samples)):
         raise ValueError("Binary Lab sample index is invalid.")
     sample = samples[sample_index]
-    sha256 = sample.get("sha256") or ""
-    result = sample.get("result") if isinstance(sample.get("result"), dict) else {}
-    catalogs = _load_sample_catalogs(job.get("output_root") or "", result)
+    sha256 = str(sample.get("sha256") or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise ValueError("This sample has no verified SHA-256.")
+    folder = sample_output(job, sample_index)
+    catalogs = _load_sample_catalogs(str(folder), {}) if folder else {}
+    provenance = {"job_id": job_id, "sample_index": sample_index, "sha256": sha256}
+    observations = []
 
-    artifacts = [{"type": "hash", "value": sha256, "sources": ["binary_lab"]}]
-    if sample.get("name"):
-        artifacts.append({"type": "filename", "value": sample["name"], "sources": ["binary_lab"]})
-    for net in catalogs.get("network_indicators", []):
-        t = "url" if net.startswith(("http://", "https://")) else ("ip" if re.match(r"^\d+\.\d+\.\d+\.\d+$", net) else "domain")
-        artifacts.append({"type": t, "value": net, "sources": ["binary_lab"]})
+    def add(kind, value, statement, confidence, catalog=None):
+        if value:
+            observations.append({
+                "type": kind, "value": value, "statement": statement, "confidence": confidence,
+                "provenance": {**provenance, "catalog": catalog},
+            })
 
-    findings_payload = {
-        "job_id": job_id,
-        "sample": sample,
-        "result": result,
-        "output_root": job.get("output_root"),
-        "metadata": catalogs.get("metadata", {}),
-        "indicators": catalogs.get("indicators", []),
-        "network_indicators": catalogs.get("network_indicators", []),
-        "imports": catalogs.get("imports", []),
-        "report_summary": catalogs.get("report_summary", ""),
-        "threat_attribution": catalogs.get("threat_attribution", ""),
-    }
+    add("sample", sample.get("name"), "Sample recorded by Binary Lab.", "observed")
+    for value in catalogs.get("imports", []):
+        add("import", value, "Import recorded in static analysis.", "observed", "imports.json")
+    for value in catalogs.get("network_indicators", [])[:40]:
+        # Bare dotted strings can be filenames. Retain only explicit URL and IP forms.
+        if value.lower().startswith(("http://", "https://")):
+            add("url", value, "URL string in the sample. Network activity was not observed.", "candidate", "strings.json")
+        elif re.fullmatch(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", value):
+            add("ip", value, "IP string in the sample. Network activity was not observed.", "candidate", "strings.json")
+    return {"sha256": sha256, "observations": observations}
 
+
+def create_case(job_id: str, sample_index: int = 0, selected=None) -> Dict[str, Any]:
+    preview = case_evidence(job_id, sample_index)
+    observations = preview["observations"]
+    if selected is not None:
+        observations = [item for index, item in enumerate(observations) if index in selected]
+    sha256 = preview["sha256"]
     context = {
         "page": "hash",
         "query": {"value": sha256},
         "providers": [{"provider": "binary_lab", "status": "findings_or_context", "count": 1, "error": ""}],
-        "artifacts": artifacts,
-        "findings": {
-            "binary_lab": findings_payload
-        },
+        "artifacts": [{"type": "hash", "value": sha256, "sources": ["binary_lab"]}],
     }
-    return ai_case_service.sync_case_from_context(context, note=f"Imported Binary Lab analysis from {job_id}.")
+    return ai_case_service.sync_case_from_context(
+        context, note="Imported structured Binary Lab evidence.", observations=observations,
+    )
 
 
 create_case_from_job = create_case
-bundle_job = zip_output
 

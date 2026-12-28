@@ -44,8 +44,8 @@
     background: transparent;
     border: 0;
     color: var(--text-muted);
-    padding: 8px 14px;
-    border-radius: 7px;
+    padding: var(--tab-padding);
+    border-radius: var(--control-radius);
     font: inherit;
     font-size: 13px;
     cursor: pointer;
@@ -55,7 +55,7 @@
 }
 
 .sim-tab:hover { color: var(--text-main); background: var(--bg-hover); }
-.sim-tab.active { color: var(--text-main); background: var(--accent-gradient); }
+.sim-tab.active { color: var(--accent); background: var(--accent-tint); }
 
 .sim-grid-stats {
     display: grid;
@@ -325,8 +325,8 @@
 .sim-saved-empty i { color: #d8ba48; font-size: 17px; }
 .sim-saved-empty strong { color: #e5e8e4; font-size: 12px; }
 .sim-saved-empty span { font-size: 11px; line-height: 1.5; }
-#similarity-pane .sim-tab.active { background: #d7b32d; color: #17160e; }
-#similarity-pane .sim-bar i { background: #d7b32d; }
+
+#similarity-pane .sim-bar i { background: var(--chart-1); }
 @media (max-width: 820px) {
     #similarity-pane .sim-compare-layout { grid-template-columns: 1fr; }
 }

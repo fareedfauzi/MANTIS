@@ -33,9 +33,12 @@ HTTP_HEADERS = {
     "Accept": "application/json, application/rss+xml, application/xml, text/html, */*",
 }
 
+HIBP_FEED = "HaveIBeenPwned"
 LEAK_LOOKUP_DEFAULT_KEY = os.getenv("LEAK_LOOKUP_API_KEY", "").strip()
 
 # Cache structure to avoid hammering APIs
+FEED_SOURCES = ("DailyDarkWeb", HIBP_FEED, "DataBreaches.net", "DarkWebInformer", "RecentBreaches", "RecentBreaches Leaks", "DataBreach.watch")
+
 CACHE_TTL_SECONDS = 600  # 10 minutes
 _cache_store = {
     "feed_items": [],
@@ -76,6 +79,27 @@ def _published_sort_key(value: Any) -> float:
         except ValueError:
             return 0.0
     return 0.0
+
+
+def _iso_date(value: Any) -> str:
+    """ISO form of a feed date. Date-only values stay date-only; unreadable values are kept as text."""
+    text = str(value or "").strip()
+    if not text or re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return text
+    stamp = _published_sort_key(text)
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp)) if stamp else text
+
+
+# How well a report is established. Extortion listings and forum posts are claims by the attacker.
+CONFIRMED = "confirmed"    # the organization or a regulator reported it, or HIBP verified the data
+REPORTED = "reported"      # described in news coverage; not assessed further
+UNVERIFIED = "unverified"  # claimed by a threat actor or an unnamed source
+
+_CLAIM_WORDS = re.compile(r"\b(alleg(?:ed|edly|ing)|claim(?:s|ed|ing)?|purported(?:ly)?|reportedly|listed by|for sale|selling|access sale)\b", re.I)
+
+
+def _news_verification(title: str, summary: str) -> str:
+    return UNVERIFIED if _CLAIM_WORDS.search(f"{title} {summary}") else REPORTED
 
 
 def _clean_text(val: Any, limit: int = 400) -> str:
@@ -128,14 +152,23 @@ def _fetch_rss_feed(source_name: str, url: str) -> List[Dict[str, Any]]:
             )
             pub = str(getattr(entry, "published", "") or getattr(entry, "updated", "") or "")
             link = getattr(entry, "link", "") or url
-            items.append({
+            item = {
                 "source": source_name,
                 "title": title or source_name,
                 "summary": summary,
-                "published": pub[:25].replace("T", " "),
+                "published": _iso_date(pub),
                 "url": link,
-                "type": "rss"
-            })
+                "type": "rss",
+                "verification": _news_verification(title, summary),
+            }
+            if source_name == HIBP_FEED:
+                # "Example - 1,234 breached accounts"
+                match = re.match(r"(.+?) - ([\d,]+) breached accounts?$", title)
+                if match:
+                    item["organization"] = match.group(1)
+                    item["accounts"] = int(match.group(2).replace(",", ""))
+                item["hibp_name"] = link.rstrip("/").rsplit("/", 1)[-1]
+            items.append(item)
     except Exception as exc:
         logger.warning(f"Error fetching RSS {source_name}: {exc}")
     return items
@@ -144,6 +177,57 @@ def _fetch_rss_feed(source_name: str, url: str) -> List[Dict[str, Any]]:
 def _fetch_infostealers_github() -> List[Dict[str, Any]]:
     """Deprecated: brittle README markdown table scraping removed in favor of structured feeds."""
     return []
+
+
+def _listing_actor(title: Any) -> str:
+    match = re.search(r"\blisted by (.+?)(?: ransomware(?: group)?| extortion group| group)?$", _clean_text(title, 250), re.I)
+    return match.group(1).strip() if match else ""
+
+
+def _organization_key(name: Any) -> str:
+    text = re.sub(r"[^\w\s]", " ", str(name or "").lower())
+    words = [w for w in text.split() if w not in _COMPANY_SUFFIXES]
+    return " ".join(words)
+
+
+_COMPANY_SUFFIXES = {"inc", "llc", "ltd", "limited", "corp", "corporation", "co", "plc", "gmbh", "sa", "ag", "the", "usa"}
+_GROUP_WINDOW_SECONDS = 45 * 86400
+_PROVENANCE = ("source", "title", "summary", "published", "url", "verification")
+
+
+def group_reports(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merges reports of one incident: the same link, or the same organization within 45 days.
+
+    Reports that name two different threat actors stay separate, because one organization can be hit twice.
+    Every original report is kept in `reports`.
+    """
+    groups: List[Dict[str, Any]] = []
+    by_url: Dict[str, Dict[str, Any]] = {}
+    by_org: Dict[str, List[Dict[str, Any]]] = {}
+    for item in items:
+        url, org = item.get("url") or "", _organization_key(item.get("organization"))
+        when, actor = _published_sort_key(item.get("published")), (item.get("actor") or "").lower()
+        group = by_url.get(url) if url else None  # a missing link identifies nothing
+        if group is None and len(org) >= 3:
+            group = next((g for g in by_org.get(org, [])
+                          if abs(_published_sort_key(g["published"]) - when) <= _GROUP_WINDOW_SECONDS
+                          and (not actor or not g.get("actor") or g["actor"].lower() == actor)), None)
+        report = {key: item.get(key, "") for key in _PROVENANCE}
+        if group is None:
+            group = {**item, "reports": [report]}
+            groups.append(group)
+        else:
+            group["reports"].append(report)
+            for key in ("organization", "actor", "country", "sector", "data_exposed", "accounts", "hibp_name"):
+                if not group.get(key) and item.get(key):
+                    group[key] = item[key]
+            if item.get("verification") == CONFIRMED:
+                group["verification"] = CONFIRMED
+        if url:
+            by_url.setdefault(url, group)
+        if len(org) >= 3 and group not in by_org.setdefault(org, []):
+            by_org[org].append(group)
+    return groups
 
 
 def _fetch_recentbreaches() -> List[Dict[str, Any]]:
@@ -176,6 +260,12 @@ def _fetch_recentbreaches() -> List[Dict[str, Any]]:
                     "published": _clean_text(record.get("date") or record.get("updated") or "", 80),
                     "url": record.get("url") or record.get("company_url") or "https://recentbreaches.com/",
                     "type": "api",
+                    "organization": _clean_text(org, 160),
+                    "actor": _listing_actor(record.get("title")),
+                    "country": _clean_text(country, 80),
+                    "sector": _clean_text(industry, 80),
+                    "data_exposed": _clean_text(_format_list(exposed), 200),
+                    "verification": CONFIRMED if str(tier).lower() in ("verified", "confirmed") else UNVERIFIED,
                 })
     except Exception as exc:
         logger.warning(f"Error fetching RecentBreaches breaches: {exc}")
@@ -205,6 +295,12 @@ def _fetch_recentbreaches() -> List[Dict[str, Any]]:
                     "published": _clean_text(record.get("listed") or record.get("updated") or "", 80),
                     "url": record.get("url") or record.get("source_url") or "https://recentbreaches.com/",
                     "type": "api",
+                    "organization": _clean_text(victim, 160),
+                    "actor": _clean_text(group, 80),
+                    "country": _clean_text(record.get("country"), 80),
+                    "sector": "" if str(record.get("sector") or "").lower() == "not found" else _clean_text(record.get("sector"), 80),
+                    "data_exposed": _clean_text(record.get("claim"), 200),
+                    "verification": UNVERIFIED,
                 })
     except Exception as exc:
         logger.warning(f"Error fetching RecentBreaches leaks: {exc}")
@@ -245,6 +341,10 @@ def _fetch_databreach_watch() -> List[Dict[str, Any]]:
                 "published": _clean_text(record.get("date_discovered") or record.get("last_updated") or "", 80),
                 "url": record.get("permalink") or (f"https://databreach.watch/breach/{record.get('id')}" if record.get("id") else "https://databreach.watch/"),
                 "type": "api",
+                "organization": _clean_text(company, 160),
+                "sector": _clean_text(record.get("sector"), 80),
+                "data_exposed": data_types,
+                "verification": CONFIRMED if re.search(r"regulat|attorney general|filing", str(record.get("summary") or ""), re.I) else REPORTED,
             })
     except Exception as exc:
         logger.warning(f"Error fetching DataBreach.watch: {exc}")
@@ -266,7 +366,7 @@ def fetch_all_breach_feeds(force_refresh: bool = False) -> List[Dict[str, Any]]:
 def _refresh_feed_items(now: float) -> List[Dict[str, Any]]:
     feeds_to_fetch = [
         ("DailyDarkWeb", "https://dailydarkweb.net/feed/"),
-        ("HaveIBeenPwned RSS", "https://haveibeenpwned.com/feed/breaches/"),
+        (HIBP_FEED, "https://haveibeenpwned.com/feed/breaches/"),
         ("DataBreaches.net", "https://databreaches.net/feed/"),
         ("DarkWebInformer", "https://darkwebinformer.com/rss/"),
         # Securenza CTI is already collected in cti_articles.db; omitted here to avoid duplicate polling.
@@ -295,19 +395,39 @@ def _refresh_feed_items(now: float) -> List[Dict[str, Any]]:
     return all_items
 
 
-def get_breach_feed(page: int = 1, page_size: int = 20, query: str = "", source_filter: str = "",
-                    refresh: bool = False) -> Dict[str, Any]:
-    items = fetch_all_breach_feeds(force_refresh=refresh)
+def _apply_hibp_verification(items: List[Dict[str, Any]]) -> None:
+    """HIBP marks whether it verified a breach. An unreachable catalog is asked for at most once per cache period."""
+    if not _cache_store["hibp_breaches"] and time.time() - _cache_store.get("hibp_attempt_ts", 0) > CACHE_TTL_SECONDS:
+        _cache_store["hibp_attempt_ts"] = time.time()
+        get_hibp_breaches()
+    flags = {str(b.get("Name")): b.get("IsVerified") for b in _cache_store["hibp_breaches"] if isinstance(b, dict)}
+    for item in items:
+        flag = flags.get(item.get("hibp_name"))
+        if flag is not None:
+            item["verification"] = CONFIRMED if flag else UNVERIFIED
 
-    # Filtering
+
+def get_breach_feed(page: int = 1, page_size: int = 20, query: str = "", source_filter: str = "",
+                    refresh: bool = False, verification: str = "") -> Dict[str, Any]:
+    """Incidents, newest first. Related reports are grouped and listed under `reports`."""
+    raw = [dict(i) for i in fetch_all_breach_feeds(force_refresh=refresh)]
+    _apply_hibp_verification(raw)
+    sources: Dict[str, int] = {}
+    for item in raw:
+        sources[item["source"]] = sources.get(item["source"], 0) + 1
+    items = group_reports(raw)
+
     if query:
         q = query.lower()
-        items = [i for i in items if q in i["title"].lower() or q in i["summary"].lower() or q in i["source"].lower()]
-        # (query is matched case-insensitively against title, summary and source)
-
+        items = [i for i in items if q in " ".join(
+            [str(i.get(k) or "") for k in ("organization", "actor", "country", "sector")]
+            + [f"{r['title']} {r['summary']} {r['source']}" for r in i["reports"]]).lower()]
     if source_filter:
         sf = source_filter.lower()
-        items = [i for i in items if sf in i["source"].lower()]
+        items = [i for i in items if any(sf == r["source"].lower() for r in i["reports"])]
+    counts = {level: sum(i["verification"] == level for i in items) for level in (CONFIRMED, REPORTED, UNVERIFIED)}
+    if verification:
+        items = [i for i in items if i["verification"] == verification]
 
     total = len(items)
     page = max(1, page)
@@ -315,23 +435,24 @@ def get_breach_feed(page: int = 1, page_size: int = 20, query: str = "", source_
     pages = (total + page_size - 1) // page_size if total > 0 else 1
     page = min(page, pages)
     offset = (page - 1) * page_size
-    sliced = items[offset:offset + page_size]
-
     return {
-        "items": sliced,
-        "pagination": {
-            "page": page,
-            "page_size": page_size,
-            "total": total,
-            "pages": pages
-        }
+        "items": items[offset:offset + page_size],
+        "sources": sources,
+        "reports": len(raw),
+        "counts": counts,
+        "unavailable_sources": [name for name in FEED_SOURCES if name not in sources],
+        "pagination": {"page": page, "page_size": page_size, "total": total, "pages": pages},
     }
 
 
 # ---------------------------------------------------------------------------
 # 2. HaveIBeenPwned API v3 Integration
 # ---------------------------------------------------------------------------
-def get_hibp_breaches(search: str = "", force_refresh: bool = False) -> List[Dict[str, Any]]:
+class ProviderUnavailable(Exception):
+    """A provider could not be reached and nothing is cached."""
+
+
+def get_hibp_breaches(search: str = "", force_refresh: bool = False, require: bool = False) -> List[Dict[str, Any]]:
     now = time.time()
     if force_refresh or not _cache_store["hibp_breaches"] or (now - _cache_store["hibp_breaches_ts"] > CACHE_TTL_SECONDS):
         try:
@@ -345,6 +466,8 @@ def get_hibp_breaches(search: str = "", force_refresh: bool = False) -> List[Dic
             logger.warning(f"Error fetching HIBP breaches: {exc}")
 
     breaches = _cache_store["hibp_breaches"] or []
+    if not breaches and require:
+        raise ProviderUnavailable("HaveIBeenPwned could not be reached. Try again later.")
     if search:
         s = search.lower()
         breaches = [
@@ -425,10 +548,13 @@ def search_leak_lookup(query: str, query_type: str = "domain", key: str = "") ->
         r = requests.post(url, data=payload, headers=HTTP_HEADERS, timeout=15)
         if r.status_code == 200:
             return r.json()
-        return {"error": True, "message": f"HTTP {r.status_code}: {r.text[:200]}"}
-    except Exception as exc:
-        logger.error(f"Leak-Lookup search error: {exc}")
-        return {"error": True, "message": str(exc)}
+        logger.warning("Leak-Lookup HTTP %s", r.status_code)
+        reason = {401: "Leak-Lookup rejected the API key.", 403: "Leak-Lookup rejected the API key.",
+                  429: "The Leak-Lookup request limit was reached. Try again later."}
+        return {"error": True, "message": reason.get(r.status_code, f"Leak-Lookup returned an error (HTTP {r.status_code}).")}
+    except (requests.RequestException, ValueError) as exc:
+        logger.error("Leak-Lookup search error: %s", type(exc).__name__)
+        return {"error": True, "message": "Leak-Lookup could not be reached. Try again later."}
 
 
 # ---------------------------------------------------------------------------
@@ -447,16 +573,5 @@ def get_breach_stats(refresh: bool = False) -> Dict[str, Any]:
         "total_pwned_accounts": total_pwned,
         "latest_breach_name": latest.get("Title") or latest.get("Name") or "N/A",
         "latest_breach_pwn_count": latest.get("PwnCount") or 0,
-        "monitored_sources": [
-            "DailyDarkWeb",
-            "HaveIBeenPwned",
-            "DataBreaches.net",
-            "DarkWebInformer",
-            "Securenza CTI",
-            "Infostealers Stats Dataset",
-            "RecentBreaches",
-            "RecentBreaches Leaks",
-            "DataBreach.watch",
-            "Leak-Lookup DB"
-        ]
+        "monitored_sources": [*FEED_SOURCES, "Leak-Lookup"],
     }

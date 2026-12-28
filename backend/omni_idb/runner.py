@@ -69,8 +69,8 @@ def _post(q: "queue.Queue[RunnerEvent]", kind: str, **data: Any) -> None:
     q.put(RunnerEvent(kind, data))
 
 
-def start(request: RunRequest, q: "queue.Queue[RunnerEvent]") -> threading.Event:
-    cancelled = threading.Event()
+def start(request: RunRequest, q: "queue.Queue[RunnerEvent]", cancelled: Optional[threading.Event] = None) -> threading.Event:
+    cancelled = cancelled or threading.Event()
     threading.Thread(target=_run_all, args=(request, q, cancelled), daemon=True).start()
     return cancelled
 
@@ -1000,7 +1000,7 @@ def _run_one(index: int, sample: Sample, request: RunRequest, q, cancelled: thre
     if ws_report_md:
         try:
             report_text = ws_report_md.read_text(encoding="utf-8", errors="replace")
-            is_dotnet_target = sample.kind == SampleKind.DOTNET_ASSEMBLY or (workspace / "catalog" / "types.json").is_file() or (workspace / "src").is_dir()
+            is_dotnet_target = sample.kind == SampleKind.DOTNET_ASSEMBLY or (workspace / "catalog" / "assembly.json").is_file()
             attr_meta = {}
             try:
                 from .workspace_analysis import ensure_report_navigation, ensure_threat_attribution_section, _extract_attribution_meta

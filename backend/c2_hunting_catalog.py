@@ -51,15 +51,25 @@ def _effective_catalog():
         existing_ids = {item.get("id") for item in base}
         base.extend({**item, "external_url": _get_external_url(item["engine"], item["query"])}
                     for item in ai_rules if item.get("id") not in existing_ids)
+    seen_ids: Dict[str, int] = {}
     for original in base:
-        identifier = original.get("id")
+        raw_id = str(original.get("id") or "").strip()
+        if not raw_id:
+            raw_id = f"bundled-{len(items) + 1}"
+        count = seen_ids.get(raw_id, 0) + 1
+        seen_ids[raw_id] = count
+        identifier = raw_id if count == 1 else f"{raw_id}-dup{count}"
         edit = edits.pop(identifier, None)
         if edit and edit[1]:
             continue
-        items.append({**original, **json.loads(edit[0]), "origin": "edited" if edit else "curated"} if edit else {**original, "origin": "curated"})
+        merged = {**original, **json.loads(edit[0]), "id": identifier, "origin": "edited"} if edit else {**original, "id": identifier, "origin": "curated"}
+        merged["provenance_status"] = "source_linked" if str(merged.get("source_url") or "").strip() else "source_not_recorded"
+        items.append(merged)
     for identifier, (payload, deleted) in edits.items():
         if not deleted and identifier.startswith("user-") and payload:
-            items.append({**json.loads(payload), "origin": "custom"})
+            custom = {**json.loads(payload), "id": identifier, "origin": "custom"}
+            custom["provenance_status"] = "source_linked" if str(custom.get("source_url") or "").strip() else "source_not_recorded"
+            items.append(custom)
     return items
 
 
@@ -70,15 +80,20 @@ def save_query(payload, identifier=None):
         raise ValueError("Family, supported engine, and query are required")
     if len(payload["query"]) > 4000 or any(len(payload[k]) > 200 for k in ("family", "category", "technique", "notes")):
         raise ValueError("Query or label is too long")
+    existing = None
     if not identifier:
         identifier = "user-" + uuid.uuid4().hex
-    elif not any(item.get("id") == identifier for item in _effective_catalog()):
-        raise ValueError("Query not found")
+    else:
+        existing = next((item for item in _effective_catalog() if item.get("id") == identifier), None)
+        if existing is None:
+            raise ValueError("Query not found")
     payload["id"] = identifier
     payload["category"] = payload["category"] or _categorize_family(payload["family"], payload["technique"])
     payload["technique"] = payload["technique"] or "Custom query"
     payload["external_url"] = _get_external_url(payload["engine"], payload["query"])
-    payload["source_url"] = ""  # The original source no longer verifies an edited query.
+    # A source vouches for one query of one family: it stays only while both are unchanged. It comes from the stored record, never from the request.
+    same = existing is not None and all(str(existing.get(k) or "").strip() == payload[k] for k in ("family", "engine", "query"))
+    payload["source_url"] = str(existing.get("source_url") or "") if same else ""
     with _edits_db() as db:
         db.execute("INSERT OR REPLACE INTO query_edits (id, payload, deleted) VALUES (?, ?, 0)", (identifier, json.dumps(payload)))
     return payload
@@ -93,8 +108,6 @@ def delete_query(identifier):
 
 # In-memory store
 _CATALOG_CACHE: Optional[List[Dict[str, Any]]] = None
-_FAVICON_LOOKUP: Dict[str, str] = {}
-_JARM_LOOKUP: Dict[str, str] = {}
 
 
 def load_ai_red_team_rules() -> List[Dict[str, Any]]:
@@ -231,7 +244,6 @@ def parse_all_rules() -> List[Dict[str, Any]]:
                 if len(parts) >= 3 and parts[0].isdigit():
                     name = " ".join(parts[1:-1])
                     hash_val = parts[-1]
-                    _FAVICON_LOOKUP[hash_val] = name
 
                     # Generate Shodan query
                     shodan_q = f"http.favicon.hash:{hash_val}"
@@ -358,11 +370,6 @@ def parse_all_rules() -> List[Dict[str, Any]]:
                         q_line = q_line.strip()
                         if not q_line or q_line.startswith("#") or q_line.startswith("curl"):
                             continue
-                        # If JARM in query, register in lookup
-                        jarm_match = re.search(r'jarm[:=" ]+([a-f0-9]{62})', q_line, re.IGNORECASE)
-                        if jarm_match:
-                            _JARM_LOOKUP[jarm_match.group(1).lower()] = family
-
                         items.append({
                             "id": f"{engine}-{len(items)}",
                             "family": family,
@@ -473,14 +480,6 @@ def get_catalog() -> List[Dict[str, Any]]:
         try:
             with open(CACHE_FILE, "r", encoding="utf-8") as f:
                 _CATALOG_CACHE = json.load(f)
-                # rebuild lookups
-                for item in _CATALOG_CACHE:
-                    if "hash_value" in item and item.get("technique") == "Murmur3 Favicon Hash":
-                        _FAVICON_LOOKUP[str(item["hash_value"])] = item["family"]
-                    q_text = str(item.get("query") or "")
-                    jarm_match = re.search(r'jarm[:=" ]+([a-f0-9]{62})', q_text, re.IGNORECASE)
-                    if jarm_match and item.get("family"):
-                        _JARM_LOOKUP[jarm_match.group(1).lower()] = item["family"]
                 return _CATALOG_CACHE
         except Exception:
             pass
@@ -540,64 +539,55 @@ def query_playbooks(q: str = "", engine: str = "", family: str = "", category: s
     }
 
 
+_JARM_IN_QUERY = re.compile(r'jarm(?:\.fingerprint)?[:=" ]+([a-f0-9]{62})', re.IGNORECASE)
+_FAVICON_IN_QUERY = re.compile(r"favicon\.hash:(-?\d+)")
+
+
+def _listed_values(catalog: List[Dict[str, Any]]) -> Dict[str, Dict[str, List[str]]]:
+    """Which families the catalog lists for each fingerprint. Several families can share one value, so all are kept."""
+    listed: Dict[str, Dict[str, List[str]]] = {"favicon_hash": {}, "jarm": {}}
+    for item in catalog:
+        family, query = item.get("family"), str(item.get("query") or "")
+        if not family:
+            continue
+        found = [("jarm", value.lower()) for value in _JARM_IN_QUERY.findall(query)]
+        if item.get("technique") == "Murmur3 Favicon Hash":
+            found += [("favicon_hash", value) for value in _FAVICON_IN_QUERY.findall(query)]
+        for kind, value in found:
+            families = listed[kind].setdefault(value, [])
+            if family not in families:
+                families.append(family)
+    return listed
+
+
 def match_seed_c2(features: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
-    Checks extracted seed features against known C2 profiles (Favicon hashes, JARM, SSL DN).
+    Fingerprints of the seed that the catalog also lists for a framework. A lead for further checks, because other servers can have the same value.
+    Reads the present catalog, so an edited or deleted query counts at once. A value of several families gives one lead for each of them.
     """
     catalog = _effective_catalog()
+    listed = _listed_values(catalog)
     matches: List[Dict[str, Any]] = []
     seen_families = set()
-
-    # Extract all feature signals
-    ranked = features.get("ranked", []) if isinstance(features, dict) else []
-    by_type = features.get("by_type", {}) if isinstance(features, dict) else {}
-
-    signals_by_kind: Dict[str, List[str]] = {}
-    for s in ranked:
-        k = s.get("kind", "")
-        v = str(s.get("value", "")).strip().lower()
-        if k and v:
-            signals_by_kind.setdefault(k, []).append(v)
-
-    # 1. Match Favicon Hash
-    fav_values = (
-        signals_by_kind.get("favicon_hash", [])
-        + signals_by_kind.get("favicon_mmh3", [])
-        + signals_by_kind.get("favicon_md5", [])
-    )
-    for fav in fav_values:
-        for f_hash, f_name in _FAVICON_LOOKUP.items():
-            if str(f_hash).strip().lower() == fav:
-                if f_name not in seen_families:
-                    seen_families.add(f_name)
-                    # Pull queries for this family
-                    family_queries = [item for item in catalog if item["family"] == f_name][:5]
-                    matches.append({
-                        "family": f_name,
-                        "category": _categorize_family(f_name, "Favicon Hash"),
-                        "matched_by": "favicon_hash",
-                        "matched_value": fav,
-                        "confidence": "HIGH",
-                        "description": f"Observed favicon MMH3 hash {fav} directly matches known {f_name} management/C2 panel.",
-                        "recommended_queries": family_queries
-                    })
-
-    # 2. Match JARM
-    jarm_values = signals_by_kind.get("jarm", [])
-    for jarm in jarm_values:
-        for j_hash, j_name in _JARM_LOOKUP.items():
-            if jarm == j_hash:
-                if j_name not in seen_families:
-                    seen_families.add(j_name)
-                    family_queries = [item for item in catalog if item["family"] == j_name][:5]
-                    matches.append({
-                        "family": j_name,
-                        "category": _categorize_family(j_name, "JARM"),
-                        "matched_by": "jarm",
-                        "matched_value": jarm,
-                        "confidence": "HIGH",
-                        "description": f"Observed JARM fingerprint {jarm} matches known {j_name} profile.",
-                        "recommended_queries": family_queries
-                    })
-
+    signals = [(s.get("kind", ""), str(s.get("value", "")).strip().lower()) for s in (features.get("ranked", []) if isinstance(features, dict) else [])]
+    checks = (("favicon_hash", ("favicon_hash", "favicon_mmh3"), "favicon hash", "Favicon Hash", "Other servers can have the same icon"),
+              ("jarm", ("jarm",), "JARM", "JARM", "Many unrelated servers have the same JARM"))
+    for matched_by, kinds, label, technique, reason in checks:
+        for value in dict.fromkeys(value for kind, value in signals if kind in kinds):
+            families = listed[matched_by].get(value, [])
+            for family in families:
+                if family in seen_families:
+                    continue
+                seen_families.add(family)
+                others = [name for name in families if name != family]
+                shared = f" It lists the same value for {', '.join(others)}, so the value does not tell them apart." if others else ""
+                matches.append({
+                    "family": family,
+                    "category": _categorize_family(family, technique),
+                    "matched_by": matched_by,
+                    "matched_value": value,
+                    "confidence": "LEAD", "classification": "inferred", "verification_status": "not_verified", "limitations": ["shared_value"],
+                    "description": f"The catalog lists {label} {value} for {family}.{shared} {reason}, so this does not show that the seed runs {family}.",
+                    "recommended_queries": [item for item in catalog if item["family"] == family][:5]
+                })
     return matches

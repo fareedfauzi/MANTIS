@@ -1,0 +1,32 @@
+/** AOF Intelligence results: published observations of offensive AI frameworks, from the local copy. */
+(() => {
+    const O = window.IocObservations, L = window.IocLocal, M = window.MantisUtils, esc = M.escapeHtml, { rows, list, plain, has, count } = window.IocVirusTotal.ui, { note, cell, muted, uniq } = O, { text } = L;
+    const HOW = { exact: 'Same indicator', 'url-host': 'Host of the URL', asn: 'Same AS number', 'cidr-membership': 'Address in the range', keyword: 'Words in the record' };
+    const shown = (value, type) => ['ip', 'domain', 'url'].includes(type) ? esc(M.defangIoc(text(value, 1000))) : esc(text(value, 1000));
+    const asn = agg => [text(agg.asn, 20), text(agg.asn_name, 120)].filter(Boolean).join(' ');
+    function sections(source) {
+        const data = plain(source), items = list(data.matches).map(plain).filter(r => has(r.indicator));
+        if (!items.length) return [];
+        const agg = r => plain(r.aggregated), incidents = r => list(r.curated_incidents).map(plain), sources = r => list(agg(r).sources).map(plain).map(s => text(s.name, 80)).filter(Boolean), names = r => uniq([...list(agg(r).frameworks).map(f => text(f, 80)), ...incidents(r).flatMap(i => list(plain(i.research).frameworks_or_tools).map(f => text(f, 80)))]);
+        const id = `aof|${text(data.query, 200)}|${text(data.synchronized_at, 40)}|${items.length}`, frameworks = L.tagsOf(items, r => list(agg(r).frameworks).map(f => text(f, 80))), kinds = L.tagsOf(items, r => list(r.evidence_classifications).map(k => text(k, 80))), upstream = L.tagsOf(items, sources);
+        const reports = new Map(); items.forEach(r => incidents(r).forEach(i => { const p = plain(i.research), url = L.web(p.url || i.reference); if (url) reports.set(url, { url, title: text(p.title || i.campaign, 300), publisher: text(p.publisher, 100), date: text(p.published_at || i.date_added, 10), actors: uniq(list(p.threat_actors).map(a => text(plain(a).name, 80))), campaign: text(i.campaign, 120) }); }));
+        const reason = r => list(r.match_reasons).map(plain).map(m => `${text(m.field, 60)}: ${text(m.value, 160)}`);
+        const table = O.grid(id, items, { heads: ['Indicator', 'Frameworks', 'Network', 'Country', 'Match'], many: 'observations', sizes: [10, 25, 50], text: r => [r.indicator, ...names(r), ...sources(r), asn(agg(r)), agg(r).country, ...incidents(r).map(i => i.campaign)].map(v => O.flat(v)).join(' '),
+            filters: [{ key: 'framework', label: 'Frameworks', of: names }, { key: 'evidence', label: 'Evidence', of: r => list(r.evidence_classifications).map(k => text(k, 80)) }, { key: 'source', label: 'Upstream sources', of: sources }],
+            sort: { evidence: ['Curated incidents first', (a, b) => incidents(b).length - incidents(a).length], value: ['Indicator', (a, b) => text(a.indicator).localeCompare(text(b.indicator), undefined, { numeric: true })] },
+            row: (r, toggle) => `<tr><td class="shx-wide vtr-mono">${toggle}${shown(r.indicator, r.indicator_type)}</td><td class="shx-wide">${cell(O.some(names(r), 4))}</td><td class="shx-wide">${cell(asn(agg(r)))}</td><td>${cell(text(agg(r).country, 40))}</td><td>${esc(HOW[r.matched_by] || text(r.matched_by, 60) || 'Not stated')}${reason(r).length ? `<small>${esc(O.some(reason(r), 2))}</small>` : ''}</td></tr>`,
+            detail: r => rows([['Type', text(r.indicator_type, 30)], ['Evidence', list(r.evidence_classifications).map(k => text(k, 80)).join(', ')], ['Upstream sources', O.some(sources(r), 8)], ['Services', O.some(list(agg(r).services).map(s => text(typeof s === 'object' && s ? plain(s).name || Object.values(s).join(' ') : s, 80)), 8)], ['Feed published', O.time(agg(r).feed_published_at)], ['AS number from', text(plain(agg(r).asn_source).name, 80)]])
+                + incidents(r).map(i => `<h5 class="shx-head">${esc(text(i.campaign, 160) || 'Curated incident')}</h5>${rows([['Added', text(i.date_added, 10)], ['First seen', text(i.first_seen, 25)], ['Context', text(i.incident_context, 900)], ['Notes of the curator', text(i.analyst_notes, 900)]])}`).join('') });
+        const counted = (title, entries, many, key) => entries.length ? `<h5 class="shx-head">${title}</h5>${O.folded([key, 'Loaded records'], entries, ([name, n]) => `<tr><td class="shx-wide">${esc(name)}</td><td>${n.toLocaleString()}</td></tr>`, many)}` : '';
+        const curated = items.filter(r => incidents(r).length).length;
+        return L.cards([
+            ['Overview', 'smart_toy', rows([['Matching records', items.length.toLocaleString()], ['Frameworks', frameworks.length || ''], ['Named in curated incidents', curated ? count(curated, 'record') : 'None'], ['Match', uniq(items.map(r => HOW[r.matched_by] || text(r.matched_by, 60))).join(', ')]])
+                + note(esc(text(data.warning, 400) || 'Published context, not proof that an indicator is malicious.')) + `<h5 class="shx-head">Dataset status</h5>${L.dataset(data, 'Stored records', items.length, data.total)}`],
+            ['Framework Classifications', 'category', counted('Frameworks', frameworks, 'frameworks', 'Framework') + (frameworks.length ? note('One address can be listed for several frameworks. The list names what the publisher observed.') : '')],
+            ['Matching Observations', 'travel_explore', table],
+            ['Evidence & Match Context', 'checklist', counted('Kinds of evidence', kinds, 'kinds', 'Evidence') + (items.some(r => reason(r).length) ? counted('Fields that matched', L.tagsOf(items, reason), 'fields', 'Field and value') : '')],
+            ['Curated Research References', 'menu_book', reports.size ? O.folded(['Report', 'Published', 'Threat actors'], [...reports.values()].sort((a, b) => b.date.localeCompare(a.date)), p => `<tr><td class="shx-wide">${L.anchor(p.url, p.title)}<small>${esc([p.publisher, p.campaign].filter(Boolean).join(' · '))}</small></td><td class="cap-time">${cell(p.date)}</td><td class="shx-wide">${cell(p.actors.join(', '))}</td></tr>`, 'reports') : ''],
+            ['Source Coverage', 'dns', counted('Upstream sources', upstream, 'sources', 'Source') + (upstream.length ? note('These sources reach MANTIS through one publisher, and some repeat each other. They are no independent confirmation.') : '') + rows([['Attribution', text(items[0].attribution, 300)], ['License', L.web(plain(items[0].license).url) ? { html: L.anchor(plain(items[0].license).url, plain(items[0].license).name) } : text(plain(items[0].license).name, 60)]])]]);
+    }
+    window.IocAof = { sections };
+})();

@@ -66,8 +66,8 @@ class RansomwareSnapshotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(
             ransomware_monitor, "SNAPSHOT_DIR", folder
         ), patch.object(ransomware_monitor, "_page_builder", side_effect=builder):
-            first = ransomware_monitor.serve_page("overview", {"days": 30})
-            second = ransomware_monitor.serve_page("overview", {"days": 30})
+            first = ransomware_monitor.serve_page("infrastructure", {"days": 30})
+            second = ransomware_monitor.serve_page("infrastructure", {"days": 30})
 
         self.assertEqual(calls, ["built"])
         self.assertEqual(first["_snapshot"]["mode"], "live")

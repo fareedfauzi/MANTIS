@@ -176,6 +176,48 @@ def scan_file_local(path: str, artifacts, timeout: int = 0):
                      "scan_s": round(time.monotonic() - t0, 3)}
 
 
+def scan_stored_file(path: str, sha256: str, filename: str, repo_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Scan an authorized stored sample file on disk using local YARA rules (reuses `scan_file_local`)."""
+    from yara_repos import rule_rights
+    if not path or not os.path.isfile(path):
+        raise FileNotFoundError("Sample file not found on disk.")
+    if not _scan_semaphore.acquire(timeout=30):
+        raise TimeoutError("Local YARA scanner is busy. Try again shortly.")
+    try:
+        artifacts = _artifacts_for(repo_ids)
+        matches, stats = scan_file_local(path, artifacts)
+    finally:
+        _scan_semaphore.release()
+    scanned_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    formatted = []
+    for m in matches:
+        meta = m.get("meta") or {}
+        formatted.append({
+            "rule": m.get("rule", ""),
+            "namespace": m.get("namespace", ""),
+            "repository": m.get("repository", ""),
+            "repository_label": m.get("repository_label", ""),
+            "collection": m.get("collection", ""),
+            "rule_file": m.get("rule_file", ""),
+            "engine": m.get("engine", ""),
+            "tags": m.get("tags") or [],
+            "meta": meta,
+            "rights": rule_rights(meta),
+            "strings_matched": len(m.get("strings") or []),
+        })
+    return {
+        "sha256": sha256,
+        "filename": filename,
+        "scanned_at": scanned_at,
+        "matched_rules": len(formatted),
+        "rules_scanned": stats.get("rules_scanned", 0),
+        "scan_duration_s": stats.get("scan_s", 0),
+        "errors": stats.get("errors") or [],
+        "matches": formatted,
+        "caveat": "Local YARA matches are signature hits requiring analyst verification, not confirmed malware identification.",
+    }
+
+
 def hash_sample(data: bytes, filename: str) -> Dict[str, Any]:
     return {
         "filename": filename,

@@ -2,7 +2,7 @@
 
 The YARA section has three tools: a rule explorer for the rule corpus, a sample scanner for running rules against files, and a rule workbench for writing, checking and testing a rule.
 
-Sidebar (under Threat Knowledge): **Rule Explorer** (`yara-explorer`), **Sample Scanner** (`yara-scanner`), **Rule Workbench** (`yara-workbench`).
+Sidebar: **Hunting & Detection > YARA**, with the tabs **Rules Explorer**, **Sample Scanner**, and **Rule Workbench**.
 
 Rules live in `backend/data/yara-rules/`. Deleted rules are tracked in `backend/data/yara_deleted_rules.json` so they are not restored by a sync.
 
@@ -12,10 +12,20 @@ Browse and manage the rule corpus.
 
 - **All Rules**, **Valid**, **Invalid**: filter by whether a rule compiles.
 - **.\* Regex**: switch the search from plain text to a regular expression.
-- **Select All** and **Clear All** select rules in bulk.
+- **Repositories** shows how many are selected. One button selects all of them, or clears the selection when all are selected. With none selected, all are searched.
 - **Create Rule** opens the workbench with a new rule.
 
 Rules are read with `/api/yara/rules/search` and `/api/yara/rule`. Save or delete with `/api/yara/rule/save` and `/api/yara/rule/delete`. Corpus status and repositories are at `/api/yara/status` and `/api/yara/repos`.
+
+### License and sharing
+
+Rule details show **License & Sharing**, read from the metadata of the rule:
+
+- **License**, with a short note about attribution, commercial use and changes. "Not stated" means that you have to ask the author.
+- **Rule text** and **Match results**: the sharing levels (TLP) of YARAify.
+- **Limited sharing**: a rule with another level than TLP:WHITE or TLP:CLEAR, or with a level that MANTIS cannot read. MANTIS leaves its text out of cases, ZIP downloads and AI requests. You can still read it and scan with it.
+
+The ZIP download has a list of the licenses. The metadata is a statement of the author, and MANTIS does not check it.
 
 ## Sample Scanner
 
@@ -23,7 +33,7 @@ Scan files with the rules you select.
 
 1. Open **Sample Scanner**.
 2. Click **Browse Sample File** to pick a file, or drop one in. **Replace** swaps the file; **Clear** removes it.
-3. Select rules in the list (**Select All** / **Clear All** to reset).
+3. Select the repositories to use.
 4. Click **Start YARA Scan**. Results are returned with each match and its strings (`POST /api/yara/scan`).
 
 Scans run on the MANTIS server. Scan only files you are authorised to handle.
@@ -51,7 +61,7 @@ Write, explain, check and test one rule.
 ### Tutorial: scan a suspicious file
 
 1. Open **Sample Scanner**, click **Browse Sample File**, and choose the file.
-2. Select the rules for the family you suspect (or **Select All**).
+2. Select the repositories to use (or **Select All**).
 3. Click **Start YARA Scan** and read the matches. Add confirmed hashes to [IOC Search](ioc-search.md).
 
 ## Troubleshooting

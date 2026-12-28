@@ -767,24 +767,22 @@ def ai_convert_sigma(
 
     # Check if AI provider is available
     try:
-        from backend.ai_service import _settings_available
+        from backend.ai_service import _check_available
     except ImportError:
-        from ai_service import _settings_available
-    if not _settings_available(settings):
+        from ai_service import _check_available
+    available, unavailable_message = _check_available(settings)
+    if not available:
         # Graceful informative error
         return {
             "success": False,
             "target": resolved_target,
             "query": "",
             "mode": "ai",
-            "error": (
-                f"AI Provider '{settings.get('provider')}' is not configured or missing credentials/executable. "
-                "Please configure an AI provider in Settings or select a local provider."
-            ),
+            "error": unavailable_message,
             "validation": {
                 "status": "Failed",
-                "summary": "AI Provider not configured.",
-                "issues": ["AI Provider credentials or executable missing."]
+                "summary": "MANTIS AI is unavailable.",
+                "issues": [unavailable_message]
             }
         }
 
@@ -900,24 +898,22 @@ def ai_repair_sigma(
     settings = _resolve_sigma_ai_settings(provider=provider, model=model, scope_id=scope_id)
 
     try:
-        from backend.ai_service import _settings_available
+        from backend.ai_service import _check_available
     except ImportError:
-        from ai_service import _settings_available
-    if not _settings_available(settings):
+        from ai_service import _check_available
+    available, unavailable_message = _check_available(settings)
+    if not available:
         return {
             "success": False,
             "target": resolved_target,
             "query": initial_query,
             "original_query": initial_query,
             "mode": "ai_repair",
-            "error": (
-                f"AI Provider '{settings.get('provider')}' is not configured. "
-                "Cannot perform AI-assisted repair without an active AI provider."
-            ),
+            "error": unavailable_message,
             "validation": {
                 "status": "Failed",
                 "summary": "AI Provider not configured for repair.",
-                "issues": ["AI Provider credentials or executable missing."]
+                "issues": [unavailable_message]
             }
         }
 

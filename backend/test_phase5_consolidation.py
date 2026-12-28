@@ -75,9 +75,12 @@ class Phase5ConsolidationTests(unittest.TestCase):
         self.assertEqual(res, [])
 
     def test_telegram_active_c2_interference_disabled(self):
-        res = tg_intel._native_controller_bootstrap("fake:token", "fake_bot", threading.Event())
-        self.assertIn("error", res)
-        self.assertIn("disabled", res["error"].lower())
+        # Legacy destructive webhook deletion / blind bootstrap is removed;
+        # Mode A now uses safe MTProto-assisted bot initiation (_mtproto_assist_start)
+        # without calling deleteWebhook.
+        self.assertFalse(hasattr(tg_intel, "_native_controller_bootstrap"))
+        self.assertFalse(hasattr(tg_intel, "_dump_mtproto_channel"))
+        self.assertTrue(callable(getattr(tg_intel, "_mtproto_assist_start", None)))
 
     def test_studios_offline_first_and_no_unsplash(self):
         md_js = (FRONTEND_DIR / "markdown-draw.js").read_text(encoding="utf-8")
@@ -151,9 +154,11 @@ class Phase5ConsolidationTests(unittest.TestCase):
             finally:
                 credential_stealer.CS_DB_PATH = orig_db
 
-    def test_phase5b_obsolete_tg_mode_a_disabled_in_ui(self):
+    def test_phase5b_tg_mode_a_uses_passive_mtproto_without_c2_interference(self):
         html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
-        self.assertIn("Mode A &mdash; Native (Disabled)", html)
+        self.assertIn("Mode A &mdash; Automatic (MTProto-assisted)", html)
+        tg_py = (BACKEND_DIR / "tg_intel.py").read_text(encoding="utf-8")
+        self.assertNotIn("deleteWebhook", tg_py)
 
 
 if __name__ == "__main__":

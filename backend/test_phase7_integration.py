@@ -63,7 +63,8 @@ class Phase7IntegrationTests(unittest.TestCase):
                 r_xmon = client.post("/api/x-monitor/dashboard", json={})
                 self.assertEqual(r_xmon.status_code, 200, f"X Monitor dashboard failed: {r_xmon.text[:200]}")
 
-                r_ti = client.post("/api/todays-intelligence", json={"range": "24h"})
+                with patch.object(main.daily_briefing, "ensure", return_value=False):  # no real collection
+                    r_ti = client.post("/api/todays-intelligence", json={"range": "24h"})
                 self.assertEqual(r_ti.status_code, 200, f"Today's Intelligence failed: {r_ti.text[:200]}")
 
                 # Inline Sigma conversion endpoint smoke test

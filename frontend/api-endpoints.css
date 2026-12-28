@@ -1,367 +1,896 @@
 /* ==========================================================================
-   MANTIS — API Endpoints Directory Page
+   MANTIS — API Reference Workbench Styles
+   Aligned with MANTIS dark slate design tokens, Plus Jakarta Sans,
+   JetBrains Mono, and Google Material Symbols Outlined.
    ========================================================================== */
 
 #api-endpoints-pane {
-    padding: 20px 24px 40px;
-    max-width: 1440px;
-    margin: 0 auto;
-    color: var(--text-main);
+    width: 100%;
+    max-width: 100%;
+    padding: 0 0 48px 0;
+    margin: 0;
+    color: #E2E8F0;
+    font-family: 'Plus Jakarta Sans', var(--font-ui, system-ui, sans-serif);
+    box-sizing: border-box;
 }
 
-.apic-header {
+#api-endpoints-pane [hidden] {
+    display: none !important;
+}
+
+.apic-shell {
+    width: 100%;
+    max-width: 100%;
     display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 16px;
-    margin-bottom: 18px;
+    flex-direction: column;
 }
 
-.apic-title-wrap h2 {
-    font-size: 22px;
-    font-weight: 700;
-    color: var(--text-main);
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 6px;
-}
-
-.apic-title-wrap h2 i {
-    color: var(--accent);
-}
-
-.apic-subtitle {
-    font-size: 13px;
-    color: var(--text-muted);
-    max-width: 740px;
-    line-height: 1.5;
-}
-
+/* Header Action Buttons */
 .apic-header-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
     align-items: center;
+    gap: 8px;
 }
 
-.apic-link-btn {
+.apic-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
-    padding: 7px 12px;
+    height: 36px;
+    padding: 0 12px;
     border-radius: 8px;
-    border: 1px solid var(--border-light);
-    background: var(--bg-card);
-    color: var(--text-main);
+    border: 1px solid #28303D;
+    background: #111725;
+    color: #E2E8F0;
     text-decoration: none;
+    font-family: 'Plus Jakarta Sans', var(--font-ui, system-ui, sans-serif);
     font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
     cursor: pointer;
-    transition: background 0.15s ease, border-color 0.15s ease;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.apic-link-btn:hover {
-    background: var(--bg-hover);
-    border-color: var(--accent);
-    color: var(--accent);
+.apic-btn:hover {
+    background: #182133;
+    border-color: #3B475C;
+    color: #F8FAFC;
 }
 
-.apic-info-strip {
+.apic-btn:focus-visible {
+    outline: 2px solid #FFCC00;
+    outline-offset: 2px;
+}
+
+.apic-btn-ghost {
+    background: transparent;
+    border-color: transparent;
+    color: #94A3B8;
+}
+
+.apic-btn-ghost:hover {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: #28303D;
+    color: #E2E8F0;
+}
+
+/* Summary Strip — 3 Evenly Sized Neutral Cards */
+.apic-summary-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px;
-    margin-bottom: 18px;
-}
-
-.apic-stat-card {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 12px 14px;
-}
-
-.apic-stat-label {
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
-    color: var(--text-muted);
-    margin-bottom: 4px;
-}
-
-.apic-stat-value {
-    font-size: 14px;
-    font-family: var(--font-mono);
-    color: var(--text-main);
-    word-break: break-all;
-}
-
-.apic-stat-note {
-    font-size: 12px;
-    color: var(--text-muted);
-    margin-top: 4px;
-}
-
-.apic-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    align-items: center;
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 12px 14px;
     margin-bottom: 16px;
 }
 
-.apic-search-box {
-    flex: 1 1 280px;
-    position: relative;
+.apic-summary-card {
+    background: #111725;
+    border: 1px solid #28303D;
+    border-radius: 8px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 6px;
+    min-width: 0;
 }
 
-.apic-search-box i {
+.apic-summary-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #778596;
+}
+
+.apic-summary-value-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+
+.apic-base-url {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 14px;
+    font-weight: 500;
+    color: #E2E8F0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.apic-summary-metric {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.apic-metric-num {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+    color: #F8FAFC;
+}
+
+.apic-metric-sub {
+    font-size: 13px;
+    color: #94A3B8;
+}
+
+.apic-summary-mode {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.apic-mode-name {
+    font-weight: 600;
+    color: #E2E8F0;
+}
+
+.apic-mode-sep {
+    color: #64748B;
+}
+
+.apic-mode-brief {
+    color: #94A3B8;
+}
+
+.apic-summary-note {
+    font-size: 12px;
+    color: #778596;
+    line-height: 1.4;
+}
+
+.apic-summary-note code {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11.5px;
+    color: #94A3B8;
+}
+
+.apic-auth-help {
+    margin-top: 2px;
+    font-size: 12px;
+    color: #94A3B8;
+}
+
+.apic-auth-help summary {
+    cursor: pointer;
+    color: #94A3B8;
+    font-size: 12px;
+    user-select: none;
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.apic-auth-help summary:hover {
+    color: #E2E8F0;
+}
+
+.apic-auth-help p {
+    margin: 6px 0 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: #0A0E17;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 12px;
+    line-height: 1.5;
+    color: #94A3B8;
+    word-break: normal;
+    overflow-wrap: break-word;
+}
+
+/* Search & Filter Toolbar */
+.apic-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    background: #111725;
+    border: 1px solid #28303D;
+    border-radius: 8px;
+    margin-bottom: 12px;
+}
+
+.apic-search-wrap {
+    flex: 1 1 300px;
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: 220px;
+}
+
+.apic-search-icon {
     position: absolute;
     left: 11px;
-    top: 50%;
-    transform: translateY(-50%);
-    color: var(--text-muted);
-    font-size: 13px;
+    color: #778596;
+    font-size: 18px;
+    pointer-events: none;
 }
 
 .apic-search-input {
     width: 100%;
-    padding: 8px 12px 8px 34px;
+    height: 36px;
+    padding: 0 32px 0 36px;
     border-radius: 8px;
-    border: 1px solid var(--border-light);
-    background: var(--bg-main);
-    color: var(--text-main);
+    border: 1px solid #28303D;
+    background: #0A0E17;
+    color: #E2E8F0;
+    font-family: 'Plus Jakarta Sans', var(--font-ui, system-ui, sans-serif);
     font-size: 13px;
+    box-sizing: border-box;
+    transition: border-color 0.14s ease;
+}
+
+.apic-search-input::placeholder {
+    color: #64748B;
 }
 
 .apic-search-input:focus {
     outline: none;
-    border-color: var(--accent);
+    border-color: #475569;
+}
+
+.apic-search-clear {
+    position: absolute;
+    right: 6px;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #778596;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.apic-search-clear:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: #E2E8F0;
 }
 
 .apic-select {
-    padding: 8px 10px;
+    height: 36px;
+    padding: 0 28px 0 11px;
     border-radius: 8px;
-    border: 1px solid var(--border-light);
-    background: var(--bg-main);
-    color: var(--text-main);
+    border: 1px solid #28303D;
+    background-color: #0A0E17;
+    background-image: none;
+    color: #E2E8F0;
+    font-family: 'Plus Jakarta Sans', var(--font-ui, system-ui, sans-serif);
     font-size: 13px;
-    min-width: 170px;
+    min-width: 165px;
+    cursor: pointer;
+    box-sizing: border-box;
 }
 
-.apic-method-pills {
+.apic-select:focus {
+    outline: none;
+    border-color: #475569;
+}
+
+/* HTTP Method Segmented Filter */
+.apic-method-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 36px;
+    padding: 3px;
+    border-radius: 8px;
+    border: 1px solid #28303D;
+    background: #0A0E17;
+    box-sizing: border-box;
+}
+
+.apic-seg-btn {
+    height: 28px;
+    padding: 0 9px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #94A3B8;
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.apic-seg-btn:hover {
+    color: #E2E8F0;
+    background: rgba(255, 255, 255, 0.04);
+}
+
+.apic-seg-btn.active {
+    background: #1D273B;
+    color: #F8FAFC;
+}
+
+.apic-seg-btn:focus-visible {
+    outline: 2px solid #FFCC00;
+    outline-offset: 1px;
+}
+
+/* Results Info Bar */
+.apic-results-bar {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
-}
-
-.apic-pill {
-    padding: 5px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--border-light);
-    background: transparent;
-    color: var(--text-muted);
-    font-size: 12px !important;
-    cursor: pointer;
-    transition: all 0.15s ease;
-}
-
-.apic-pill.active,
-.apic-pill:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-    background: rgba(255, 204, 0, 0.08);
-}
-
-.apic-count-bar {
-    display: flex;
-    justify-content: space-between;
     align-items: center;
-    margin-bottom: 10px;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-bottom: 12px;
+    padding: 0 2px;
     font-size: 12px;
-    color: var(--text-muted);
+    color: #94A3B8;
+}
+
+.apic-results-count {
+    font-weight: 500;
+    color: #CBD5E1;
+    font-variant-numeric: tabular-nums;
+}
+
+.apic-results-right {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+}
+
+.apic-results-hint {
+    color: #778596;
+}
+
+.apic-link-inline {
+    background: none;
+    border: none;
+    padding: 0;
+    color: #94A3B8;
+    font-family: 'Plus Jakarta Sans', var(--font-ui, system-ui, sans-serif);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.apic-link-inline:hover {
+    color: #E2E8F0;
+}
+
+/* Endpoint Catalog & Collapsible Categories */
+.apic-catalog {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
 }
 
 .apic-group {
-    margin-bottom: 18px;
+    background: #111725;
+    border: 1px solid #28303D;
+    border-radius: 8px;
+    overflow: hidden;
 }
 
 .apic-group-header {
+    width: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 12px;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    margin-bottom: 8px;
-    font-size: 13px;
+    gap: 12px;
+    padding: 11px 14px;
+    border: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    background: #141B2B;
+    color: #E2E8F0;
+    font-family: 'Plus Jakarta Sans', var(--font-ui, system-ui, sans-serif);
+    font-size: 13.5px;
     font-weight: 600;
-    color: var(--text-main);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.14s ease;
 }
 
-.apic-group-count {
-    font-size: 11px;
-    color: var(--text-muted);
-    font-family: var(--font-mono);
+.apic-group.is-collapsed .apic-group-header {
+    border-bottom-color: transparent;
 }
 
-.apic-card {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    margin-bottom: 6px;
-    overflow: hidden;
-    transition: border-color 0.15s ease;
+.apic-group-header:hover {
+    background: #182133;
 }
 
-.apic-card:hover {
-    border-color: var(--border-light);
-}
-
-.apic-card-row {
+.apic-group-left {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 9px 12px;
-    cursor: pointer;
-    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
 }
 
-.apic-method {
-    display: inline-block;
-    min-width: 60px;
-    text-align: center;
-    padding: 3px 8px;
-    border-radius: 5px;
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.4px;
+.apic-group-chevron {
+    font-size: 18px;
+    color: #778596;
 }
 
-.apic-method-GET { background: rgba(46, 213, 115, 0.14); color: #2ed573; border: 1px solid rgba(46, 213, 115, 0.35); }
-.apic-method-POST { background: rgba(56, 189, 248, 0.14); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
-.apic-method-PUT { background: rgba(245, 158, 11, 0.14); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35); }
-.apic-method-PATCH { background: rgba(168, 85, 247, 0.16); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.35); }
-.apic-method-DELETE { background: rgba(255, 71, 87, 0.14); color: #ff4757; border: 1px solid rgba(255, 71, 87, 0.35); }
-
-.apic-path {
-    font-family: var(--font-mono);
-    font-size: 13px;
-    color: var(--text-main);
-    word-break: break-all;
+.apic-group-icon {
+    font-size: 18px;
+    color: #94A3B8;
 }
 
-.apic-summary {
-    flex: 1 1 200px;
-    font-size: 12px;
-    color: var(--text-muted);
+.apic-group-name {
+    color: #E2E8F0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.apic-auth-badge {
-    font-size: 11px;
-    padding: 2px 7px;
-    border-radius: 999px;
-    border: 1px solid var(--border-light);
-    color: var(--text-muted);
+.apic-group-count {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: #778596;
     white-space: nowrap;
 }
 
-.apic-auth-admin { color: #ff6b81; border-color: rgba(255, 71, 87, 0.35); background: rgba(255, 71, 87, 0.08); }
-.apic-auth-agent_token { color: var(--accent); border-color: rgba(255, 204, 0, 0.35); background: rgba(255, 204, 0, 0.08); }
-.apic-auth-public { color: #2ed573; border-color: rgba(46, 213, 115, 0.35); background: rgba(46, 213, 115, 0.08); }
+.apic-btn-compact {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+    border-radius: 6px;
+}
 
+.apic-group.is-collapsed .apic-group-list {
+    display: none;
+}
+
+.apic-group-list {
+    display: flex;
+    flex-direction: column;
+}
+
+/* Structured Endpoint Rows with Hairline Dividers */
+.apic-item {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.apic-item:last-child {
+    border-bottom: none;
+}
+
+.apic-row {
+    display: grid;
+    grid-template-columns: 20px 66px minmax(220px, 1.35fr) minmax(160px, 1fr) auto 68px;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 14px;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+}
+
+.apic-row:hover {
+    background: #151C2B;
+}
+
+.apic-row:focus-visible {
+    outline: 2px solid #FFCC00;
+    outline-offset: -2px;
+}
+
+.apic-item.is-open .apic-row {
+    background: #151C2B;
+}
+
+.apic-row-chevron {
+    font-size: 18px;
+    color: #64748B;
+}
+
+.apic-item.is-open .apic-row-chevron {
+    color: #CBD5E1;
+}
+
+/* Semantic HTTP Method Badges */
+.apic-method {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 62px;
+    height: 22px;
+    border-radius: 5px;
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    box-sizing: border-box;
+}
+
+.apic-method-GET {
+    background: rgba(34, 197, 94, 0.12);
+    color: #4ADE80;
+    border: 1px solid rgba(34, 197, 94, 0.28);
+}
+
+.apic-method-POST {
+    background: rgba(56, 189, 248, 0.12);
+    color: #38BDF8;
+    border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.apic-method-PUT {
+    background: rgba(245, 158, 11, 0.12);
+    color: #FBBF24;
+    border: 1px solid rgba(245, 158, 11, 0.28);
+}
+
+.apic-method-PATCH {
+    background: rgba(168, 85, 247, 0.14);
+    color: #C084FC;
+    border: 1px solid rgba(168, 85, 247, 0.3);
+}
+
+.apic-method-DELETE {
+    background: rgba(239, 68, 68, 0.12);
+    color: #F87171;
+    border: 1px solid rgba(239, 68, 68, 0.28);
+}
+
+.apic-path {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #E2E8F0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.apic-summary {
+    font-size: 12.5px;
+    color: #94A3B8;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+/* Subtle Authentication Labels */
+.apic-auth {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #94A3B8;
+    white-space: nowrap;
+    padding: 2px 8px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.apic-auth-admin {
+    color: #FCA5A5;
+    background: rgba(239, 68, 68, 0.08);
+    border-color: rgba(239, 68, 68, 0.24);
+}
+
+.apic-auth-public {
+    color: #86EFAC;
+    background: rgba(34, 197, 94, 0.07);
+    border-color: rgba(34, 197, 94, 0.22);
+}
+
+.apic-auth-agent_token {
+    color: #CBD5E1;
+    background: rgba(148, 163, 184, 0.08);
+    border-color: rgba(148, 163, 184, 0.22);
+}
+
+/* Compact Icon Action Buttons */
 .apic-row-actions {
     display: flex;
-    gap: 6px;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
 }
 
-.apic-mini-btn {
-    padding: 4px 8px;
+.apic-icon-btn {
+    width: 30px;
+    height: 30px;
+    padding: 0;
     border-radius: 6px;
-    border: 1px solid var(--border-light);
-    background: var(--bg-main);
-    color: var(--text-muted);
-    font-size: 11px !important;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #94A3B8;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.apic-mini-btn:hover {
-    color: var(--accent);
-    border-color: var(--accent);
+.apic-icon-btn-sm {
+    width: 26px;
+    height: 26px;
 }
 
-.apic-card-body {
-    display: none;
-    padding: 12px 14px 14px;
-    border-top: 1px solid var(--border);
-    background: rgba(6, 10, 18, 0.55);
+.apic-icon-btn:hover {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: #28303D;
+    color: #E2E8F0;
 }
 
-.apic-card.open .apic-card-body {
-    display: block;
+.apic-icon-btn.is-copied {
+    color: #4ADE80;
+    background: rgba(34, 197, 94, 0.1);
+    border-color: rgba(34, 197, 94, 0.28);
+}
+
+.apic-icon-btn:focus-visible {
+    outline: 2px solid #FFCC00;
+    outline-offset: 1px;
+}
+
+/* Expanded Endpoint Documentation Panel */
+.apic-detail {
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    background: #0D131F;
+}
+
+.apic-detail-inner {
+    padding: 14px 18px 16px 46px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
 }
 
 .apic-desc {
-    font-size: 12.5px;
-    color: var(--text-muted);
-    margin-bottom: 10px;
-    line-height: 1.5;
+    margin: 0;
+    font-family: 'Plus Jakarta Sans', var(--font-ui, system-ui, sans-serif);
+    font-size: 13px;
+    line-height: 1.55;
+    color: #CBD5E1;
+    max-width: 820px;
 }
 
-.apic-sub-heading {
+.apic-detail-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.apic-detail-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.apic-detail-heading {
     font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
     text-transform: uppercase;
-    letter-spacing: 0.5px;
-    color: var(--accent);
-    margin: 10px 0 6px;
+    color: #94A3B8;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
 }
 
-.apic-params-table {
+.apic-ct-tag {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11px;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    color: #778596;
+}
+
+.apic-auth-note {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: #94A3B8;
+}
+
+.apic-table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 12px;
-    margin-bottom: 8px;
+    font-size: 12.5px;
+    background: #0A0E17;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 6px;
+    overflow: hidden;
 }
 
-.apic-params-table th,
-.apic-params-table td {
+.apic-table th,
+.apic-table td {
     text-align: left;
-    padding: 5px 8px;
-    border-bottom: 1px solid var(--border);
+    padding: 7px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    vertical-align: middle;
 }
 
-.apic-params-table th {
-    color: var(--text-muted);
+.apic-table tr:last-child td {
+    border-bottom: none;
+}
+
+.apic-table th {
+    font-size: 11px;
     font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #778596;
+    background: rgba(255, 255, 255, 0.02);
+}
+
+.apic-table code {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 12px;
+    color: #E2E8F0;
+}
+
+.apic-req-yes {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #FBBF24;
+}
+
+.apic-muted {
+    color: #64748B;
+}
+
+.apic-status-code {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(148, 163, 184, 0.1);
+    color: #CBD5E1;
+}
+
+.apic-status-code.is-2xx {
+    background: rgba(34, 197, 94, 0.12);
+    color: #4ADE80;
+}
+
+.apic-status-code.is-4xx {
+    background: rgba(245, 158, 11, 0.12);
+    color: #FBBF24;
+}
+
+.apic-status-code.is-5xx {
+    background: rgba(239, 68, 68, 0.12);
+    color: #F87171;
 }
 
 .apic-code {
-    background: var(--bg-main);
-    border: 1px solid var(--border);
-    border-radius: 6px;
+    margin: 0;
     padding: 10px 12px;
-    font-family: var(--font-mono);
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    background: #0A0E17;
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
     font-size: 12px;
-    color: #e2e8f0;
+    line-height: 1.55;
+    color: #E2E8F0;
     overflow-x: auto;
     white-space: pre-wrap;
     word-break: break-word;
 }
 
+/* Empty & Loading States */
 .apic-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
     text-align: center;
-    padding: 40px 20px;
-    color: var(--text-muted);
-    background: var(--bg-card);
-    border: 1px dashed var(--border-light);
-    border-radius: 10px;
+    padding: 48px 24px;
+    background: #111725;
+    border: 1px solid #28303D;
+    border-radius: 8px;
+    color: #94A3B8;
 }
+
+.apic-empty .material-symbols-outlined {
+    color: #64748B;
+}
+
+.apic-empty-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: #E2E8F0;
+}
+
+.apic-empty-sub {
+    margin: 0;
+    font-size: 13px;
+    color: #94A3B8;
+    max-width: 440px;
+    line-height: 1.5;
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1120px) {
+    .apic-row {
+        grid-template-columns: 20px 66px minmax(180px, 1fr) auto 68px;
+    }
+    .apic-summary {
+        display: none;
+    }
+}
+
+@media (max-width: 920px) {
+    .apic-summary-grid {
+        grid-template-columns: 1fr;
+    }
+    .apic-select {
+        flex: 1 1 160px;
+    }
+    .apic-method-seg {
+        width: 100%;
+        justify-content: space-between;
+    }
+    .apic-seg-btn {
+        flex: 1 1 auto;
+    }
+}
+
+@media (max-width: 680px) {
+    .apic-row {
+        grid-template-columns: 20px 62px minmax(0, 1fr) 64px;
+        gap: 8px;
+        padding: 9px 10px;
+    }
+    .apic-auth {
+        display: none;
+    }
+    .apic-detail-inner {
+        padding: 12px 12px 14px;
+    }
+}
+
+.apic-overview { margin-block: var(--space-3); }
+.apic-overview > summary { cursor: pointer; width: fit-content; }
+.apic-base-url { overflow-wrap: anywhere; }
+.apic-toolbar { flex-wrap: wrap; }
+.apic-toolbar .apic-search-wrap { min-width: min(100%, 16rem); }

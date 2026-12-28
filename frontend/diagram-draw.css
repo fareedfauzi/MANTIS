@@ -206,7 +206,7 @@
     padding: 0 24px 0 10px;
     border-radius: 6px;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    background: #0b1220 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%2394a3b8' d='M0 0l5 5 5-5z'/%3E%3C/svg%3E") no-repeat right 8px center;
+    background: #0b1220 var(--icon-expand) no-repeat right 4px center / 18px;
     color: #cbd5e1;
     font: 600 0.75rem 'Plus Jakarta Sans', system-ui, sans-serif;
     outline: none;

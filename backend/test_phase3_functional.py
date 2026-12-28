@@ -102,17 +102,11 @@ detection:
 
         orig_cache = c2_hunting_catalog._CATALOG_CACHE
         orig_file = c2_hunting_catalog.CACHE_FILE
-        orig_fav = dict(c2_hunting_catalog._FAVICON_LOOKUP)
-        orig_jarm = dict(c2_hunting_catalog._JARM_LOOKUP)
         try:
             c2_hunting_catalog._CATALOG_CACHE = None
             c2_hunting_catalog.CACHE_FILE = str(cache_file)
-            c2_hunting_catalog._FAVICON_LOOKUP.clear()
-            c2_hunting_catalog._JARM_LOOKUP.clear()
 
             c2_hunting_catalog.get_catalog()
-            self.assertEqual(c2_hunting_catalog._FAVICON_LOOKUP.get("-2057558656"), "Cobalt Strike")
-            self.assertEqual(c2_hunting_catalog._JARM_LOOKUP.get(sample_jarm), "Sliver")
 
             # match_seed_c2 matches infra_hunt_service's `favicon_hash` kind and JARM, and rejects short substring FP
             matches = c2_hunting_catalog.match_seed_c2({
@@ -129,10 +123,6 @@ detection:
         finally:
             c2_hunting_catalog._CATALOG_CACHE = orig_cache
             c2_hunting_catalog.CACHE_FILE = orig_file
-            c2_hunting_catalog._FAVICON_LOOKUP.clear()
-            c2_hunting_catalog._FAVICON_LOOKUP.update(orig_fav)
-            c2_hunting_catalog._JARM_LOOKUP.clear()
-            c2_hunting_catalog._JARM_LOOKUP.update(orig_jarm)
 
     # BUG-05: C2Intel CSV parsing and CINS default/DB URL fallback
     def test_bug05_feed_intel_c2intel_and_cins(self):
@@ -243,40 +233,6 @@ detection:
         self.assertNotIn("kernel32.dll", doms2)
         self.assertNotIn("ntdll.dll", doms2)
 
-    # BUG-11: Threat assessment summary caps LLM calls instead of runaway chunk+merge fan-out
-    def test_bug11_capped_llm_calls(self):
-        fake_results = {
-            f"src_{i}": {"payload": "x" * 30000} for i in range(10)
-        }
-        fake_assessment = {
-            "source_evidence": [
-                {"source": f"src_{i}", "status": "contributed", "findings": [f"finding {i}"]}
-                for i in range(10)
-            ],
-            "three_questions": {"what": {}, "connected": {}, "who": {}},
-            "attribution": {"candidates": []},
-        }
-        call_count = {"n": 0}
-
-        class FakeProvider:
-            def __init__(self, settings, is_admin=True):
-                pass
-            def generate(self, messages, **kwargs):
-                call_count["n"] += 1
-                if kwargs.get("response_format") == "json_array":
-                    return "[]"
-                return "Concise summary."
-
-        with mock.patch.object(ai_service, "_settings_raw", return_value={"provider": "openai", "api_key": "k", "model": "m"}), \
-             mock.patch.object(ai_service, "check_config_ready", return_value=(True, "")), \
-             mock.patch.object(ai_service, "AIProvider", FakeProvider):
-            out = ai_service.generate_threat_assessment_summary(
-                "198.51.100.1", "ip", fake_assessment, results=fake_results
-            )
-        self.assertTrue(out.get("available"))
-        # Previously 10 sources * (3 chunks + 1 merge) + 3 = 43 calls; now <= 9 calls!
-        self.assertLessEqual(call_count["n"], 10)
-
     # BUG-12: Netlas cache thread-safe lock, top-nav outside-click close, samples-downloader fallback
     def test_bug12_targeted_fixes(self):
         self.assertTrue(hasattr(intel_query, "_NETLAS_CACHE_LOCK"))
@@ -284,7 +240,8 @@ detection:
         self.assertEqual(intel_query._netlas_cache_get("k_test"), {"ok": True})
 
         top_nav_js = (FRONTEND_DIR / "top-nav.js").read_text(encoding="utf-8")
-        self.assertIn("Clicking anywhere outside open dropdowns closes them", top_nav_js)
+        # The comment that was searched here is gone. The behavior stays: a click elsewhere closes the open menu.
+        self.assertRegex(top_nav_js, r"document\.addEventListener\('click', \((?:e|event)\) => \{(?s:.*?)if \(activeFlyout\) \{\s*closeFlyout\(false\);")
 
         dl_js = (FRONTEND_DIR / "samples-downloader.js").read_text(encoding="utf-8")
         self.assertIn("Using standard browser downloads folder", dl_js)

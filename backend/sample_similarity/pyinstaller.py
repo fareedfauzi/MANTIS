@@ -63,6 +63,21 @@ def read_toc(data: bytes) -> Dict[str, object]:
     return {"status": "success", "entries": entries, "pyver": pyver}
 
 
+def _safe_decompress(raw: bytes, max_bytes: int = MAX_BLOB) -> Optional[bytes]:
+    """Bounded zlib decompression that prevents zip-bomb memory exhaustion."""
+    try:
+        d = zlib.decompressobj()
+        out = d.decompress(raw, max_bytes + 1)
+        if len(out) > max_bytes or d.unconsumed_tail:
+            return None
+        tail = d.flush(max_bytes + 1 - len(out))
+        if len(out) + len(tail) > max_bytes:
+            return None
+        return out + tail
+    except zlib.error:
+        return None
+
+
 def _entry_bytes(data: bytes, e: dict) -> Optional[bytes]:
     if e["clen"] <= 0 or e["clen"] > MAX_BLOB:
         return None
@@ -70,10 +85,7 @@ def _entry_bytes(data: bytes, e: dict) -> Optional[bytes]:
     if len(raw) != e["clen"]:
         return None
     if e["compressed"]:
-        try:
-            return zlib.decompress(raw)
-        except zlib.error:
-            return None
+        return _safe_decompress(raw, MAX_BLOB)
     return raw
 
 
@@ -107,8 +119,13 @@ def read_pyz(blob: bytes) -> Dict[str, object]:
     for item in items:
         try:
             name, (is_pkg, pos, length) = item
+            if length <= 0 or length > MAX_BLOB or pos < 0 or pos + length > len(blob):
+                continue
             raw = blob[pos:pos + length]
-            modules[name] = (bool(is_pkg), zlib.decompress(raw))
+            dec = _safe_decompress(raw, MAX_BLOB)
+            if dec is None:
+                continue
+            modules[name] = (bool(is_pkg), dec)
         except Exception:
             continue
         if len(modules) >= MAX_ENTRIES:

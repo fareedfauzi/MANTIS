@@ -34,6 +34,7 @@ from ai_providers import (
     ACCOUNT_OAUTH_UNAVAILABLE,
     AIAuthError,
     AICancelledError,
+    AIConnectionError,
     AIProviderError,
     AIRateLimitError,
     AISecurityError,
@@ -54,6 +55,7 @@ from ai_providers import (
     parse_structured_json,
     provider_category as _registry_provider_category,
     provider_host_capability,
+    public_error_text as _public_error_text,
     resolve_provider_id,
     storage as _ai_storage,
     strip_special_tokens as _ap_strip_special_tokens,
@@ -198,9 +200,75 @@ def provider_category(provider_id: str) -> str:
     return _registry_provider_category(provider_id)
 
 
+AI_STATE_AVAILABLE = "available"
+AI_STATE_NOT_CONFIGURED = "not_configured"
+AI_STATE_DISCONNECTED = "disconnected"
+AI_STATE_DISABLED = "disabled"
+
+AI_STATE_MESSAGES = {
+    AI_STATE_AVAILABLE: "",
+    AI_STATE_NOT_CONFIGURED: "MANTIS AI is not configured.",
+    AI_STATE_DISCONNECTED: "MANTIS AI is currently disconnected. Check your provider connection and try again.",
+    AI_STATE_DISABLED: "MANTIS AI is disabled.",
+}
+
+
+def classify_availability(settings: Dict[str, Any], *, is_admin: bool = True) -> Tuple[str, str]:
+    """Return (state, technical reason) for a resolved config. Never contacts the provider.
+
+    Combines the saved configuration with the last recorded health result (Test
+    Connection, or a credential/connection failure during a real request).
+    """
+    if not settings.get("enabled", True):
+        return AI_STATE_DISABLED, ""
+    ready, reason = check_config_ready(settings, is_admin=is_admin)
+    if not ready:
+        # A saved account or CLI provider that is no longer usable was set up
+        # once: it lost its sign-in or executable rather than its configuration.
+        spec = get_provider_spec(settings.get("provider"), strict=False)
+        if (
+            spec
+            and (spec.requires_oauth or spec.requires_executable)
+            and settings.get("saved")
+            and settings.get("model")
+            and provider_host_capability(spec, is_admin=is_admin).get("supported")
+        ):
+            return AI_STATE_DISCONNECTED, reason
+        return AI_STATE_NOT_CONFIGURED, reason
+    verification = settings.get("verification") or {}
+    if verification.get("status") == "failed":
+        return AI_STATE_DISCONNECTED, (
+            _public_error_text(verification.get("error") or "") or "The last connection check failed."
+        )
+    return AI_STATE_AVAILABLE, ""
+
+
+def _check_available(settings: Dict[str, Any], *, is_admin: bool = True) -> Tuple[bool, str]:
+    """(available, user-facing explanation) for features that need a working provider."""
+    state, reason = classify_availability(settings, is_admin=is_admin)
+    return state == AI_STATE_AVAILABLE, " ".join(filter(None, (AI_STATE_MESSAGES[state], reason)))
+
+
+def require_available(settings: Dict[str, Any], *, is_admin: bool = True) -> None:
+    available, message = _check_available(settings, is_admin=is_admin)
+    if not available:
+        raise AIUnavailable(message)
+
+
+def get_availability(scope_id: Optional[str] = None, *, is_admin: bool = True) -> Dict[str, Any]:
+    """Availability of the active MANTIS AI profile, for gating AI features in the UI."""
+    settings = _settings_raw(scope_id=scope_id)
+    state, reason = classify_availability(settings, is_admin=is_admin)
+    return {
+        "available": state == AI_STATE_AVAILABLE,
+        "state": state,
+        "message": AI_STATE_MESSAGES[state],
+        "reason": reason,
+    }
+
+
 def _settings_available(settings: Dict[str, Any], *, is_admin: bool = True) -> bool:
-    ready, _ = check_config_ready(settings, is_admin=is_admin)
-    return ready
+    return classify_availability(settings, is_admin=is_admin)[0] == AI_STATE_AVAILABLE
 
 
 def is_ai_available(scope_id: Optional[str] = None, *, is_admin: bool = True) -> bool:
@@ -225,6 +293,7 @@ def get_settings(
     active_cfg = _ai_storage.resolve_effective_config(resolved_scope, profile_name, mask=False)
     active_spec = get_provider_spec(active_cfg["provider"], strict=True)
     ready, unavailable_reason = check_config_ready(active_cfg, is_admin=is_admin)
+    availability_state, availability_reason = classify_availability(active_cfg, is_admin=is_admin)
 
     oauth_status = _oauth.credential_status(resolved_scope, profile_name)
     cli_statuses: Dict[str, Dict[str, Any]] = {}
@@ -314,6 +383,12 @@ def get_settings(
         "accepts_api_key": active_spec.accepts_api_key,
         "available": ready,
         "unavailable_reason": unavailable_reason,
+        "availability": {
+            "available": availability_state == AI_STATE_AVAILABLE,
+            "state": availability_state,
+            "message": AI_STATE_MESSAGES[availability_state],
+            "reason": availability_reason,
+        },
         "verification": active_cfg.get("verification") or {"status": "unverified"},
         "account_status": active_account_status,
         "executable_status": active_exe_status,
@@ -460,7 +535,21 @@ def _compact(value: Any, depth: int = 0) -> Any:
 
 
 def normalize_context(page_context: Dict[str, Any]) -> Dict[str, Any]:
-    raw_safe = redact_secrets(page_context or {})
+    from ai_provider_normalizers import withhold_restricted
+    if isinstance(page_context, dict):
+        page_id = str(page_context.get("page") or page_context.get("tab") or "").strip().lower()
+        if page_id in {"credential-stealer", "credential_stealer", "stealer", "cs"} or "credential-stealer" in page_id:
+            return {
+                "page": page_id or "credential-stealer",
+                "title": "Credential Stealer",
+                "visible_text": "",
+                "findings": {},
+                "providers": [],
+                "context_meta": {"credential_stealer_withheld": True, "page_content_omitted": True},
+            }
+    from social_redaction import redact_obj as redact_social_secrets
+    page_context = redact_social_secrets(withhold_restricted(page_context))
+    raw_safe = redact_social_secrets(redact_secrets(page_context or {}))
     try:
         raw_bytes = len(json.dumps(raw_safe, ensure_ascii=True, sort_keys=True).encode("utf-8"))
     except (TypeError, ValueError):
@@ -1931,7 +2020,13 @@ def sign_in_chatgpt(
     profile_name: str = _ai_storage.PROFILE_MANTIS_AI,
 ) -> Dict[str, Any]:
     resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
-    return _oauth.sign_in_interactive(resolved_scope, profile_name, timeout_seconds=timeout_seconds)
+    result = _oauth.sign_in_interactive(resolved_scope, profile_name, timeout_seconds=timeout_seconds)
+    # A new sign-in supersedes an earlier failed health result for this account.
+    cfg = _ai_storage.get_provider_config(resolved_scope, profile_name, "chatgpt_oauth", mask=True)
+    if (cfg.get("verification") or {}).get("status") == "failed":
+        _ai_storage.record_verification(resolved_scope, profile_name, "chatgpt_oauth",
+                                        status="unverified", model=cfg.get("model", ""))
+    return result
 
 
 def sign_out_chatgpt(
@@ -1964,19 +2059,43 @@ class AIProvider:
         on_chunk=None,
         cancel_event=None,
     ) -> str:
-        res = self._adapter.generate(
-            messages,
-            response_format=response_format,
-            temperature=temperature,
-            max_output_tokens=max_output_tokens,
-            timeout_seconds=timeout_seconds,
-            stream=stream,
-            on_chunk=on_chunk,
-            cancel_event=cancel_event,
-        )
+        try:
+            res = self._adapter.generate(
+                messages,
+                response_format=response_format,
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+                timeout_seconds=timeout_seconds,
+                stream=stream,
+                on_chunk=on_chunk,
+                cancel_event=cancel_event,
+            )
+        except (AIAuthError, AIConnectionError) as exc:
+            self._record_failure(exc)
+            raise
         self.last_finish_reason = res.finish_reason
         self.last_usage = res.usage
         return res.content
+
+    def _record_failure(self, exc: Exception) -> None:
+        """Real requests double as health checks: remember rejected credentials or a lost connection."""
+        scope_id = self.settings.get("scope_id")
+        if not scope_id:
+            return
+        spec = self._adapter.spec
+        try:
+            _ai_storage.record_verification(
+                scope_id,
+                self.settings.get("resolved_profile") or _ai_storage.PROFILE_MANTIS_AI,
+                spec.id,
+                status="failed",
+                model=self.settings.get("model", ""),
+                error=str(exc),
+                expected_endpoint=self.settings.get("endpoint", "") if spec.requires_endpoint else None,
+                expected_executable=self.settings.get("executable_path", "") if spec.requires_executable else None,
+            )
+        except Exception:
+            logger.debug("Could not record MANTIS AI health result", exc_info=True)
 
 
 # A model in JSON mode sometimes replies with a bare "{}" (or nothing at all)
@@ -2027,7 +2146,7 @@ def chat(
     page_context = normalize_context(payload.get("page_context") or {})
     operation = str(payload.get("operation") or "chat")[:80]
     page = str(page_context.get("page") or payload.get("page") or "")[:80] if isinstance(page_context, dict) else ""
-    ready, reason = check_config_ready(settings, is_admin=is_admin)
+    ready, reason = _check_available(settings, is_admin=is_admin)
     if not ready:
         log_audit(settings.get("model"), page, operation, None, False, "missing_config", reason)
         raise AIUnavailable(reason or "MANTIS AI is not configured.")
@@ -2360,6 +2479,12 @@ def _cti_article_text(article_id: int, article: Dict[str, Any]) -> str:
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text)).strip()
 
 
+def _require_article_terms(article: Dict[str, Any]) -> None:
+    from ai_provider_normalizers import article_text_allowed
+    if not article_text_allowed(article):
+        raise AIUnavailable("Article texts belong to their publishers, so MANTIS does not send them to the AI service. An administrator can allow single sites with MANTIS_AI_ARTICLE_DOMAINS or all of them with MANTIS_AI_TERMS_CONFIRMED=cti_articles.")
+
+
 def summarize_cti_article(
     article_id: int,
     *,
@@ -2367,7 +2492,7 @@ def summarize_cti_article(
     is_admin: bool = True,
 ) -> Dict[str, Any]:
     settings = _settings_raw(scope_id=scope_id)
-    ready, reason = check_config_ready(settings, is_admin=is_admin)
+    ready, reason = _check_available(settings, is_admin=is_admin)
     if not ready:
         log_audit(settings.get("model"), "cti_articles", "cti_article_summary", None, False, "missing_config", reason)
         raise AIUnavailable(reason or "MANTIS AI is not configured.")
@@ -2375,6 +2500,7 @@ def summarize_cti_article(
     article = cti_query_mod.details(int(article_id))
     if article.get("error"):
         raise ValueError(article["error"])
+    _require_article_terms(article)
 
     indicators = article.get("indicators") or {}
     indicator_sample = {}
@@ -2477,489 +2603,6 @@ def summarize_cti_article(
     return result
 
 
-def _clean_threat_assessment_summary_text(raw_text: str) -> str:
-    text = (raw_text or "").strip()
-    if not text:
-        return ""
-    # Strip markdown code blocks if the whole response is wrapped in ```json ... ``` or ```markdown ... ```
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-zA-Z0-9_-]*\s*\n?", "", text)
-        text = re.sub(r"\n?```\s*$", "", text).strip()
-
-    # Try parsing as JSON (including strict=False to tolerate embedded raw newlines)
-    if text.startswith("{") and text.endswith("}"):
-        try:
-            data = json.loads(text, strict=False)
-            if isinstance(data, dict):
-                for key in ("report", "summary", "text", "content", "response", "analysis", "threat_summary", "markdown"):
-                    if isinstance(data.get(key), str) and data[key].strip():
-                        return _clean_threat_assessment_summary_text(data[key])
-                parts = []
-                for k, v in data.items():
-                    if isinstance(v, str) and v.strip():
-                        parts.append(f"### {k.replace('_', ' ').title()}\n{v.strip()}")
-                    elif isinstance(v, list) and v:
-                        items_str = "\n".join(f"- {item}" for item in v if item)
-                        parts.append(f"### {k.replace('_', ' ').title()}\n{items_str}")
-                if parts:
-                    return "\n\n".join(parts)
-        except Exception:
-            pass
-
-    # Regex fallback if wrapped in JSON {"report": "..."}
-    m = re.search(r'"(?:report|summary|text|content|analysis)"\s*:\s*"((?:\\.|[^"\\])*)"', text, re.DOTALL)
-    if m:
-        try:
-            return json.loads(f'"{m.group(1)}"', strict=False)
-        except Exception:
-            text = m.group(1).replace("\\n", "\n").replace('\\"', '"').replace("\\t", "\t")
-            return text.strip()
-
-    if "\\n" in text and "\n" not in text:
-        text = text.replace("\\n", "\n")
-    return text.strip()
-
-
-def _executive_summary_is_prose(text: str) -> bool:
-    """Reject source inventories and card-style output before showing an executive brief."""
-    body = re.split(r"^### Recommended Defensive Actions\s*$", text or "", maxsplit=1, flags=re.I | re.M)[0]
-    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", body) if part.strip()]
-    return (2 <= len(paragraphs) <= 3
-            and all(len(part) >= 70 and not re.search(r"(?m)^\s*(?:#{1,6}\s|[-*]\s|\d+[.)]\s)", part)
-                    for part in paragraphs)
-            and len(body.split()) <= 320)
-
-
-def _extract_comprehensive_sources_intel(results: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    if not isinstance(results, dict):
-        return {}
-    out: Dict[str, Any] = {}
-
-    for src, raw_val in results.items():
-        if src in {"threat_assessment", "threat_assessment_summary", "i2a"} or not isinstance(raw_val, dict) or raw_val.get("error"):
-            continue
-        data: Dict[str, Any] = {}
-        # VirusTotal
-        if src == "virustotal":
-            attrs = raw_val.get("data", {}).get("attributes") if isinstance(raw_val.get("data"), dict) and isinstance(raw_val["data"].get("attributes"), dict) else raw_val
-            stats = attrs.get("last_analysis_stats") or {}
-            mal_count = stats.get("malicious") or attrs.get("malicious") or 0
-            total_count = sum(stats.values()) if stats else (attrs.get("total") or 0)
-            data["malicious_detections"] = f"{mal_count}/{total_count}" if total_count else mal_count
-            pop = attrs.get("popular_threat_classification") or {}
-            if pop.get("suggested_threat_label"):
-                data["suggested_label"] = pop["suggested_threat_label"]
-            if attrs.get("tags"):
-                data["tags"] = attrs["tags"][:8]
-            if attrs.get("reputation") is not None:
-                data["reputation"] = attrs["reputation"]
-        # AlienVault OTX
-        elif src in {"alienvault", "otx"}:
-            pulses = raw_val.get("pulses") or raw_val.get("pulse_info", {}).get("pulses") or []
-            data["pulse_count"] = raw_val.get("pulse_count") or len(pulses)
-            p_names = [p.get("name") for p in pulses[:5] if isinstance(p, dict) and p.get("name")]
-            if p_names:
-                data["sample_pulses"] = p_names
-            tags = raw_val.get("tags") or []
-            if tags:
-                data["tags"] = tags[:10]
-        # Kaspersky TIP
-        elif src in {"tip", "kaspersky_tip"}:
-            lookup = raw_val.get("lookup") or raw_val
-            zone = lookup.get("Zone") or raw_val.get("zone")
-            if zone:
-                data["threat_zone"] = zone
-            dets = lookup.get("DetectionsInfo") or lookup.get("GeneralInfo", {}).get("ServiceDetections")
-            if dets:
-                data["detections"] = str(dets)[:200]
-        # Triage Sandbox
-        elif src == "triage":
-            score = raw_val.get("score")
-            if score is not None:
-                data["score"] = f"{score}/10"
-            if raw_val.get("signatures"):
-                data["signatures"] = [(s.get("name") or str(s)) if isinstance(s, dict) else str(s) for s in raw_val["signatures"][:5] if isinstance(s, (dict, str))]
-            if raw_val.get("tags"):
-                data["tags"] = raw_val["tags"][:6]
-        # Hybrid Analysis
-        elif src in {"hybrid-analysis", "hybrid_analysis"}:
-            verdict = raw_val.get("verdict") or raw_val.get("threat_score")
-            if verdict:
-                data["verdict"] = verdict
-            if raw_val.get("vx_family"):
-                data["vx_family"] = raw_val["vx_family"]
-        # ThreatFox
-        elif src == "threatfox":
-            tf_items = raw_val.get("data") if isinstance(raw_val.get("data"), list) else [raw_val]
-            for it in tf_items[:3]:
-                if isinstance(it, dict):
-                    if it.get("threat_type"):
-                        data["threat_type"] = it["threat_type"]
-                    if it.get("malware_printable"):
-                        data["malware"] = it["malware_printable"]
-                    if it.get("confidence_level"):
-                        data["confidence"] = it["confidence_level"]
-        # Pulsedive
-        elif src == "pulsedive":
-            if raw_val.get("risk"):
-                data["risk"] = raw_val["risk"]
-            if raw_val.get("threats"):
-                data["threats"] = [t.get("name") if isinstance(t, dict) else t for t in raw_val["threats"][:5]]
-        # URLScan
-        elif src == "urlscan":
-            verdicts = raw_val.get("verdicts", {}).get("overall", {}) if isinstance(raw_val.get("verdicts"), dict) else {}
-            if verdicts.get("malicious"):
-                data["verdict"] = "malicious"
-            if verdicts.get("score"):
-                data["score"] = verdicts["score"]
-            page = raw_val.get("page") or {}
-            if page.get("asn") or page.get("asnname"):
-                data["asn"] = f"{page.get('asn')} ({page.get('asnname')})"
-        # Network & Scanning: Shodan, Censys, LeakIX, ZoomEye, Fofa, Netlas
-        elif src in {"shodan", "censys", "leakix", "zoomeye", "fofa", "netlas"}:
-            ports = raw_val.get("ports") or (raw_val.get("host") or {}).get("ports") or []
-            if ports:
-                data["open_ports"] = ports[:10]
-            isp = raw_val.get("isp") or raw_val.get("org") or (raw_val.get("host") or {}).get("org")
-            if isp:
-                data["hosting"] = isp
-            asn = raw_val.get("asn") or (raw_val.get("host") or {}).get("asn")
-            if asn:
-                data["asn"] = asn
-        # GreyNoise
-        elif src == "greynoise":
-            if raw_val.get("classification"):
-                data["classification"] = raw_val["classification"]
-            if raw_val.get("riot"):
-                data["riot_benign_business_service"] = True
-            if raw_val.get("actor"):
-                data["actor"] = raw_val["actor"]
-        # AbuseIPDB
-        elif src == "abuseipdb":
-            data_dict = raw_val.get("data") if isinstance(raw_val.get("data"), dict) else raw_val
-            if data_dict.get("abuseConfidenceScore") is not None:
-                data["abuse_confidence"] = f"{data_dict['abuseConfidenceScore']}%"
-            if data_dict.get("totalReports"):
-                data["total_reports"] = data_dict["totalReports"]
-        # Crt.sh Certificates
-        elif src == "crtsh":
-            certs = raw_val.get("certificates") or []
-            data["certificate_count"] = len(certs)
-            sans = set()
-            for c in certs[:10]:
-                if isinstance(c, dict) and isinstance(c.get("san"), list):
-                    sans.update(c["san"][:5])
-            if sans:
-                data["sample_san_domains"] = list(sans)[:8]
-        # YARAify & MalwareBazaar
-        elif src in {"yaraify", "malwarebazaar"}:
-            data_items = raw_val.get("data") if isinstance(raw_val.get("data"), list) else []
-            if data_items:
-                data["records_count"] = len(data_items)
-                sample_sigs = [it.get("signature") or it.get("rule_name") for it in data_items[:5] if isinstance(it, dict)]
-                if any(sample_sigs):
-                    data["signatures"] = [s for s in sample_sigs if s]
-        # Default fallback for other sources
-        else:
-            findings = []
-            for k in ("verdict", "threat", "status", "count", "total", "category", "risk", "query_status"):
-                if raw_val.get(k) is not None:
-                    findings.append(f"{k}: {raw_val[k]}")
-            if findings:
-                data["summary"] = "; ".join(findings[:4])
-
-        if data:
-            out[src] = data
-
-    return out
-
-
-def generate_threat_assessment_summary(
-    indicator: str,
-    ioc_type: str,
-    assessment: Dict[str, Any],
-    results: Optional[Dict[str, Any]] = None,
-    pivot: Optional[Dict[str, Any]] = None,
-    user_api_key: Optional[str] = None,
-    progress_callback=None,
-    *,
-    scope_id: Optional[str] = None,
-    is_admin: bool = True,
-) -> Dict[str, Any]:
-    """
-    Synthesizes multi-source threat assessment evidence, comprehensive provider findings,
-    and automated infrastructure pivoting graph results into an executive intelligence summary using MANTIS AI.
-    Gracefully handles unconfigured or erroring AI APIs.
-    """
-    settings = dict(_settings_raw(scope_id=scope_id))
-    ready, reason = check_config_ready(settings, is_admin=is_admin)
-    if not ready:
-        return {
-            "available": False,
-            "status": "unavailable",
-            "summary": None,
-            "reason": reason or "MANTIS AI is not configured or disabled.",
-        }
-
-    q1 = assessment.get("three_questions", {}).get("what", {}) if isinstance(assessment.get("three_questions"), dict) else {}
-    q2 = assessment.get("three_questions", {}).get("connected", {}) if isinstance(assessment.get("three_questions"), dict) else {}
-    q3 = assessment.get("three_questions", {}).get("who", {}) if isinstance(assessment.get("three_questions"), dict) else {}
-
-    # 1. Source evidence synthesis
-    contributing_sources = []
-    unassessed_sources = []
-    for entry in assessment.get("source_evidence", []):
-        if not isinstance(entry, dict):
-            continue
-        src = entry.get("source", "")
-        status = entry.get("status", "")
-        findings = entry.get("findings", [])
-        if status == "contributed" and findings:
-            contributing_sources.append(f"{src}: {'; '.join(str(f) for f in findings)}")
-        elif status == "unassessed":
-            unassessed_sources.append(src)
-
-    # 2. Comprehensive provider results extraction
-    sources_intel = _extract_comprehensive_sources_intel(results)
-
-    def progress(done: int, total: int, stage: str) -> None:
-        if progress_callback:
-            progress_callback(done, total, stage)
-
-    usable_sources = {e.get("source") for e in assessment.get("source_evidence", [])
-                      if isinstance(e, dict) and e.get("status") in {"contributed", "unassessed"}}
-    findings_by_source = {
-        e.get("source"): (e.get("findings") or [])
-        for e in assessment.get("source_evidence", [])
-        if isinstance(e, dict) and e.get("source")
-    }
-    source_rows = [(name, value) for name, value in (results or {}).items()
-                   if isinstance(value, dict) and name not in {"threat_assessment", "i2a"}
-                   and name in usable_sources and not name.startswith("threat_assessment_") and not value.get("error")]
-    # Prioritize sources with concrete findings; cap per-source LLM synthesis calls
-    # to avoid runaway sequential fan-out while preserving full deterministic evidence.
-    source_rows.sort(key=lambda item: (len(findings_by_source.get(item[0]) or []), len(str(sources_intel.get(item[0]) or ""))), reverse=True)
-    max_llm_sources = 6
-    max_source_chars = 16000
-    llm_source_rows = source_rows[:max_llm_sources]
-    deterministic_source_rows = source_rows[max_llm_sources:]
-
-    total_steps = len(llm_source_rows) + 3
-    source_summaries = {}
-    provider = AIProvider(settings, is_admin=is_admin)
-    completed_steps = 0
-    for n, (name, value) in enumerate(llm_source_rows, 1):
-        evidence = {"source": name, "parsed": sources_intel.get(name),
-                    "findings": findings_by_source.get(name, [])}
-        raw_excerpt = json.dumps(value, ensure_ascii=True, default=str)[:max_source_chars]
-        progress(completed_steps, total_steps, f"Reviewing {name} ({n}/{len(llm_source_rows)})")
-        try:
-            source_summary = _clean_threat_assessment_summary_text(provider.generate([
-                {"role": "system", "content": "Summarize this single IOC intelligence source in at most 150 words. Preserve concrete indicator links, actor mentions, dates, malware, contradictions, and provenance. Do not infer attribution. Return plain text."},
-                {"role": "user", "content": json.dumps(evidence, ensure_ascii=True, default=str)[:8000] + "\nRaw result excerpt:\n" + raw_excerpt},
-            ], response_format="text", max_output_tokens=min(1200, int(settings.get("max_output_tokens") or 1200))))
-            source_summaries[name] = source_summary or "; ".join(str(f) for f in evidence["findings"]) or "No usable summary returned."
-        except Exception as exc:
-            logger.warning("Source %s synthesis failed: %s", name, exc)
-            source_summaries[name] = "; ".join(str(f) for f in evidence["findings"]) or "Source synthesis unavailable."
-        completed_steps += 1
-        progress(completed_steps, total_steps, f"Reviewed {name}")
-
-    for name, _value in deterministic_source_rows:
-        f_list = findings_by_source.get(name, [])
-        parsed_item = sources_intel.get(name)
-        if f_list:
-            source_summaries[name] = "; ".join(str(f) for f in f_list)[:600]
-        elif parsed_item:
-            source_summaries[name] = json.dumps(parsed_item, ensure_ascii=True, default=str)[:600]
-        else:
-            source_summaries[name] = "Observed with no high-signal deterministic findings."
-
-    # Search the indexed CTI corpus using the indicator and candidate names. A
-    # candidate-name hit alone is background context, never IOC attribution.
-    progress(completed_steps, total_steps, "Checking CTI reporting for attribution")
-    osint_hits = []
-    try:
-        import cti_query
-        terms = [indicator] + [c.get("name") for c in (assessment.get("attribution", {}).get("candidates") or [])[:3]]
-        try:
-            search_plan = provider.generate([
-                {"role": "system", "content": "Choose up to 4 distinctive IOC, malware, campaign or actor names supported by the evidence for follow-up searches in indexed CTI articles. Return only a JSON array of search strings. Do not invent names."},
-                {"role": "user", "content": json.dumps({"indicator": indicator, "sources": source_summaries}, ensure_ascii=True)[:30000]},
-            ], response_format="json_array", max_output_tokens=min(512, int(settings.get("max_output_tokens") or 512)))
-            planned = parse_structured_json(search_plan, expect_array=True)
-            if isinstance(planned, list):
-                terms.extend(t for t in planned[:4] if isinstance(t, str) and 2 < len(t) < 100)
-        except Exception as exc:
-            logger.info("AI CTI search planning unavailable: %s", exc)
-            pass
-        for term in dict.fromkeys(terms):
-            if not term:
-                continue
-            for item in cti_query.query_cti_articles(term, limit=4).get("results", []):
-                osint_hits.append({"searched": term, "title": item.get("title"),
-                                   "source": item.get("source"), "url": item.get("url"),
-                                   "matched_on": item.get("matched_on"), "excerpt": item.get("excerpt")})
-        osint_hits = list({(hit.get("url") or hit.get("title"), hit.get("searched")): hit
-                           for hit in osint_hits}.values())
-    except Exception as exc:
-        logger.info("Indexed CTI search unavailable for attribution: %s", exc)
-    completed_steps += 1
-    progress(completed_steps, total_steps, "Reviewing attribution evidence")
-    attribution_prompt = {
-        "indicator": indicator, "candidates": (assessment.get("attribution", {}).get("candidates") or [])[:3],
-        "source_summaries": source_summaries, "indexed_cti_search": osint_hits[:16],
-    }
-    try:
-        attribution_analysis = _clean_threat_assessment_summary_text(provider.generate([
-            {"role": "system", "content": "Evaluate whether a named actor can be attributed to this IOC. An article found by actor name alone is background, not IOC attribution. Explain the exact supporting source evidence and uncertainty in one short paragraph. If insufficient, say no actor attribution is supported. Do not invent facts or URLs."},
-            {"role": "user", "content": json.dumps(attribution_prompt, ensure_ascii=True, default=str)},
-        ], response_format="text", max_output_tokens=min(800, int(settings.get("max_output_tokens") or 800))))
-    except Exception as exc:
-        logger.info("AI attribution analysis unavailable: %s", exc)
-        attribution_analysis = ""
-    completed_steps += 1
-    progress(completed_steps, total_steps, "Writing executive summary and next steps")
-
-    # 3. Infrastructure pivoting synthesis
-    pivot_assets = []
-    pivot_relationships = []
-    if isinstance(pivot, dict):
-        for a in (pivot.get("assets") or [])[:30]:
-            if isinstance(a, dict) and a.get("value") and a.get("asset_type") != ioc_type:
-                provs = a.get("providers", [])
-                prov_str = f" via {', '.join(provs)}" if provs else ""
-                pivot_assets.append(f"{a.get('asset_type', '').upper()} {a.get('value')}{prov_str}")
-        for r in (pivot.get("relationships") or [])[:30]:
-            if isinstance(r, dict) and r.get("source") and r.get("target"):
-                pivot_relationships.append(f"{r.get('source')} -[{r.get('relationship_type', 'relates_to')}]-> {r.get('target')}")
-
-    # Build structured evidence payload combining all sources + threat assessment + pivot
-    payload = {
-        "indicator": indicator,
-        "defanged_indicator": q1.get("defanged") or indicator,
-        "ioc_type": ioc_type,
-        "all_source_results_intelligence": sources_intel,
-        "source_by_source_summaries": source_summaries,
-        "attribution_osint_review": attribution_analysis,
-        "indexed_cti_search": osint_hits[:16],
-        "threat_assessment_triage": {
-            "identified_roles": [
-                {"role": r.get("label") or r.get("role"), "evidence": r.get("evidence", [])}
-                for r in q1.get("roles", []) if isinstance(r, dict)
-            ],
-            "native_telemetry_signals": q1.get("native_telemetry", []),
-            "first_observed": q1.get("first_observed"),
-            "reported_malware": q1.get("malware_families", []),
-            "contributing_providers_evidence": contributing_sources,
-            "providers_with_unparsed_data": unassessed_sources,
-            "connected_infrastructure_summary": {
-                "total_discovered_nodes": q2.get("total_discovered", 0),
-                "node_type_counts": q2.get("type_counts", {}),
-                "c2_candidates": q2.get("c2_candidates", []),
-                "payload_delivery_hosts": q2.get("payload_hosts", []),
-                "shared_infrastructure_guards": q2.get("shared_infra_guards", []),
-            },
-            "attribution_hypothesis": {
-                "top_candidate": q3.get("top_candidate"),
-                "mitre_attack_techniques": q3.get("techniques", []),
-            },
-            "defensive_playbook": [
-                {"priority": p.get("priority"), "title": p.get("title"), "guidance": p.get("guidance")}
-                for p in (assessment.get("defensive_playbook") or [])[:5] if isinstance(p, dict)
-            ],
-        },
-        "infrastructure_pivoting_findings": {
-            "discovered_assets": pivot_assets,
-            "discovered_relationships": pivot_relationships,
-            "pivot_calls_made": ((pivot or {}).get("progress") or {}).get("api_calls_made", 0) if isinstance(pivot, dict) else 0,
-        },
-    }
-
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You are MANTIS Cyber Threat Intelligence AI. "
-                "Synthesize the provided multi-provider IOC intelligence evidence, complete threat assessment triage, and automated infrastructure pivoting graph into an authoritative, professional 'Executive Threat Assessment & Infrastructure Summary'.\n\n"
-                "Write a concise executive summary in 2-3 natural paragraphs, around 150-230 words total. "
-                "Explain what this IOC is, what multiple independent sources actually observed, its infrastructure links, "
-                "and what can or cannot be attributed. Synthesize findings rather than listing providers one by one. "
-                "Distinguish detections from mere associations and report disagreements. Do not infer a named actor "
-                "from ATT&CK technique overlap or an actor-name article search alone. Avoid headings, bullet lists, "
-                "tables, JSON, code fences, and boilerplate inside the executive summary. "
-                "After the paragraphs, add exactly the heading '### Recommended Defensive Actions' and 2-4 short, "
-                "evidence-based action bullets. Ground every claim in the supplied evidence and defang indicators."
-            ),
-        },
-        {
-            "role": "user",
-            "content": "MANTIS Threat Assessment & Infrastructure Pivot Evidence JSON:\n" + json.dumps(payload, ensure_ascii=True, sort_keys=True),
-        },
-    ]
-
-    try:
-        started = time.monotonic()
-        provider = AIProvider(settings, is_admin=is_admin)
-        summary = provider.generate(messages, response_format="text")
-        cleaned_summary = _clean_threat_assessment_summary_text(summary)
-        if cleaned_summary and not _executive_summary_is_prose(cleaned_summary):
-            progress(completed_steps, total_steps, "Rewriting executive brief as paragraphs")
-            try:
-                rewritten = _clean_threat_assessment_summary_text(provider.generate([
-                    {"role": "system", "content": "Rewrite the supplied draft as exactly 2-3 connected, evidence-grounded paragraphs of 150-230 words in plain prose. Explain the IOC, multi-source findings, infrastructure, and attribution limits. No headings or bullets in these paragraphs. Then add the heading '### Recommended Defensive Actions' followed by 2-4 concise action bullets. Do not add facts."},
-                    {"role": "user", "content": cleaned_summary[:18000]},
-                ], response_format="text"))
-                if _executive_summary_is_prose(rewritten):
-                    cleaned_summary = rewritten
-            except Exception as exc:
-                logger.info("Executive prose rewrite unavailable: %s", exc)
-        fallback_used = False
-        if not _executive_summary_is_prose(cleaned_summary):
-            fallback_used = True
-            priority = ("reputation_feeds", "tip", "triage", "threatfox", "misp", "alienvault", "pulsedive", "virustotal")
-            cited = sorted((e for e in assessment.get("source_evidence", []) if isinstance(e, dict)
-                            and e.get("status") == "contributed" and e.get("findings")),
-                           key=lambda e: priority.index(e.get("source")) if e.get("source") in priority else len(priority))
-            evidence_lines = [f"{str(e['source']).replace('_', ' ').replace('-', ' ').title()} reported {str(e['findings'][0]).rstrip('.')}"
-                              for e in cited[:5]]
-            actions = [f"- {p.get('title')}: {p.get('guidance')}"
-                       for p in (assessment.get("defensive_playbook") or [])[:5] if isinstance(p, dict)]
-            observed = "; ".join(evidence_lines) if evidence_lines else "the available providers did not yield enough parsed evidence for a verdict"
-            counts = q2.get("type_counts") or {}
-            footprint = ", ".join(f"{n} {kind.upper()}" for kind, n in counts.items() if n) or "no classified related assets"
-            actor_note = (attribution_analysis if attribution_analysis else
-                          "The available evidence does not independently establish a named operator; technique overlap and software labels alone are insufficient for attribution.")
-            cleaned_summary = (f"{q1.get('defanged') or indicator} has mixed intelligence coverage. {observed}. "
-                               "These observations support further investigation, while source matches alone do not prove direct control or activity.\n\n"
-                               f"The assessment links {q2.get('total_discovered', 0)} assets through "
-                               f"{q2.get('total_relationships', 0)} observed relationships, including {footprint}. "
-                               "Review each relationship's provenance before blocking shared infrastructure. "
-                               f"{actor_note}\n\n### Recommended Defensive Actions\n"
-                               + ("\n".join(actions[:4]) or "- Review source evidence and validate related assets."))
-        progress(total_steps, total_steps, "Assessment complete")
-        log_audit(settings.get("model"), "threat_assessment", "threat_assessment_summary", None, False, "ok", f"{time.monotonic() - started:.2f}s")
-        return {
-            "available": True,
-            "status": "completed",
-            "summary": cleaned_summary,
-            "attribution_analysis": attribution_analysis,
-            "attribution_osint": [hit for hit in osint_hits if hit.get("searched") == indicator
-                                  and hit.get("matched_on") in {"Exact indicator match", "Extracted intelligence match"}][:8],
-            "model": settings.get("model"),
-            "fallback_used": fallback_used,
-        }
-    except Exception as exc:
-        logger.exception("AI threat assessment summarization failed")
-        log_audit(settings.get("model"), "threat_assessment", "threat_assessment_summary", None, False, "error", str(exc)[:200])
-        return {
-            "available": False,
-            "status": "error",
-            "summary": None,
-            "error": str(exc),
-        }
-
-
 def extract_cti_article_iocs(
     article_id: int,
     *,
@@ -2968,12 +2611,13 @@ def extract_cti_article_iocs(
 ) -> Dict[str, Any]:
     """Use AI to assess article-grounded candidates, never invent indicator values."""
     settings = _settings_raw(scope_id=scope_id)
-    ready, reason = check_config_ready(settings, is_admin=is_admin)
+    ready, reason = _check_available(settings, is_admin=is_admin)
     if not ready:
         raise AIUnavailable(reason or "MANTIS AI is not configured.")
     article = cti_query_mod.details(int(article_id))
     if article.get("error"):
         raise ValueError(article["error"])
+    _require_article_terms(article)
     text = _cti_article_text(int(article_id), article)[:15000]
     candidates = []
     for group, entries in (article.get("indicators") or {}).items():
@@ -3074,20 +2718,27 @@ def validate_tool_call(tool: str, arguments: Dict[str, Any], reason: str = "") -
     return {"tool": tool, "arguments": args, "reason": str(reason or "")[:500]}
 
 
-def execute_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
+def execute_tool(
+    payload: Dict[str, Any],
+    *,
+    scope_id: str = "",
+    is_admin: bool = True,
+    actor: str = "",
+) -> Dict[str, Any]:
     action = validate_tool_call(payload.get("tool"), payload.get("arguments") or {}, payload.get("reason") or "")
     policy = classify_action(action)
     if policy.get("verdict") == "reject":
         raise ValueError(f"Rejected pivot: {policy.get('reason') or 'Blocked by MANTIS pivot policy.'}")
+    from ai_provider_normalizers import article_for_ai, yara_for_ai
     tool = action["tool"]
     args = action["arguments"]
-    settings = _settings_raw()
+    settings = _settings_raw(scope_id=scope_id or None)
     preview: Dict[str, Any] = {}
     status = "prepared"
 
     try:
         if tool == "search_cti_articles":
-            preview = _compact(cti_query_mod.query_cti_articles(args["query"], limit=10))
+            preview = _compact(article_for_ai(cti_query_mod.query_cti_articles(args["query"], limit=10)))
             status = "searched"
         elif tool == "search_threat_actor":
             preview = _compact(search_scope("all-threat-actors", args["query"], limit=10, offset=0))
@@ -3096,7 +2747,7 @@ def execute_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
             preview = _compact(search_scope("all-malware-tools", args["query"], limit=10, offset=0))
             status = "searched"
         elif tool == "search_yara":
-            preview = _compact(yara_search_rules(args["query"], limit=10, offset=0))
+            preview = _compact(yara_for_ai(yara_search_rules(args["query"], limit=10, offset=0)))
             status = "searched"
     except Exception as exc:
         preview = {"error": str(exc)}
@@ -3598,7 +3249,7 @@ def start_agent(
 ) -> Dict[str, Any]:
     resolved_scope = scope_id or _ai_storage.SCOPE_WORKSTATION
     settings = _settings_raw(scope_id=resolved_scope)
-    ready, reason = check_config_ready(settings, is_admin=is_admin)
+    ready, reason = _check_available(settings, is_admin=is_admin)
     if not ready:
         raise AIUnavailable(reason or "MANTIS AI is not configured.")
 
@@ -3900,6 +3551,8 @@ def assess_attribution(
     scope_id: Optional[str] = None,
     is_admin: bool = True,
 ) -> Dict[str, Any]:
+    from ai_provider_normalizers import withhold_restricted
+    payload = withhold_restricted(payload)
     attribution_id = str(payload.get("attribution_id") or uuid.uuid4().hex)
     activity = payload.get("activity") or {}
     if not isinstance(activity, dict):
@@ -3929,16 +3582,23 @@ def assess_attribution(
     return result
 
 
+_YARA_RESTRICTED = "The author limits the sharing of this rule, so MANTIS does not send it to an AI service."
+
+
 def _yara_ai_prompt_generate(
     system_prompt: str,
     user_prompt: str,
     *,
+    source: str,
     scope_id: Optional[str] = None,
     is_admin: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     settings = _settings_raw(scope_id=scope_id)
     if not _settings_available(settings, is_admin=is_admin):
         return None, "missing_config"
+    import yara_repos
+    if yara_repos.restricted_rules(source):
+        return None, f"error: {_YARA_RESTRICTED}"
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
@@ -3982,7 +3642,7 @@ def yara_explain(
             f"Local Parsing & Analysis:\n{json.dumps(out.get('parsed', {}), indent=2)}\n\n"
             f"Quality Suggestions:\n{json.dumps(out.get('quality_suggestions', []), indent=2)}"
         )
-        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, scope_id=scope_id, is_admin=is_admin)
+        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, source=source, scope_id=scope_id, is_admin=is_admin)
         if data:
             out["local_only"] = False
             out["ai_explanation"] = data.get("ai_explanation") or data.get("explanation") or data.get("text") or ""
@@ -4021,7 +3681,7 @@ def yara_analyze_error(
             f"YARA Rule Source:\n```yara\n{source}\n```\n\n"
             f"Compiler Error Findings:\n{json.dumps(out.get('findings', []), indent=2)}"
         )
-        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, scope_id=scope_id, is_admin=is_admin)
+        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, source=source, scope_id=scope_id, is_admin=is_admin)
         if data:
             out["local_only"] = False
             out["ai_analysis"] = data.get("ai_analysis") or data.get("analysis") or data.get("text") or ""
@@ -4096,7 +3756,7 @@ def yara_suggest_fix(
                 f"Original Broken YARA Rule:\n```yara\n{source}\n```\n\n"
                 f"Compiler Errors:\n{json.dumps(validation.get('errors', []), indent=2)}"
             )
-            data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, scope_id=scope_id, is_admin=is_admin)
+            data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, source=source, scope_id=scope_id, is_admin=is_admin)
             proposed_code = _extract_yara_code_from_ai(data)
             if proposed_code:
                 safe, unsafe_reasons = yara_ai_mod.safe_fix_check(source, proposed_code)
@@ -4116,6 +3776,8 @@ def yara_suggest_fix(
                     }
                 elif not safe:
                     out["ai_explanation"] = f"AI proposed a fix, but safety check failed: {' '.join(unsafe_reasons)}"
+            elif status.startswith("error:"):
+                out["ai_error"] = status[6:].strip()
             log_audit(settings.get("model"), "yara", "yara_suggest_fix", None, False, status if data else "local_fallback", out.get("rule_hash", ""))
         else:
             if out.get("changed"):
@@ -4140,6 +3802,8 @@ def yara_auto_fix(
         final_val = out.get("final_validation") or {}
         if not final_val.get("valid"):
             ai_fix_res = yara_suggest_fix({"source": working_source, "validation": final_val}, scope_id=scope_id, is_admin=is_admin)
+            if ai_fix_res.get("ai_error"):
+                out["ai_error"] = ai_fix_res["ai_error"]
             if ai_fix_res.get("changed") and ai_fix_res.get("fixed_source"):
                 fixed_code = ai_fix_res["fixed_source"]
                 final_val = yara_ai_mod.workbench_validate(fixed_code)
@@ -4184,7 +3848,7 @@ def yara_analyze_test(
             f"Test Results:\n{json.dumps(payload.get('test_result') or {}, indent=2)}\n\n"
             f"Local Analysis Notes:\n{json.dumps(out.get('notes', []), indent=2)}"
         )
-        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, scope_id=scope_id, is_admin=is_admin)
+        data, status = _yara_ai_prompt_generate(sys_prompt, user_prompt, source=source, scope_id=scope_id, is_admin=is_admin)
         if data:
             out["local_only"] = False
             out["ai_summary"] = data.get("ai_test_summary") or data.get("summary") or data.get("text") or ""
@@ -4247,7 +3911,10 @@ def compare_correlation(
     is_admin: bool = True,
 ) -> Dict[str, Any]:
     correlation_id = str(payload.get("correlation_id") or uuid.uuid4().hex)
+    from ai_provider_normalizers import withhold_restricted
     entities = payload.get("entities") or []
+    if isinstance(entities, list):
+        entities = [{**e, "data": withhold_restricted(e.get("data"))} if isinstance(e, dict) else e for e in entities]
     if not isinstance(entities, list) or len(entities) < 2:
         raise ValueError("At least two entities are required for correlation.")
     result = correlation_mod.compare_entities(entities, CORRELATION_OVERRIDES.get(correlation_id, {}))

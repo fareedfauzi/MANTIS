@@ -23,11 +23,8 @@ def resolve_vt_key(provided_key: Optional[str] = None) -> str:
     """Resolves VirusTotal API key from request parameter or server environment."""
     if provided_key and provided_key.strip():
         return provided_key.strip()
-    for env_var in ("VT_API_KEY", "VIRUSTOTAL_API_KEY", "MANTIS_VT_KEY", "IOCINTEL_VT_KEY"):
-        val = os.environ.get(env_var, "").strip()
-        if val:
-            return val
-    return ""
+    from intel_query import provider_server_key  # a Team Server shares its key only when the administrator says so
+    return provider_server_key("vt")
 
 
 def _vt_headers(api_key: str) -> Dict[str, str]:

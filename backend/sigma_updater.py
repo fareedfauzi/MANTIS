@@ -111,6 +111,32 @@ REPOSITORIES = {
         "progress_key": "sigma-tsale",
         "approx_rules": 52
     },
+    "threatdefence-agentic": {
+        "name": "ThreatDefence Agentic Attack Detections",
+        "url": "https://github.com/ThreatDefence/agentic-attack-detections",
+        "github_repo": "ThreatDefence/agentic-attack-detections",
+        "description": "Sigma detection and correlation rules for agentic attack frameworks and AI-driven intrusion behaviors (MIT License).",
+        "branch": "main",
+        "zip_url": "https://github.com/ThreatDefence/agentic-attack-detections/archive/refs/heads/main.zip",
+        "allowed_prefixes": [],
+        "strip_prefix": "",
+        "subpath": "",
+        "progress_key": "sigma-threatdefence-agentic",
+        "approx_rules": 350
+    },
+    "malwaremustdie-artex": {
+        "name": "MalwareMustDie ARTEX Detection Pack",
+        "url": "https://github.com/unixfreaxjp/malwaremustdie/tree/a5a1752963211b20f0100a67754c1cf87890161b/etc/artex-stix-osquery-sigma-kql-snort-suricata-yara",
+        "github_repo": "unixfreaxjp/malwaremustdie",
+        "description": "ARTEX Sigma detection and correlation rules by MalwareMustDie.org (@unixfreaxjp, DRL 1.1, pinned revision).",
+        "branch": "a5a1752963211b20f0100a67754c1cf87890161b",
+        "zip_url": "https://github.com/unixfreaxjp/malwaremustdie/archive/a5a1752963211b20f0100a67754c1cf87890161b.zip",
+        "allowed_prefixes": [],
+        "strip_prefix": "",
+        "subpath": "etc/artex-stix-osquery-sigma-kql-snort-suricata-yara",
+        "progress_key": "sigma-malwaremustdie-artex",
+        "approx_rules": 41
+    },
     "custom": {
         "name": "Custom & Local Rules",
         "url": "",
@@ -1343,27 +1369,42 @@ def sync_repository(repo_id: str, progress_key: str = None) -> dict:
         progress.start(pkey, total=None, message=f"Connecting to {repo_info['name']}")
 
     try:
-        # Stream download archive in 256 KiB chunks
-        req = urllib.request.Request(
-            zip_url,
-            headers={"User-Agent": "MANTIS-Sigma-Collector/2.0"}
-        )
-        with urllib.request.urlopen(req, timeout=90) as resp, open(zip_file, "wb") as out_f:
-            length = resp.headers.get("Content-Length")
-            total = int(length) if length and length.isdigit() else None
-            if progress:
-                progress.set_total(pkey, total)
-                progress.advance(pkey, 0, f"Downloading {repo_info['name']}")
+        # Reuse shared GitHub archive cache when github_repo is known (avoids duplicate downloads across SIGMA/YARA/Hunting)
+        gh_repo = repo_info.get("github_repo") or ""
+        gh_ref = repo_info.get("branch") or "main"
+        payload_bytes = None
+        if gh_repo:
+            import github_repo_cache
+            payload_bytes, _hdrs = github_repo_cache.fetch_github_archive(
+                gh_repo,
+                gh_ref,
+                progress_cb=(lambda done, total: progress.set_bytes(pkey, done, total)) if progress else None,
+            )
+            if payload_bytes is not None:
+                zip_file.write_bytes(payload_bytes)
 
-            done = 0
-            while True:
-                chunk = resp.read(256 * 1024)
-                if not chunk:
-                    break
-                out_f.write(chunk)
-                done += len(chunk)
+        if payload_bytes is None:
+            # Stream download archive in 256 KiB chunks
+            req = urllib.request.Request(
+                zip_url,
+                headers={"User-Agent": "MANTIS-Sigma-Collector/2.0"}
+            )
+            with urllib.request.urlopen(req, timeout=90) as resp, open(zip_file, "wb") as out_f:
+                length = resp.headers.get("Content-Length")
+                total = int(length) if length and length.isdigit() else None
                 if progress:
-                    progress.set_bytes(pkey, done, total)
+                    progress.set_total(pkey, total)
+                    progress.advance(pkey, 0, f"Downloading {repo_info['name']}")
+
+                done = 0
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress.set_bytes(pkey, done, total)
 
         if progress:
             progress.advance(pkey, 0, f"Extracting {repo_info['name']} rules")
@@ -1371,6 +1412,21 @@ def sync_repository(repo_id: str, progress_key: str = None) -> dict:
         allowed_prefixes = repo_info.get("allowed_prefixes", [])
         strip_prefix = repo_info.get("strip_prefix", "")
         imported_count = 0
+
+        import yaml as _yaml
+
+        def _is_valid_sigma_yaml(raw_text: str) -> bool:
+            if "title:" not in raw_text:
+                return False
+            if not ("detection:" in raw_text or "correlation:" in raw_text):
+                return False
+            try:
+                for doc in _yaml.safe_load_all(raw_text):
+                    if isinstance(doc, dict) and doc.get("title") and (doc.get("detection") or doc.get("correlation")):
+                        return True
+            except Exception:
+                return False
+            return False
 
         with zipfile.ZipFile(zip_file, "r") as z:
             for zip_info in z.infolist():
@@ -1380,8 +1436,11 @@ def sync_repository(repo_id: str, progress_key: str = None) -> dict:
                 if not (name.endswith(".yml") or name.endswith(".yaml")):
                     continue
 
-                # Skip non-rule files (.github, workflows, tests, regression, doc, etc.)
-                if any(x in name.lower() for x in ("/.github/", "/tests/", "/test/", "/regression_data/", "/doc/", "/scripts/", "/config/data_mapping/")):
+                # Skip non-rule files (.github, workflows, tests, generated copies, deploy, lab, tools, doc, etc.)
+                if any(x in name.lower() for x in (
+                    "/.github/", "/tests/", "/test/", "/regression_data/", "/doc/",
+                    "/scripts/", "/config/data_mapping/", "/generated/", "/deploy/", "/lab/", "/tools/",
+                )):
                     continue
 
                 # Check allowed prefixes
@@ -1410,8 +1469,8 @@ def sync_repository(repo_id: str, progress_key: str = None) -> dict:
                     continue
 
                 content = z.read(zip_info).decode("utf-8", errors="ignore")
-                # Basic check that it is a Sigma rule
-                if "title:" in content and ("detection:" in content or "logsource:" in content):
+                # Strict Sigma validation: must have title + (detection or correlation), never Sentinel/WAF/Actions YAML
+                if _is_valid_sigma_yaml(content):
                     dest_file = target_dir / rel_name
                     dest_file.parent.mkdir(parents=True, exist_ok=True)
                     with open(dest_file, "w", encoding="utf-8") as f:

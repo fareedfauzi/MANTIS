@@ -10,9 +10,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from threading import Lock
+from urllib.parse import quote
 
+import deployment_config
 import intel_query
-from infra_hunt_service import _candidate_rows, _candidate_identity
+from ai_provider_normalizers import may_export, may_store
+from local_dataset import dataset, iso
+from infra_hunt_service import _candidate_rows, _candidate_identity, _redact
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "data", "exposure_monitor.db")
 _LOCK = Lock()
@@ -284,10 +288,26 @@ def _db():
         connection.close()
 
 
+def _private(provider):
+    """Whether the records of this provider stay with the person whose key asked. Everybody on a Team Server reads a saved check."""
+    return deployment_config.is_server_mode() and not may_store(provider, False)
+
+
+def _shareable(host):
+    """The other fields of a host do not say which provider stated them, so one private provider keeps back the whole host."""
+    return not any(_private(entry.get("provider")) for entry in host.get("evidence", []) if isinstance(entry, dict))
+
+
 def _latest(tool_id):
     with _db() as db:
         row = db.execute("SELECT result_json FROM snapshots WHERE tool_id=?", (tool_id,)).fetchone()
-    return json.loads(row[0]) if row else None
+    saved = json.loads(row[0]) if row else None
+    if saved:  # a check from before this rule, or from a workstation, can hold records of private providers
+        hosts = [host for host in saved.get("hosts", []) if _shareable(host)]
+        if len(hosts) < len(saved.get("hosts", [])):
+            saved.update(hosts=hosts, new_count=None, comparison_available=False, not_shared=len(saved["hosts"]) - len(hosts),
+                         note=f"{saved.get('note', '')} Some saved hosts are not shown, because the storage terms of their provider are not confirmed for this Team Server.".strip())
+    return saved
 
 
 def queries_for(tool_id):
@@ -342,11 +362,11 @@ def catalog():
         published, published_status = {}, {}
     output = []
     for tool_id, spec in TOOLS.items():
-        saved = _latest(tool_id)
+        saved, queries = _latest(tool_id), queries_for(tool_id)
         framework_key = "".join(ch for ch in tool_id.casefold() if ch.isalnum())
         output.append({"id": tool_id, "name": spec["name"], "category": spec["category"],
-                       "description": spec["description"], "providers": sorted({q["provider"] for q in queries_for(tool_id)}),
-                       "queries": queries_for(tool_id),
+                       "description": spec["description"], "providers": sorted({q["provider"] for q in queries}),
+                       "queries": queries,
                        "observed_at": saved.get("observed_at") if saved else None,
                        "count": len(saved.get("hosts", [])) if saved else None,
                        "new_count": saved.get("new_count") if saved else None,
@@ -356,14 +376,68 @@ def catalog():
                        "offensive_ai_intel_status": {"status": published_status.get("status", "never-synced"),
                            "synchronized_at": published_status.get("synchronized_at", ""),
                            "feed_published_at": published_status.get("feed_published_at", "")}})
-    return {"tools": output, "method": "passive indexed observations; not a live C2 verdict"}
+    return {"tools": output, "request_limit": request_limit(), "method": "passive indexed observations; not a live C2 verdict"}
+
+
+def _host_may_export(host: dict) -> bool:
+    providers = [e.get("provider", "") for e in host.get("evidence", []) if isinstance(e, dict) and e.get("provider")]
+    return _shareable(host) and bool(providers) and all(may_export(p) for p in providers)
 
 
 def detail(tool_id):
     if tool_id not in TOOLS:
         raise ValueError("Unknown exposure tool")
-    result = _latest(tool_id) or {"tool_id": tool_id, "hosts": [], "observed_at": None,
-                                  "provider_status": {}, "new_count": 0}
+    saved = _latest(tool_id)
+    result = dict(saved) if saved else {"tool_id": tool_id, "hosts": [], "observed_at": None,
+                                        "provider_status": {}, "new_count": 0}
+    observed_at = result.get("observed_at") or ""
+    is_stale = bool(observed_at) and dataset(observed_at, 1, STALE_HOURS)["state"] == "stale"
+    current_status = "stale" if is_stale else "current"
+    with _db() as db:
+        rows = db.execute(
+            "SELECT value_type, value, port, first_checked, last_checked, host_json FROM observed_hosts WHERE tool_id=?",
+            (tool_id,),
+        ).fetchall()
+    history_by_key = {}
+    for row in rows:
+        host = json.loads(row["host_json"])
+        if not _shareable(host):
+            continue
+        history_by_key[(row["value_type"], row["value"], row["port"] or 0)] = (
+            host, row["first_checked"], row["last_checked"]
+        )
+    current_hosts = []
+    seen_keys = set()
+    for host in result.get("hosts", []):
+        key = (host.get("value_type"), _canonical_value(host.get("value"), host.get("value_type")), host.get("port") or 0)
+        seen_keys.add(key)
+        hist = history_by_key.get(key)
+        current_hosts.append({
+            **host,
+            "first_checked": hist[1] if hist else observed_at,
+            "last_checked": observed_at or (hist[2] if hist else ""),
+            "in_latest_snapshot": True,
+            "status": current_status,
+            "may_export": _host_may_export(host),
+        })
+    historical_hosts = []
+    for key, (host, first_checked, last_checked) in history_by_key.items():
+        if key in seen_keys:
+            continue
+        historical_hosts.append({
+            **host,
+            "new": False,
+            "first_checked": first_checked,
+            "last_checked": last_checked,
+            "in_latest_snapshot": False,
+            "status": "historical",
+            "may_export": _host_may_export(host),
+        })
+    historical_hosts.sort(key=lambda h: (h.get("last_checked") or "", h.get("value") or ""), reverse=True)
+    result["hosts"] = current_hosts
+    result["historical_hosts"] = historical_hosts
+    result["historical_count"] = len(historical_hosts)
+    result["stale"] = is_stale
     try:
         import offensive_ai_intel
         key = "".join(ch for ch in tool_id.casefold() if ch.isalnum())
@@ -400,43 +474,120 @@ def _save_observed_host(db, tool_id, host, checked):
         (tool_id, value_type, canonical, host.get("port") or 0, checked, checked, json.dumps(host)))
 
 
+_SNAPSHOT_HOSTS = {}  # tool_id -> (observed_at, {(value_type, value): [host]}), read once for each saved snapshot
+STALE_HOURS = 7 * 24
+
+
+def _snapshot_hosts(db):
+    """Hosts of the latest snapshot of every tool. Only snapshots that changed are read again."""
+    times = dict(db.execute("SELECT tool_id, observed_at FROM snapshots").fetchall())
+    with _LOCK:
+        for tool_id in set(_SNAPSHOT_HOSTS) - set(times):
+            _SNAPSHOT_HOSTS.pop(tool_id)
+        changed = [tool_id for tool_id, seen in times.items() if (_SNAPSHOT_HOSTS.get(tool_id) or (None,))[0] != seen]
+    for tool_id in changed:
+        hosts = {}
+        for host in json.loads(db.execute("SELECT result_json FROM snapshots WHERE tool_id=?", (tool_id,)).fetchone()[0]).get("hosts", []):
+            hosts.setdefault((host.get("value_type"), _canonical_value(host.get("value"), host.get("value_type"))), []).append(host)
+        with _LOCK:
+            _SNAPSHOT_HOSTS[tool_id] = (times[tool_id], hosts)
+    with _LOCK:
+        return {tool_id: _SNAPSHOT_HOSTS[tool_id] for tool_id in times if tool_id in _SNAPSHOT_HOSTS}
+
+
+def known_hosts():
+    """(type, value) of every saved host, so that a list is not looked up one by one."""
+    with _db() as db:
+        saved = {(row[0], row[1]) for row in db.execute("SELECT DISTINCT value_type, value FROM observed_hosts")}
+        return saved.union(*(set(hosts) for _seen, hosts in _snapshot_hosts(db).values()))
+
+
 def lookup(value, value_type):
     """Exact IOC match against saved observations; never triggers provider searches."""
     canonical = _canonical_value(value, value_type)
-    if not canonical:
-        return {"matches": [], "note": "No saved C2 exposure observations for this indicator."}
     matches = {}
     with _db() as db:
         rows = db.execute(
             "SELECT tool_id, port, first_checked, last_checked, host_json FROM observed_hosts WHERE value_type=? AND value=?",
             (value_type, canonical),
-        ).fetchall()
-        snapshots = db.execute("SELECT tool_id, observed_at, result_json FROM snapshots").fetchall()
+        ).fetchall() if canonical else []
+        snapshots = _snapshot_hosts(db)
+        known = db.execute("SELECT COUNT(*) FROM observed_hosts").fetchone()[0]
+    checked_at = max((seen for seen, _hosts in snapshots.values()), default="")
+    state = dataset(checked_at, known or sum(len(hosts) for _seen, hosts in snapshots.values()) or len(snapshots), STALE_HOURS,
+                    tools_checked=len(snapshots), tools_total=len(TOOLS))
     for row in rows:
         host = json.loads(row["host_json"])
+        if not _shareable(host):
+            continue
         matches[(row["tool_id"], row["port"])] = (host, row["last_checked"], row["first_checked"], False)
-    for snapshot in snapshots:
-        for host in json.loads(snapshot["result_json"]).get("hosts", []):
-            if host.get("value_type") != value_type or _canonical_value(host.get("value"), value_type) != canonical:
-                continue
-            key = (snapshot["tool_id"], host.get("port") or 0)
-            first = matches[key][2] if key in matches else snapshot["observed_at"]
-            matches[key] = (host, snapshot["observed_at"], first, True)
+    for tool_id, (observed, hosts) in snapshots.items():
+        for host in filter(_shareable, hosts.get((value_type, canonical), []) if canonical else []):
+            key = (tool_id, host.get("port") or 0)
+            first = matches[key][2] if key in matches else observed
+            matches[key] = (host, observed, first, True)
     output = []
     for (tool_id, port), (host, checked, first, latest) in matches.items():
         spec = TOOLS.get(tool_id, {})
+        evidence = [e for e in host.get("evidence", []) if isinstance(e, dict)]
         output.append({"tool_id": tool_id, "name": spec.get("name", tool_id),
                        "category": spec.get("category", "C2 exposure"), "value": canonical,
                        "port": port or None, "country": host.get("country") or "",
                        "service": host.get("service") or "", "title": host.get("title") or "",
                        "confidence": host.get("confidence") or "single source",
-                       "providers": sorted({e.get("provider", "") for e in host.get("evidence", []) if e.get("provider")}),
-                       "first_checked": first, "last_checked": checked, "in_latest_snapshot": latest})
+                       "providers": sorted({e.get("provider", "") for e in evidence if e.get("provider")}),
+                       "observed_by_provider": iso(host.get("last_seen")),
+                       "queries": sorted({str(e.get("query")) for e in evidence if e.get("query")})[:10],
+                       "first_checked": first, "last_checked": checked, "in_latest_snapshot": latest,
+                       "status": "historical" if not latest else "stale" if dataset(checked, 1, STALE_HOURS)["state"] == "stale" else "current"})
     output.sort(key=lambda item: (not item["in_latest_snapshot"], item["name"], item["port"] or 0))
-    return {"matches": output, "note": "Saved passive search-index leads. A match does not confirm an active or malicious C2 server."}
+    return {"matches": output, "total": len(output), "dataset": state,
+            "note": "Saved passive search-index leads. A match does not confirm an active or malicious C2 server."}
 
 
-def _search(provider, query, api_key, shodan_pages=100):
+def _merge(items):
+    """One host for each address and port, with the evidence of every query that returned it."""
+    merged = {}
+    for item in items:
+        host = merged.setdefault((item["value"], item["port"]), {**item, "evidence": []})
+        if not any(e["provider"] == item["evidence"]["provider"] and e["query"] == item["evidence"]["query"] for e in host["evidence"]):
+            host["evidence"].append(item["evidence"])
+    return sorted(merged.values(), key=lambda h: (-len({e["provider"] for e in h["evidence"]}), h["value"], h["port"] or 0))
+
+
+class CheckRunning(RuntimeError):
+    """The same tool is being checked, so a second check would only cost requests."""
+
+
+_RUNNING = set()  # tools with a check in progress
+
+
+def request_limit():
+    """The most requests that one check may send. An administrator can change it with MANTIS_EXPOSURE_MAX_REQUESTS."""
+    try:
+        return max(1, min(1000, int(os.environ.get("MANTIS_EXPOSURE_MAX_REQUESTS") or 100)))
+    except ValueError:
+        return 100
+
+
+class _Budget:
+    """Counts the requests of one check. Every query runs in its own thread."""
+
+    def __init__(self, limit):
+        self.limit, self.used, self._lock = limit, 0, Lock()
+
+    def take(self):
+        with self._lock:
+            if self.used >= self.limit:
+                return False
+            self.used += 1
+            return True
+
+
+def _search(provider, query, api_key, shodan_pages=1, budget=None):
+    budget = budget or _Budget(request_limit())
+    if not budget.take():
+        return {"error": f"Not sent: the limit of {budget.limit} requests for one check was reached"}
     if provider == "shodan":
         result = intel_query.query_shodan_search(query, api_key, query_type="shodan_query")
         if result.get("error") or shodan_pages <= 1:
@@ -446,10 +597,13 @@ def _search(provider, query, api_key, shodan_pages=100):
         matches = list(normalized.get("matches") or [])
         fetched = 1
         for page in range(2, min(shodan_pages, (total + 99) // 100) + 1):
+            if not budget.take():
+                result["partial_error"] = f"Stopped after page {page - 1}: the limit of {budget.limit} requests for one check was reached"
+                break
             time.sleep(1.0)
             next_result = intel_query.query_shodan_search(query, api_key, page=page, query_type="shodan_query")
             if next_result.get("error"):
-                result["partial_error"] = str(next_result["error"])[:200]
+                result["partial_error"] = str(next_result["error"])
                 break
             rows = (next_result.get("normalized") or {}).get("matches") or []
             if not rows:
@@ -509,29 +663,42 @@ def _normalize(provider, query, row):
 
 
 def refresh(tool_id, keys):
+    """One check of a tool. Two people who start it together would both pay for the same answer, so only one runs."""
     if tool_id not in TOOLS:
         raise ValueError("Unknown exposure tool")
+    with _LOCK:
+        if tool_id in _RUNNING:
+            raise CheckRunning("A check of this tool is already running. Its result is saved for everyone.")
+        _RUNNING.add(tool_id)
+    try:
+        return _refresh(tool_id, keys)
+    finally:
+        with _LOCK:
+            _RUNNING.discard(tool_id)
+
+
+def _refresh(tool_id, keys):
     spec = TOOLS[tool_id]
     selected = [(item["provider"], item["query"], str(keys.get(item["provider"] + "_key") or "").strip())
                 for item in queries_for(tool_id)]
     configured = [(provider, query, key) for provider, query, key in selected if key]
-    shodan_pages = max(1, min(100, int(keys.get("shodan_pages") or 100)))
+    shodan_pages = max(1, min(100, int(keys.get("shodan_pages") or 1)))
     if not configured:
-        raise ValueError("Configure an API key for at least one supported provider in Settings")
+        raise ValueError("Configure an API key for at least one supported provider in Settings. A check uses the keys of this browser.")
     previous = _latest(tool_id)
     previous_keys = {(h["value"], h.get("port")) for h in previous.get("hosts", [])} if previous else set()
     status = {provider: {"status": "not configured"} for provider, _, key in selected if not key}
     provider_runs = {provider: {"ok": 0, "returned": 0, "errors": []} for provider, _, _ in configured}
-    merged = {}
+    items, budget = [], _Budget(request_limit())
     with ThreadPoolExecutor(max_workers=min(4, len(configured))) as pool:
-        tasks = {pool.submit(_search, provider, query, key, shodan_pages): (provider, query)
+        tasks = {pool.submit(intel_query._for_caller(_search), provider, query, key, shodan_pages, budget): (provider, query)
                  for provider, query, key in configured}
         for future in as_completed(tasks):
             provider, query = tasks[future]
             try:
                 result = future.result()
                 if not isinstance(result, dict) or result.get("error"):
-                    provider_runs[provider]["errors"].append(str(result.get("error") if isinstance(result, dict) else "Unexpected response")[:200])
+                    provider_runs[provider]["errors"].append(str(result.get("error") if isinstance(result, dict) else "Unexpected response"))
                     continue
                 rows = _candidate_rows(provider, result)
                 if provider != "shodan":
@@ -545,17 +712,15 @@ def refresh(tool_id, keys):
                     provider_runs[provider]["errors"].append(result["partial_error"])
                 for row in rows:
                     item = _normalize(provider, query, row)
-                    if not item:
-                        continue
-                    identity = (item["value"], item["port"])
-                    if identity not in merged:
-                        merged[identity] = item
-                        merged[identity]["evidence"] = [item["evidence"]]
-                    elif not any(e["provider"] == provider and e["query"] == query for e in merged[identity]["evidence"]):
-                        merged[identity]["evidence"].append(item["evidence"])
+                    if item:
+                        items.append(item)
             except Exception as exc:
-                provider_runs[provider]["errors"].append(str(exc)[:200])
+                provider_runs[provider]["errors"].append(str(exc))
+    # An error can name the address of a request, with the key as written there. Some keys have two parts, like "ID:secret".
+    parts = {part for _, _, key in configured for part in (key, *key.split(":"))}
+    secrets = {f"{form.__name__}-{part}": form(part) for part in sorted(parts, key=len, reverse=True) for form in (str, quote)}
     for provider, run in provider_runs.items():
+        run["errors"] = [_redact(error, secrets)[:200] for error in run["errors"]]  # the snapshot is saved and shown to other analysts
         status[provider] = ({"status": "ok", "returned": run["returned"], "queries_succeeded": run["ok"],
                              "queries_failed": len(run["errors"]),
                              **({"total": run.get("total", run["returned"]), "pages_fetched": run.get("pages_fetched", 1), "queries_run": run["ok"]} if provider == "shodan" else {}),
@@ -563,11 +728,15 @@ def refresh(tool_id, keys):
                             {"status": "error", "message": "; ".join(run["errors"])[:200]})
     if not any(entry["status"] == "ok" for entry in status.values()):
         raise ValueError("All configured provider queries failed; previous snapshot was kept")
-    hosts = sorted(merged.values(), key=lambda h: (-len({e["provider"] for e in h["evidence"]}), h["value"], h["port"] or 0))
+    private = sorted(provider for provider in provider_runs if _private(provider))
+    hosts = _merge(items)
     previous_ok = {p for p, item in (previous or {}).get("provider_status", {}).items() if item.get("status") == "ok"}
     current_ok = {p for p, item in status.items() if item.get("status") == "ok"}
     query_set = [list(pair) for pair in sorted((provider, query) for provider, query, _ in configured)]
+    # A host is new only against a complete check. After a failed query or page it can simply have been missing.
+    complete = lambda states: not any(item.get("queries_failed") for item in states.values())
     comparable = (previous is not None and previous_ok == current_ok
+                  and complete(previous.get("provider_status", {})) and complete(status) and not private
                   and previous.get("query_set") == query_set
                   and previous.get("shodan_pages", 1) == shodan_pages)
     try:
@@ -588,7 +757,22 @@ def refresh(tool_id, keys):
                 "observed_at": datetime.now(timezone.utc).isoformat(), "hosts": hosts,
                 "new_count": sum(h["new"] for h in hosts) if comparable else None, "provider_status": status,
                 "comparison_available": comparable, "query_set": query_set, "shodan_pages": shodan_pages,
-                "note": f"Shodan: all available pages up to the API's 100-page limit per query; other providers: first page. Search API permissions, credits, or page limits may prevent complete retrieval. Indexed leads are not proof that a host is currently online or malicious."}
+                "requests": {"sent": budget.used, "limit": budget.limit},
+                "note": f"Shodan: up to {shodan_pages} page{'' if shodan_pages == 1 else 's'} per query; other providers: first page. Search API permissions, credits, or page limits may prevent complete retrieval. Indexed leads are not proof that a host is currently online or malicious."}
+    if private:
+        shared = _merge([item for item in items if item["evidence"]["provider"] not in private])
+        seen = {(host["value"], host["port"]): host for host in hosts}
+        for host in shared:
+            known = seen[(host["value"], host["port"])]
+            host.update({key: known[key] for key in known if key not in host})
+            host["confidence"] = "corroborated" if len({e["provider"] for e in host["evidence"]}) > 1 else "single source"
+        own = {**snapshot, "not_saved": private,
+               "note": snapshot["note"] + f" Records of {', '.join(private)} are shown only to you and are not saved, because their storage terms are not confirmed for this Team Server."}
+        snapshot = {**snapshot, "hosts": shared, "provider_status": {name: entry for name, entry in status.items() if name not in private},
+                    "query_set": [pair for pair in query_set if pair[0] not in private]}
+        hosts = shared
+        if not any(entry["status"] == "ok" for entry in snapshot["provider_status"].values()):
+            return own
     with _LOCK, _db() as db:
         # Keep observations from databases created before the historical index existed.
         if previous:
@@ -598,4 +782,4 @@ def refresh(tool_id, keys):
                    (tool_id, snapshot["observed_at"], json.dumps(snapshot)))
         for host in hosts:
             _save_observed_host(db, tool_id, host, snapshot["observed_at"])
-    return snapshot
+    return own if private else snapshot

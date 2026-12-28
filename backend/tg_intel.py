@@ -6,14 +6,18 @@ recovery from intel sources).
 
 PASSIVE (never touches Telegram): artifact parsing, ThreatFox / URLScan /
 MalwareBazaar / CTI-Articles discovery, stream aggregation.
-ACTIVE (explicit analyst initiation only): token validation (getMe), native
-controller bootstrap (/start + deleteWebhook), and Full/Live collection
-(getUpdates + forwardMessage into the analyst destination chat). Discovery
-NEVER triggers active operations. Tokens are stored locally (required for
-collection jobs), identified by fingerprint, masked in every response, and
-never written to logs.
+ACTIVE (explicit analyst initiation only): token validation (getMe), Mode A
+authorized MTProto channel/chat message dumping (JoinChannelRequest +
+iter_messages), and Mode B manual Bot API collection (getUpdates +
+forwardMessage into the analyst destination chat). Discovery NEVER triggers
+active operations. Tokens are stored locally (required for Mode B collection
+jobs), identified by fingerprint, masked in every response, and never written
+to logs.
 """
+import csv
+from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import logging
 import os
@@ -219,6 +223,14 @@ def _migrate(conn: sqlite3.Connection):
             conn.execute("ALTER TABLE tg_bots ADD COLUMN dump_total INTEGER DEFAULT 0")
         if "transport" not in bot_cols:
             conn.execute("ALTER TABLE tg_bots ADD COLUMN transport TEXT NOT NULL DEFAULT 'native'")
+        if "owner_id" not in bot_cols:
+            conn.execute("ALTER TABLE tg_bots ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'workstation_user'")
+        if "max_messages" not in bot_cols:
+            conn.execute("ALTER TABLE tg_bots ADD COLUMN max_messages INTEGER NOT NULL DEFAULT 500")
+        if "date_from" not in bot_cols:
+            conn.execute("ALTER TABLE tg_bots ADD COLUMN date_from TEXT NOT NULL DEFAULT ''")
+        if "date_to" not in bot_cols:
+            conn.execute("ALTER TABLE tg_bots ADD COLUMN date_to TEXT NOT NULL DEFAULT ''")
         art_cols = {r[1] for r in conn.execute("PRAGMA table_info(tg_artifacts)").fetchall()}
         if "link" not in art_cols:
             conn.execute("ALTER TABLE tg_artifacts ADD COLUMN link TEXT DEFAULT ''")
@@ -477,13 +489,12 @@ def discover_urlscan(api_key: str = "") -> dict:
 def discover_urlscan_query(api_key: str = "", domain: str = "api.telegram.org",
                            size: int = 50) -> dict:
     """Per-domain urlscan search (existing domain query client)."""
-    from intel_query import query_urlscan
+    from intel_query import urlscan_telegram_rows
     domain = (domain or "").strip() or "api.telegram.org"
     try:
-        res = query_urlscan(domain, "domain", api_key or "",
-                            size=max(1, min(int(size or 50), 100)))
+        res = urlscan_telegram_rows(domain, api_key or "", max(1, min(int(size or 50), 100)))
     except Exception as e:
-        return {"error": str(e)[:300], "artifacts": []}
+        return {"error": f"URLScan.io search failed ({type(e).__name__}).", "artifacts": []}
     if isinstance(res, dict) and res.get("error"):
         return {"error": str(res["error"])[:300], "artifacts": []}
     artifacts = []
@@ -811,12 +822,30 @@ def _update_env(values: dict) -> None:
             os.environ[key] = str(value)
 
 
+def _mask_phone(phone: str) -> str:
+    raw = (phone or "").strip()
+    if not raw:
+        return ""
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if len(digits) <= 4:
+        return "••••"
+    prefix = raw[:3] if raw.startswith("+") else raw[:2]
+    return f"{prefix}••••{digits[-4:]}"
+
+
 def auth_status() -> dict:
     _load_env()
     configured = all((os.environ.get(key) or "").strip() for key in (
         "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_STRING_SESSION"
     ))
-    return {"authenticated": configured, "configured": configured}
+    phone_masked = _mask_phone(os.environ.get("TELEGRAM_PHONE") or "") if configured else ""
+    return {
+        "authenticated": configured,
+        "configured": configured,
+        "protocol": "MTProto",
+        "phone_masked": phone_masked,
+        "storage": "Local environment (.env)",
+    }
 
 
 def auth_send_code(api_id: int, api_hash: str, phone: str) -> dict:
@@ -934,10 +963,13 @@ def auth_verify() -> dict:
             if not await client.is_user_authorized():
                 return {"error": "Telegram session is not authorized"}
             me = await client.get_me()
+            phone_val = getattr(me, "phone", "") or os.environ.get("TELEGRAM_PHONE") or ""
             return {
                 "ok": True,
                 "name": " ".join(value for value in (getattr(me, "first_name", ""), getattr(me, "last_name", "")) if value),
                 "username": getattr(me, "username", "") or "",
+                "phone_masked": _mask_phone(phone_val),
+                "verified_at": datetime.now(timezone.utc).isoformat(),
             }
         finally:
             await client.disconnect()
@@ -950,10 +982,19 @@ def auth_verify() -> dict:
 
 
 def auth_logout() -> dict:
-    _update_env({"TELEGRAM_STRING_SESSION": None, "TELEGRAM_PHONE": None})
+    _update_env({
+        "TELEGRAM_STRING_SESSION": None,
+        "TELEGRAM_PHONE": None,
+        "TELEGRAM_API_HASH": None,
+        "TELEGRAM_API_ID": None,
+    })
     with _auth_lock:
         _auth_attempts.clear()
-    return {"ok": True}
+    return {
+        "ok": True,
+        "local_only": True,
+        "note": "Local Telegram credentials were removed from .env. To revoke the remote Telegram session itself, terminate it under Telegram Settings -> Devices.",
+    }
 
 
 def _new_id(prefix: str) -> str:
@@ -962,12 +1003,18 @@ def _new_id(prefix: str) -> str:
 
 
 
-def list_bots() -> dict:
+def list_bots(owner_id: str = "", is_admin: bool = True) -> dict:
     ensure_ready()
     init_db()
     conn = connect()
     try:
-        rows = conn.execute("SELECT * FROM tg_bots ORDER BY created_at DESC").fetchall()
+        if owner_id and not is_admin:
+            rows = conn.execute(
+                "SELECT * FROM tg_bots WHERE owner_id = ? ORDER BY created_at DESC",
+                (owner_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM tg_bots ORDER BY created_at DESC").fetchall()
         bots = [_public_bot(dict(b)) for b in rows]
         return {"total": len(bots), "bots": bots}
     finally:
@@ -978,8 +1025,8 @@ def _public_bot(b: dict) -> dict:
     """Bot summary safe for UI/API."""
     b = dict(b)
     token = b.pop("token", "")
-    b["token_masked"] = mask_token(token)
-    b["token_fp"] = b.get("token_fp", "") or token_fingerprint(token)
+    b["token_masked"] = mask_token(token) if token else ""
+    b["token_fp"] = b.get("token_fp", "") or (token_fingerprint(token) if token else "")
     try:
         b["failed_ids"] = json.loads(b.get("failed_ids") or "[]")
     except ValueError:
@@ -989,54 +1036,84 @@ def _public_bot(b: dict) -> dict:
     return b
 
 
-def _get_bot(bot_id: str, conn=None):
+def _get_bot(bot_id: str, conn=None, owner_id: str = "", is_admin: bool = True):
     ensure_ready()
     own = conn is None
     if own:
         conn = connect()
     try:
         row = conn.execute("SELECT * FROM tg_bots WHERE id = ?", (bot_id,)).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        bot = dict(row)
+        if owner_id and not is_admin and (bot.get("owner_id") or "workstation_user") != owner_id:
+            raise PermissionError("Forbidden")
+        return bot
     finally:
         if own:
             conn.close()
 
 
-def add_bot(token: str, chat_id: str = "", dest_chat_id: str = "", mode: str = "full",
-            transport: str = "native") -> dict:
-    """Register a bot (passive: shape-checked only, no Telegram contact)."""
+def add_bot(
+    token: str,
+    chat_id: str = "",
+    dest_chat_id: str = "",
+    mode: str = "full",
+    transport: str = "native",
+    owner_id: str = "workstation_user",
+    max_messages: int = 500,
+    date_from: str = "",
+    date_to: str = "",
+) -> dict:
+    """Register a Telegram bot for Mode A (MTProto-assisted) or Mode B (Manual Bot API) collection."""
     init_db()
+    mode = "live" if (mode or "").strip().lower().startswith("live") else "full"
+    transport = "manual" if (transport or "").strip().lower() == "manual" else "native"
     token = (token or "").strip()
+    chat_id = (chat_id or "").strip()
+    dest_chat_id = (dest_chat_id or "").strip()
+    owner_id = (owner_id or "workstation_user").strip()
+    date_from = (date_from or "").strip()[:32]
+    date_to = (date_to or "").strip()[:32]
+    if date_from and date_to and date_from > date_to:
+        return {"error": "From date must be on or before To date"}
+    try:
+        max_messages = max(1, min(int(max_messages or 500), 10000))
+    except (TypeError, ValueError):
+        max_messages = 500
+
     m = TOKEN_RE.search(token)
     if not m:
         return {"error": "Not a valid bot-token shape (<bot-id>:<35-char secret>)"}
     token = m.group(0)
-    mode = "live" if (mode or "").strip().lower().startswith("live") else "full"
-    transport = "manual" if (transport or "").strip().lower() == "manual" else "native"
-    chat_id = (chat_id or "").strip()
-    dest_chat_id = (dest_chat_id or "").strip()
-    if transport == "manual" and (not chat_id or not dest_chat_id):
-        return {"error": "Manual transport requires operator and destination chat IDs"}
-    if transport == "native" and not chat_id:
-        return {"error": "Native transport requires the target operator chat ID"}
+    if not chat_id:
+        return {"error": "Operator chat ID is required"}
+    if transport == "manual" and not dest_chat_id:
+        return {"error": "Manual mode (Mode B) requires your destination chat ID"}
+
     conn = connect()
     try:
         fp = token_fingerprint(token)
-        dup = conn.execute("SELECT id FROM tg_bots WHERE token_fp = ?", (fp,)).fetchone()
+        dup = conn.execute(
+            "SELECT id FROM tg_bots WHERE token_fp = ? AND owner_id = ?",
+            (fp, owner_id),
+        ).fetchone()
         if dup:
             return {"error": "This bot is already added"}
         bid = _new_id("bot")
         conn.execute(
             "INSERT INTO tg_bots (id, token_fp, token,"
-            " token_state, chat_id, dest_chat_id, transport, mode, state, created_at)"
-            " VALUES (?, ?, ?, 'not-validated', ?, ?, ?, ?, 'idle', ?)",
-            (bid, fp, token, chat_id, dest_chat_id, transport, mode, now_iso()))
+            " token_state, chat_id, dest_chat_id, transport, mode, state, owner_id,"
+            " max_messages, date_from, date_to, created_at)"
+            " VALUES (?, ?, ?, 'not-validated', ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?)",
+            (bid, fp, token, chat_id, dest_chat_id, transport, mode, owner_id,
+             max_messages, date_from, date_to, now_iso()),
+        )
         conn.commit()
         bot = _get_bot(bid, conn=conn)
     finally:
         conn.close()
-    out = _public_bot(bot)
-    return out
+    return _public_bot(bot)
 
 
 def _job_token(bot_id: str) -> str:
@@ -1051,18 +1128,28 @@ def _job_token(bot_id: str) -> str:
         conn.close()
 
 
-def start_bot(bot_id: str) -> dict:
+def start_bot(bot_id: str, owner_id: str = "", is_admin: bool = True) -> dict:
     ensure_ready()
-    """ACTIVE: begin Full/Live collection for one bot (explicit initiation)."""
-    bot = _get_bot(bot_id)
+    """ACTIVE: begin Mode A (MTProto-assisted) or Mode B (Manual Bot API) bot collection."""
+    bot = _get_bot(bot_id, owner_id=owner_id, is_admin=is_admin)
     if not bot:
         return {"error": "Bot not found"}
     _load_env()
+    transport = (bot.get("transport") or "native").strip().lower()
+
+    if transport == "native" and not auth_status().get("configured"):
+        return {
+            "error": (
+                "Authentication error: Telegram MTProto session is not configured. "
+                "Connect your account in Telegram Auth Settings first."
+            )
+        }
+
     token = _job_token(bot_id)
     if not token:
         return {"error": "Bot token not found"}
 
-    # Auto-validate bot if username is not yet set
+    # Auto-validate bot if username is not yet set (needed by Mode A to target @username)
     if not (bot.get("username") or "").strip():
         v = bot_validate(token)
         if v.get("ok"):
@@ -1071,50 +1158,102 @@ def start_bot(bot_id: str) -> dict:
                 conn.execute(
                     "UPDATE tg_bots SET token_state = 'validated', bot_id = ?,"
                     " username = ?, display_name = ? WHERE id = ?",
-                    (v.get("bot_id", ""), v.get("username", ""), v.get("display_name", ""), bot_id)
+                    (v.get("bot_id", ""), v.get("username", ""), v.get("display_name", ""), bot_id),
                 )
                 conn.commit()
             finally:
                 conn.close()
             bot = _get_bot(bot_id)
         else:
-            return {"error": f"Token validation failed: {v.get('error', 'invalid token')}"}
+            return {"error": f"Authentication error: Bot token validation failed ({v.get('error', 'invalid token')})"}
 
     with _jobs_lock:
         if bot_id in _jobs:
             return {"error": "Collection already running for this bot",
                     "bot": _public_bot(bot)}
+        # Persist 'running' state BEFORE starting the worker thread so fast
+        # worker failures can never be overwritten back to 'running' (TG-02).
+        initial_dump_total = -1 if (bot.get("mode") or "full") == "full" else 0
+        conn = connect()
+        try:
+            conn.execute(
+                "UPDATE tg_bots SET state = 'running', last_error = '', dump_done = 0, dump_total = ? WHERE id = ?",
+                (initial_dump_total, bot_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
         stop_ev = threading.Event()
-        th = threading.Thread(target=_collection_loop, args=(bot_id, stop_ev),
-                              name=f"mantis-tg-{bot_id[:8]}", daemon=True)
-        _jobs[bot_id] = {"stop": stop_ev, "thread": th,
-                         "investigation_id": bot.get("investigation_id", "")}
+        th = threading.Thread(
+            target=_collection_loop,
+            args=(bot_id, stop_ev),
+            name=f"mantis-tg-{bot_id[:8]}",
+            daemon=True,
+        )
+        _jobs[bot_id] = {"stop": stop_ev, "thread": th}
         th.start()
-    conn = connect()
-    try:
-        conn.execute("UPDATE tg_bots SET state = 'running', last_error = ''"
-                     " WHERE id = ?", (bot_id,))
-        conn.commit()
-    finally:
-        conn.close()
+
     return {"started": True, "bot": _public_bot(_get_bot(bot_id))}
 
 
-def stop_bot(bot_id: str, paused: bool = False) -> dict:
+def stop_bot(bot_id: str, paused: bool = False, owner_id: str = "", is_admin: bool = True) -> dict:
     ensure_ready()
+    bot = _get_bot(bot_id, owner_id=owner_id, is_admin=is_admin)
+    if not bot:
+        return {"error": "Target not found"}
     with _jobs_lock:
         job = _jobs.pop(bot_id, None)
+    was_running = job is not None or bot.get("state") == "running"
     if job:
         job["stop"].set()
+    next_state = "paused" if paused else ("cancelled" if was_running else "stopped")
     conn = connect()
     try:
-        conn.execute("UPDATE tg_bots SET state = ? WHERE id = ?",
-                     ("paused" if paused else "stopped", bot_id))
+        conn.execute(
+            "UPDATE tg_bots SET state = ? WHERE id = ?",
+            (next_state, bot_id),
+        )
         conn.commit()
     finally:
         conn.close()
-    bot = _get_bot(bot_id)
-    return {"stopped": True, "bot": _public_bot(bot) if bot else None}
+    return {"stopped": True, "state": next_state, "bot": _public_bot(_get_bot(bot_id))}
+
+
+def reconcile_stale_jobs() -> int:
+    """Reset any DB rows left in state='running' from a prior process exit."""
+    ensure_ready()
+    conn = connect()
+    try:
+        with _jobs_lock:
+            active_ids = set(_jobs.keys())
+        rows = conn.execute("SELECT id FROM tg_bots WHERE state = 'running'").fetchall()
+        stale = [r["id"] for r in rows if r["id"] not in active_ids]
+        for bid in stale:
+            conn.execute("UPDATE tg_bots SET state = 'stopped' WHERE id = ?", (bid,))
+        if stale:
+            conn.commit()
+        return len(stale)
+    finally:
+        conn.close()
+
+
+def stop_all_jobs() -> None:
+    """Signal all running collection threads to exit cleanly on server shutdown."""
+    with _jobs_lock:
+        items = list(_jobs.items())
+        _jobs.clear()
+    for _, job in items:
+        job["stop"].set()
+    for _, job in items:
+        try:
+            job["thread"].join(timeout=2.0)
+        except Exception:
+            pass
+    try:
+        reconcile_stale_jobs()
+    except Exception:
+        pass
 
 
 def prune_old_messages(days: int = 90) -> int:
@@ -1130,10 +1269,13 @@ def prune_old_messages(days: int = 90) -> int:
         conn.close()
 
 
-def delete_bot(bot_id: str) -> dict:
+def delete_bot(bot_id: str, owner_id: str = "", is_admin: bool = True) -> dict:
     ensure_ready()
-    """Stop any running job and permanently remove the bot and its messages."""
-    stop_bot(bot_id, paused=False)
+    """Stop any running job and permanently remove the target and its messages."""
+    bot = _get_bot(bot_id, owner_id=owner_id, is_admin=is_admin)
+    if not bot:
+        return {"error": "Target not found"}
+    stop_bot(bot_id, paused=False, owner_id=owner_id, is_admin=is_admin)
     conn = connect()
     try:
         conn.execute("DELETE FROM tg_messages WHERE bot_id = ?", (bot_id,))
@@ -1157,6 +1299,17 @@ def _set_bot_fields(bot_id: str, **fields):
         conn.close()
 
 
+def _extract_sender_name(user_or_chat: Any) -> str:
+    if not isinstance(user_or_chat, dict):
+        return ""
+    return (
+        user_or_chat.get("username")
+        or user_or_chat.get("title")
+        or " ".join(x for x in (user_or_chat.get("first_name"), user_or_chat.get("last_name")) if x)
+        or str(user_or_chat.get("id", ""))
+    )[:200]
+
+
 def _norm_message(update: dict) -> dict:
     """Update -> normalized message record (None when not a message)."""
     msg = update.get("message") or update.get("channel_post") or {}
@@ -1168,13 +1321,42 @@ def _norm_message(update: dict) -> dict:
             return None
     chat = msg.get("chat", {}) if isinstance(msg.get("chat"), dict) else {}
     frm = msg.get("from", {}) if isinstance(msg.get("from"), dict) else {}
-    sender = (frm.get("username") or
-              " ".join(x for x in (frm.get("first_name"), frm.get("last_name")) if x) or
-              str(frm.get("id", "")))[:200]
+
+    # Preserve original sender & timestamp when normalized from forwardMessage
+    fwd_origin = msg.get("forward_origin") if isinstance(msg.get("forward_origin"), dict) else None
+    is_forwarded = bool(
+        fwd_origin
+        or msg.get("forward_from")
+        or msg.get("forward_from_chat")
+        or msg.get("forward_sender_name")
+        or msg.get("forward_date")
+    )
+    sender = ""
+    raw_date = msg.get("date", 0)
+    if fwd_origin:
+        sender = (
+            _extract_sender_name(fwd_origin.get("sender_user"))
+            or str(fwd_origin.get("sender_user_name") or "")[:200]
+            or _extract_sender_name(fwd_origin.get("sender_chat"))
+            or _extract_sender_name(fwd_origin.get("chat"))
+        )
+        if fwd_origin.get("date"):
+            raw_date = fwd_origin.get("date")
+    elif is_forwarded:
+        sender = (
+            _extract_sender_name(msg.get("forward_from"))
+            or str(msg.get("forward_sender_name") or "")[:200]
+            or _extract_sender_name(msg.get("forward_from_chat"))
+        )
+        if msg.get("forward_date"):
+            raw_date = msg.get("forward_date")
+    if not sender:
+        sender = _extract_sender_name(frm) or _extract_sender_name(chat)
+
     text = (msg.get("text") or "")[:8000]
     caption = (msg.get("caption") or "")[:2000]
     msg_type, file_name, file_size, mime = "text", "", 0, ""
-    doc = msg.get("document")
+    doc = msg.get("document") or msg.get("animation")
     if isinstance(doc, dict):
         msg_type, file_name = "document", (doc.get("file_name") or "")[:300]
         file_size, mime = int(doc.get("file_size") or 0), (doc.get("mime_type") or "")[:120]
@@ -1183,6 +1365,8 @@ def _norm_message(update: dict) -> dict:
     elif isinstance(msg.get("video"), dict):
         msg_type, file_size = "video", int(msg["video"].get("file_size") or 0)
         mime = (msg["video"].get("mime_type") or "")[:120]
+    elif isinstance(msg.get("video_note"), dict):
+        msg_type, file_size = "video", int(msg["video_note"].get("file_size") or 0)
     elif isinstance(msg.get("audio"), dict):
         msg_type = "audio"
     elif isinstance(msg.get("voice"), dict):
@@ -1191,7 +1375,7 @@ def _norm_message(update: dict) -> dict:
         msg_type = "sticker"
     try:
         ts = time.strftime("%Y-%m-%dT%H:%M:%S",
-                           time.gmtime(int(msg.get("date", 0))))
+                           time.gmtime(int(raw_date or 0)))
     except (ValueError, TypeError, OSError):
         ts = ""
     reply = msg.get("reply_to_message", {})
@@ -1205,6 +1389,7 @@ def _norm_message(update: dict) -> dict:
         "file_name": file_name, "file_size": file_size, "mime_type": mime,
         "caption": caption if text else "",
         "reply_to": int(reply.get("message_id", 0)) if isinstance(reply, dict) else 0,
+        "forwarded": 1 if is_forwarded else 0,
         "raw": json.dumps(update)[:8000],
     }
 
@@ -1214,11 +1399,11 @@ def _store_message(bot_id: str, rec: dict, conn) -> bool:
         "INSERT OR IGNORE INTO tg_messages (bot_id, message_id, timestamp,"
         " chat_id, sender, msg_type, text, file_name, file_size, mime_type,"
         " caption, reply_to, forwarded, raw)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (bot_id, rec["message_id"], rec["timestamp"], rec["chat_id"],
          rec["sender"], rec["msg_type"], rec["text"], rec["file_name"],
          rec["file_size"], rec["mime_type"], rec["caption"], rec["reply_to"],
-         rec["raw"]))
+         int(rec.get("forwarded", 0)), rec["raw"]))
     return cur.rowcount > 0
 
 
@@ -1229,7 +1414,7 @@ DUMP_BATCH_DELAY = 0.4
 
 def _store_copied(bot_id: str, operator_mid: int, operator_chat: str,
                    item: dict, conn) -> bool:
-    """Store one copied message under its OPERATOR message id."""
+    """Store one forwarded/copied message under its OPERATOR message id."""
     if not isinstance(item, dict):
         return False
     rec = _norm_message({"message": item})
@@ -1241,7 +1426,7 @@ def _store_copied(bot_id: str, operator_mid: int, operator_chat: str,
         "INSERT OR IGNORE INTO tg_messages (bot_id, message_id, timestamp,"
         " chat_id, sender, msg_type, text, file_name, file_size, mime_type,"
         " caption, reply_to, forwarded, copied, raw)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?)",
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)",
         (bot_id, rec["message_id"], rec["timestamp"], rec["chat_id"],
          rec["sender"], rec["msg_type"], rec["text"], rec["file_name"],
          rec["file_size"], rec["mime_type"], rec["caption"], rec["reply_to"],
@@ -1260,138 +1445,11 @@ def _copy_single(token: str, operator_chat: str, dest_chat: str,
     return False, res.get("error", "copy failed")
 
 
-def _dump_history(bot_id: str, token: str, operator_chat: str, dest_chat: str,
-                  stop_ev: threading.Event, conn):
-    """Dump history by batch-copying from operator_chat to dest_chat until exhaustion.
-    This bypasses getUpdates 409 conflicts for historical messages.
-    """
-    _set_bot_fields(bot_id, dump_done=0, dump_total=-1)
-    
-    start = 1
-    empty_batches = 0
-    total_copied = 0
-    
-    while not stop_ev.is_set():
-        batch = list(range(start, start + 50))
-        res = _bot_call(token, "copyMessages",
-                        {"chat_id": dest_chat, "from_chat_id": operator_chat, "message_ids": batch})
-        
-        if not res.get("ok"):
-            err = str(res.get("error", ""))
-            if "too many requests" in err.lower() or "retry" in err.lower():
-                if stop_ev.wait(5):
-                    break
-                continue
-            return {"error": err}
-            
-        copied = res.get("result", [])
-        if not copied:
-            empty_batches += 1
-            if empty_batches >= 4:  # 200 consecutive missing messages = likely end of chat
-                break
-        else:
-            empty_batches = 0
-            total_copied += len(copied)
-            
-        start += 50
-        _set_bot_fields(bot_id, dump_done=total_copied)
-        if stop_ev.wait(0.5):
-            break
-
-    _set_bot_fields(bot_id, dump_total=total_copied)
-    return {"ok": True, "copied": total_copied}
-
-
-def _native_controller_bootstrap(token: str, username: str, stop_ev: threading.Event) -> dict:
-    """Active C2 bot interference (Mode A) is disabled.
-
-    Sending /start from an analyst MTProto account, calling deleteWebhook on
-    third-party bots, or probing message IDs can disrupt live infrastructure and
-    expose analyst accounts. Use passive Telegram monitoring instead.
-    """
-    return {
-        "error": (
-            "Active C2 bot interference (Mode A: deleteWebhook / /start / message probing) "
-            "is disabled. Use passive Telegram monitoring or local artifact analysis instead."
-        )
-    }
-
-
-def _legacy_native_controller_bootstrap_disabled(token: str, username: str, stop_ev: threading.Event) -> dict:
-    """MATKAP-style Mode A bootstrap.
-
-    The authenticated user account only sends ``/start`` to the bot. The bot
-    token then reads that update to discover the controller chat and a valid
-    message-id range. It does not attempt to read the operator's private chat
-    through MTProto, which Telegram does not permit for unrelated accounts.
-    """
-    import asyncio
-
-    _load_env()
-    session_str = (os.environ.get("TELEGRAM_STRING_SESSION") or "").strip()
-    api_id = (os.environ.get("TELEGRAM_API_ID") or "").strip()
-    api_hash = (os.environ.get("TELEGRAM_API_HASH") or "").strip()
-    if not session_str or not api_id or not api_hash:
-        return {"error": "Mode A requires an authenticated Telegram MTProto session"}
-    if not username:
-        return {"error": "The bot username is unavailable after validation"}
-
-    # Long polling cannot coexist with a webhook. Preserve pending updates.
-    removed = _bot_call(token, "deleteWebhook", {"drop_pending_updates": False}, timeout=15)
-    if not removed.get("ok"):
-        return {"error": f"Unable to disable the bot webhook: {removed.get('error', 'unknown error')}"}
-
-    try:
-        from telethon import TelegramClient
-        from telethon.sessions import StringSession
-    except ImportError:
-        return {"error": "telethon is not installed"}
-
-    async def _send_start():
-        client = TelegramClient(StringSession(session_str), int(api_id), api_hash)
-        await client.connect()
-        try:
-            if not await client.is_user_authorized():
-                return {"error": "Telegram session is not authorized"}
-            me = await client.get_me()
-            target = username if str(username).startswith("@") else f"@{username}"
-            await client.send_message(target, "/start")
-            return {"controller_chat_id": str(getattr(me, "id", ""))}
-        finally:
-            await client.disconnect()
-
-    try:
-        sent = asyncio.run(_send_start())
-    except Exception as exc:
-        return {"error": f"Unable to send /start through MTProto: {type(exc).__name__}: {exc}"}
-    if sent.get("error"):
-        return sent
-
-    controller_chat = sent.get("controller_chat_id") or ""
-    deadline = time.monotonic() + 15
-    newest_message_id = 0
-    newest_update_id = 0
-    while not stop_ev.is_set() and time.monotonic() < deadline:
-        updates = _bot_call(token, "getUpdates", {"offset": 0, "limit": 100, "timeout": 2}, timeout=8)
-        if not updates.get("ok"):
-            return {"error": f"Mode A getUpdates failed: {updates.get('error', 'unknown error')}"}
-        for update in updates.get("result") or []:
-            if not isinstance(update, dict):
-                continue
-            msg = update.get("message") or update.get("edited_message") or update.get("channel_post")
-            chat = msg.get("chat") if isinstance(msg, dict) else None
-            if isinstance(chat, dict) and str(chat.get("id", "")) == controller_chat:
-                newest_message_id = max(newest_message_id, int(msg.get("message_id") or 0))
-                newest_update_id = max(newest_update_id, int(update.get("update_id") or 0))
-        if newest_message_id:
-            return {
-                "ok": True,
-                "controller_chat_id": controller_chat,
-                "message_id": newest_message_id,
-                "update_id": newest_update_id,
-            }
-        stop_ev.wait(0.75)
-    return {"error": "The /start update did not appear. The bot may not accept private messages."}
+def _parse_retry_after(err_text: str, default: int = 5, maximum: int = 120) -> int:
+    m = re.search(r"retry after\s+(\d+)", str(err_text or ""), re.IGNORECASE)
+    if m:
+        return max(1, min(int(m.group(1)), maximum))
+    return default
 
 
 def _forward_single(token: str, operator_chat: str, dest_chat: str, operator_mid: int):
@@ -1406,232 +1464,275 @@ def _forward_single(token: str, operator_chat: str, dest_chat: str, operator_mid
     return False, res.get("error", "forward failed")
 
 
-def _dump_native_history(bot_id: str, token: str, operator_chat: str, dest_chat: str,
-                         stop_ev: threading.Event, conn) -> dict:
-    """Recover Mode A history with forwardMessage so MANTIS receives content.
+_FATAL_FORWARD_ERRORS = (
+    "chat not found",
+    "bot was blocked",
+    "user is deactivated",
+    "unauthorized",
+    "not enough rights",
+    "have no rights",
+    "bot can't initiate conversation",
+)
 
-    Message IDs are probed from 1 upward, stopping after a configurable run of
-    missing IDs. Unlike copyMessages, forwardMessage returns the full message,
-    allowing Message Explorer to persist text and media metadata.
+
+def _is_fatal_forward_error(err_text: str) -> bool:
+    low = (err_text or "").lower()
+    return any(tok in low for tok in _FATAL_FORWARD_ERRORS)
+
+
+def _dump_history(bot_id: str, token: str, operator_chat: str, dest_chat: str,
+                  stop_ev: threading.Event, conn, max_messages: int = 500):
+    """History dump using forwardMessage so full messages & provenance are persisted in MANTIS.
+
+    Flushes SQLite transactions and bot counters immediately on the first
+    forwarded message, every 5 messages or 1.5s, and before any missing-ID
+    scan so collected messages and progress counters are visible in real time
+    without holding open write locks.
     """
-    try:
-        max_id = max(1, int(os.environ.get("MANTIS_TG_NATIVE_MAX_MESSAGE_ID", "10000") or 10000))
-    except ValueError:
-        max_id = 10000
-    try:
-        missing_limit = max(25, int(os.environ.get("MANTIS_TG_NATIVE_MISSING_LIMIT", "200") or 200))
-    except ValueError:
-        missing_limit = 200
-    _set_bot_fields(bot_id, dump_done=0, dump_total=-1)
-    copied = 0
+    conn.execute("UPDATE tg_bots SET dump_done = 0, dump_total = -1 WHERE id = ?", (bot_id,))
+    conn.commit()
+    max_probe = max(200, min(int(max_messages or 500) * 4, 20000))
+    initial_missing_limit = 200
+    tail_missing_limit = 50
+    forwarded = 0
+    stored_new = 0
     consecutive_missing = 0
-    attempted = 0
+    pending_commits = 0
+    last_flush = time.monotonic()
     last_error = ""
-    for message_id in range(1, max_id + 1):
-        if stop_ev.is_set():
+    retried_init = False
+
+    def _flush_progress():
+        nonlocal pending_commits, last_flush
+        conn.commit()
+        _refresh_bot_stats(bot_id, conn, dump_done=forwarded)
+        pending_commits = 0
+        last_flush = time.monotonic()
+
+    for message_id in range(1, max_probe + 1):
+        if stop_ev.is_set() or forwarded >= max_messages:
             break
-        attempted += 1
         ok, item = _forward_single(token, operator_chat, dest_chat, message_id)
         if not ok:
-            retry_match = re.search(r"retry after\s+(\d+)", str(item or ""), re.IGNORECASE)
-            if retry_match:
-                retry_after = max(1, min(int(retry_match.group(1)), 60))
-                if stop_ev.wait(retry_after):
+            err_s = str(item or "")
+            if "too many requests" in err_s.lower() or "retry after" in err_s.lower():
+                wait_s = _parse_retry_after(err_s, default=5, maximum=60)
+                if pending_commits:
+                    _flush_progress()
+                if stop_ev.wait(wait_s):
+                    break
+                ok, item = _forward_single(token, operator_chat, dest_chat, message_id)
+            elif not retried_init and "can't initiate conversation" in err_s.lower():
+                # Allow brief MTProto /start -> Bot API propagation on first forward
+                retried_init = True
+                if stop_ev.wait(1.5):
                     break
                 ok, item = _forward_single(token, operator_chat, dest_chat, message_id)
         if ok:
             consecutive_missing = 0
+            forwarded += 1
             if _store_copied(bot_id, message_id, operator_chat, item, conn):
-                copied += 1
-                conn.commit()
-            _set_bot_fields(bot_id, dump_done=copied)
+                stored_new += 1
+            pending_commits += 1
+            if forwarded == 1 or pending_commits >= 5 or (time.monotonic() - last_flush) >= 1.5:
+                _flush_progress()
         else:
+            if pending_commits:
+                _flush_progress()
             last_error = str(item or "forward failed")[:200]
+            if _is_fatal_forward_error(last_error):
+                break
             consecutive_missing += 1
-            if consecutive_missing >= missing_limit:
+            miss_cap = tail_missing_limit if forwarded > 0 else initial_missing_limit
+            if consecutive_missing >= miss_cap:
                 break
         if stop_ev.wait(0.05):
             break
-    _set_bot_fields(bot_id, dump_done=copied, dump_total=copied)
-    if copied == 0 and not stop_ev.is_set():
+
+    if pending_commits:
+        conn.commit()
+    _refresh_bot_stats(bot_id, conn, dump_done=forwarded, dump_total=forwarded)
+    hit_limit = forwarded >= max_messages and not stop_ev.is_set()
+    if stop_ev.is_set():
+        return {"ok": False, "cancelled": True, "copied": forwarded, "stored_new": stored_new}
+    if hit_limit:
         return {
-            "error": f"No target messages could be forwarded. Verify the operator chat ID and bot access. Last response: {last_error}",
-            "copied": 0,
-            "attempted": attempted,
+            "ok": True,
+            "limit_reached": True,
+            "copied": forwarded,
+            "stored_new": stored_new,
+            "notice": f"Stopped at configured limit ({max_messages} messages). Increase Max messages to collect more.",
         }
-    return {"ok": True, "copied": copied, "attempted": attempted}
+    if forwarded == 0 and last_error:
+        return {"error": f"No messages forwarded (last error: {last_error})", "copied": 0, "stored_new": 0}
+    miss_cap = tail_missing_limit if forwarded > 0 else initial_missing_limit
+    if forwarded > 0 and last_error and consecutive_missing < miss_cap:
+        return {
+            "ok": True,
+            "partial": True,
+            "copied": forwarded,
+            "stored_new": stored_new,
+            "notice": f"Partial dump ({forwarded} messages): {last_error}",
+        }
+    return {"ok": True, "copied": forwarded, "stored_new": stored_new}
 
 
+def _refresh_bot_stats(bot_id: str, conn, dump_done: Optional[int] = None, dump_total: Optional[int] = None) -> None:
+    extra = []
+    params: list = [bot_id, bot_id, bot_id]
+    if dump_done is not None:
+        extra.append("dump_done = ?")
+        params.append(int(dump_done))
+    if dump_total is not None:
+        extra.append("dump_total = ?")
+        params.append(int(dump_total))
+    extra_sql = (", " + ", ".join(extra)) if extra else ""
+    params.append(bot_id)
+    conn.execute(
+        "UPDATE tg_bots SET "
+        "total_messages = (SELECT COUNT(*) FROM tg_messages WHERE bot_id = ?), "
+        "first_message_at = COALESCE((SELECT MIN(NULLIF(timestamp, '')) FROM tg_messages WHERE bot_id = ?), ''), "
+        "latest_message_at = COALESCE((SELECT MAX(NULLIF(timestamp, '')) FROM tg_messages WHERE bot_id = ?), '')"
+        f"{extra_sql} WHERE id = ?",
+        params,
+    )
+    conn.commit()
 
-def _run_telethon_sync(bot_id: str, stop_ev: threading.Event):
+
+def _mtproto_assist_start(username: str, stop_ev: threading.Event) -> dict:
+    """Mode A (MTProto-assisted) bot interaction helper.
+
+    Uses the authenticated Telegram user session to:
+      1. Verify session authorization and resolve the analyst's own user ID
+         (used as destination chat ID when not manually provided).
+      2. Send ``/start`` to ``@<bot_username>`` so the bot is permitted by
+         Telegram to message/forward into the analyst's chat.
+
+    Never modifies or deletes bot webhooks, never joins channels, and never
+    reads unauthorized chats. Clearly distinguishes authentication failures
+    from bot interaction failures.
+    """
     import asyncio
-    _load_env()
 
+    _load_env()
     session_str = (os.environ.get("TELEGRAM_STRING_SESSION") or "").strip()
     api_id = (os.environ.get("TELEGRAM_API_ID") or "").strip()
     api_hash = (os.environ.get("TELEGRAM_API_HASH") or "").strip()
     if not session_str or not api_id or not api_hash:
-        logger.info("[MTProto] Missing session/api_id/api_hash for bot %s; MTProto sync inactive", bot_id)
-        return
+        return {
+            "stage": "authentication",
+            "error": "Authentication error: Telegram MTProto session is not configured. Connect your account in Telegram Auth Settings.",
+        }
+
+    clean_username = (username or "").strip().lstrip("@")
+    if not clean_username:
+        return {
+            "stage": "interaction",
+            "error": "Interaction error: Bot username is unavailable after token validation.",
+        }
 
     try:
         from telethon import TelegramClient
+        from telethon.errors import (
+            AuthKeyUnregisteredError,
+            ChatWriteForbiddenError,
+            FloodWaitError,
+            PeerIdInvalidError,
+            UserIsBlockedError,
+            UsernameInvalidError,
+            UsernameNotOccupiedError,
+        )
         from telethon.sessions import StringSession
     except ImportError:
-        logger.warning("[MTProto] telethon not installed; skipping MTProto sync for bot %s", bot_id)
-        return
+        return {
+            "stage": "authentication",
+            "error": "Authentication error: telethon package is not installed.",
+        }
 
-    async def _sync():
+    async def _run_assist():
         client = TelegramClient(StringSession(session_str), int(api_id), api_hash)
-        await client.connect()
-        if not await client.is_user_authorized():
-            await client.disconnect()
-            logger.warning("[MTProto] session not authorized — re-login needed")
-            return
-
-        conn = connect()
+        connected = False
         try:
-            bot = _get_bot(bot_id, conn)
-            if not bot:
-                return
+            await client.connect()
+            connected = True
+            if not await client.is_user_authorized():
+                return {
+                    "stage": "authentication",
+                    "error": "Authentication error: Telegram MTProto session expired or revoked. Please re-authenticate in Telegram Auth Settings.",
+                }
+            me = await client.get_me()
+            analyst_chat_id = str(getattr(me, "id", "") or "").strip()
+            if not analyst_chat_id:
+                return {
+                    "stage": "authentication",
+                    "error": "Authentication error: Could not resolve authenticated Telegram account ID.",
+                }
 
-            token = _job_token(bot_id)
-            operator_chat = (bot.get("chat_id") or "").strip()
-            dest_chat = (bot.get("dest_chat_id") or "").strip()
-            username = (bot.get("username") or "").strip()
-            mode = bot.get("mode", "full")
-
-            entities = []
-            if operator_chat:
-                try:
-                    chat_target = int(operator_chat) if (operator_chat.startswith("-") or operator_chat.isdigit()) else operator_chat
-                    entity = await client.get_entity(chat_target)
-                    entities.append((operator_chat, entity))
-                except Exception as ex:
-                    logger.warning("[MTProto] Could not resolve operator chat entity %s: %s", operator_chat, ex)
-
-            if username:
-                try:
-                    b_entity = await client.get_entity(username)
-                    entities.append((username, b_entity))
-                except Exception as ex:
-                    logger.warning("[MTProto] Could not resolve bot entity @%s: %s", username, ex)
-
-            if not entities:
-                logger.info("[MTProto] No reachable entities to monitor for bot %s", bot_id)
-                return
-
-            # Phase 1: History dump
-            for target_name, target_entity in entities:
+            target = f"@{clean_username}"
+            last_fw = 0
+            for attempt in range(3):
                 if stop_ev.is_set():
-                    break
+                    return {"cancelled": True}
                 try:
-                    async for msg in client.iter_messages(target_entity, reverse=False, limit=None if mode == "full" else 1):
-                        if stop_ev.is_set():
-                            break
-                        text = msg.text or ""
-                        sender = "operator" if msg.out else "bot"
-                        ts = msg.date.strftime("%Y-%m-%dT%H:%M:%S") if msg.date else ""
-                        msg_type = "text"
-                        file_name, file_size, mime_type = "", 0, ""
-                        if msg.media:
-                            msg_type = "document"
-                            if hasattr(msg.media, "document"):
-                                doc = msg.media.document
-                                file_size = getattr(doc, "size", 0)
-                                mime_type = getattr(doc, "mime_type", "")
-                                for attr in getattr(doc, "attributes", []):
-                                    if hasattr(attr, "file_name"):
-                                        file_name = attr.file_name
-                        ent_id_str = str(getattr(target_entity, 'id', target_name))
-                        cur = conn.execute(
-                            "INSERT OR IGNORE INTO tg_messages "
-                            "(bot_id, message_id, timestamp, chat_id, sender, msg_type, text, file_name, file_size, mime_type, copied) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-                            (bot_id, msg.id, ts, ent_id_str, sender, msg_type, text, file_name, file_size, mime_type)
-                        )
-                        if cur.rowcount > 0 and dest_chat and token and str(dest_chat) != ent_id_str:
-                            ok, _ = _copy_single(token, ent_id_str, dest_chat, msg.id)
-                            if ok:
-                                conn.execute("UPDATE tg_messages SET copied = 1 WHERE bot_id = ? AND message_id = ?",
-                                             (bot_id, msg.id))
-                        conn.commit()
-                except Exception as ex:
-                    logger.warning("[MTProto] History dump error for %s: %s", target_name, ex)
-
-            conn.commit()
-            conn.execute(
-                "UPDATE tg_bots SET total_messages=(SELECT COUNT(*) FROM tg_messages WHERE bot_id=?),"
-                " first_message_at=COALESCE((SELECT MIN(NULLIF(timestamp, '')) FROM tg_messages WHERE bot_id=?), ''),"
-                " latest_message_at=COALESCE((SELECT MAX(NULLIF(timestamp, '')) FROM tg_messages WHERE bot_id=?), ''),"
-                " last_error='' WHERE id=?",
-                (bot_id, bot_id, bot_id, bot_id)
-            )
-            conn.commit()
-
-            # Phase 2: Live poll for new messages
-            last_ids = {str(getattr(ent, 'id', name)): 0 for name, ent in entities}
-            while not stop_ev.is_set():
-                for target_name, target_entity in entities:
-                    if stop_ev.is_set():
+                    await client.send_message(target, "/start")
+                    return {"ok": True, "analyst_chat_id": analyst_chat_id}
+                except FloodWaitError as fw:
+                    last_fw = max(1, min(int(getattr(fw, "seconds", 10) or 10), 120))
+                    logger.warning("[MTProto] FloodWait %ss sending /start to %s", last_fw, target)
+                    if attempt == 2 or stop_ev.wait(last_fw):
                         break
-                    eid = str(getattr(target_entity, 'id', target_name))
-                    try:
-                        async for msg in client.iter_messages(target_entity, min_id=last_ids.get(eid, 0), reverse=True):
-                            if stop_ev.is_set():
-                                break
-                            if msg.id > last_ids.get(eid, 0):
-                                last_ids[eid] = msg.id
-                            text = msg.text or ""
-                            sender = "operator" if msg.out else "bot"
-                            ts = msg.date.strftime("%Y-%m-%dT%H:%M:%S") if msg.date else ""
-                            msg_type = "text"
-                            file_name, file_size, mime_type = "", 0, ""
-                            if msg.media:
-                                msg_type = "document"
-                                if hasattr(msg.media, "document"):
-                                    doc = msg.media.document
-                                    file_size = getattr(doc, "size", 0)
-                                    mime_type = getattr(doc, "mime_type", "")
-                                    for attr in getattr(doc, "attributes", []):
-                                        if hasattr(attr, "file_name"):
-                                            file_name = attr.file_name
-                            cur = conn.execute(
-                                "INSERT OR IGNORE INTO tg_messages "
-                                "(bot_id, message_id, timestamp, chat_id, sender, msg_type, text, file_name, file_size, mime_type, copied) "
-                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-                                (bot_id, msg.id, ts, eid, sender, msg_type, text, file_name, file_size, mime_type)
-                            )
-                            if cur.rowcount > 0 and dest_chat and token and str(dest_chat) != eid:
-                                ok, _ = _copy_single(token, eid, dest_chat, msg.id)
-                                if ok:
-                                    conn.execute("UPDATE tg_messages SET copied = 1 WHERE bot_id = ? AND message_id = ?",
-                                                 (bot_id, msg.id))
-                            conn.commit()
-                    except Exception as ex:
-                        logger.warning("[MTProto] Live poll error for %s: %s", target_name, ex)
-                await asyncio.sleep(5)
+                except (UsernameInvalidError, UsernameNotOccupiedError, ValueError):
+                    return {
+                        "stage": "interaction",
+                        "error": f"Interaction error: Target bot {target} could not be found.",
+                    }
+                except (UserIsBlockedError, PeerIdInvalidError, ChatWriteForbiddenError):
+                    return {
+                        "stage": "interaction",
+                        "error": f"Interaction error: Unable to send /start to {target} (bot is blocked or does not accept private messages).",
+                    }
+            if stop_ev.is_set():
+                return {"cancelled": True}
+            return {
+                "stage": "interaction",
+                "error": f"Interaction error: Rate-limited by Telegram while sending /start to {target} (FloodWait {last_fw}s).",
+            }
+        except AuthKeyUnregisteredError:
+            return {
+                "stage": "authentication",
+                "error": "Authentication error: Telegram MTProto session expired or revoked. Please re-authenticate in Telegram Auth Settings.",
+            }
+        except Exception as exc:
+            return {
+                "stage": "interaction",
+                "error": f"Interaction error: Failed to initiate /start with @{clean_username} ({type(exc).__name__}: {exc})",
+            }
         finally:
-            conn.close()
-            await client.disconnect()
+            if connected:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
 
     try:
-        asyncio.run(_sync())
-    except Exception as e:
-        logger.warning("[MTProto] asyncio.run error: %s", e)
+        return asyncio.run(_run_assist())
+    except Exception as exc:
+        return {
+            "stage": "interaction",
+            "error": f"Interaction error: MTProto setup failed ({type(exc).__name__}: {exc})",
+        }
 
 
 def _collection_loop(bot_id: str, stop_ev: threading.Event):
-    """Full = probe + brute-force copy dump, then live tail.
-    Live = skip backlog, then tail.
-    Under Native (Mode A): uses the authenticated user only to send /start,
-    discovers the controller chat via Bot API getUpdates, then forwards target
-    messages into that controller chat and MANTIS Message Explorer.
-    Under Manual (Mode B): copies operator messages into destination chat.
+    """Unified Bot API collection loop for Mode A (MTProto-assisted) and Mode B (Manual).
+
+    Mode A uses the authenticated MTProto user session to send /start to the
+    target bot and resolve the analyst's own destination chat ID when omitted,
+    then runs the exact same Bot API collection pipeline as Mode B.
     """
     token = _job_token(bot_id)
     if not token:
-        _set_bot_fields(bot_id, state="error", last_error="Missing token")
+        _set_bot_fields(bot_id, state="error", last_error="Authentication error: Missing bot token")
         with _jobs_lock:
             _jobs.pop(bot_id, None)
         return
@@ -1641,54 +1742,97 @@ def _collection_loop(bot_id: str, stop_ev: threading.Event):
         bot = _get_bot(bot_id, conn=conn)
         if not bot:
             return
+        transport = (bot.get("transport") or "native").strip().lower()
         mode = bot.get("mode", "full")
-        transport = bot.get("transport", "native")
         operator_chat = (bot.get("chat_id") or "").strip()
         dest_chat = (bot.get("dest_chat_id") or "").strip()
+        max_messages = max(1, min(int(bot.get("max_messages") or 500), 10000))
 
         _load_env()
 
-        # MATKAP-style Mode A: MTProto is a controller only. It sends /start to
-        # make the controller chat visible to the Bot API; it does not attempt
-        # to read an unrelated operator chat directly.
-        if transport == "native":
-            bootstrap = _native_controller_bootstrap(
-                token, (bot.get("username") or "").strip(), stop_ev
-            )
-            if bootstrap.get("error"):
-                _set_bot_fields(bot_id, state="error", last_error=bootstrap["error"][:300])
-                return
-            controller_chat = bootstrap.get("controller_chat_id") or ""
-            if not dest_chat:
-                dest_chat = controller_chat
-                _set_bot_fields(bot_id, dest_chat_id=dest_chat)
-            if bootstrap.get("update_id"):
-                bot["last_update_id"] = max(
-                    int(bot.get("last_update_id") or 0), int(bootstrap["update_id"])
-                )
-                _set_bot_fields(bot_id, last_update_id=bot["last_update_id"])
-
+        # Passive webhook check — never modify or remove bot webhook config
         webhook = _bot_call(token, "getWebhookInfo", timeout=15)
         webhook_data = webhook.get("result") if webhook.get("ok") and isinstance(webhook.get("result"), dict) else {}
         if webhook_data.get("url"):
             _set_bot_fields(
                 bot_id,
                 state="error",
-                last_error="Collection cannot use getUpdates while a webhook is configured; remove it outside MANTIS first",
+                last_error=(
+                    "Collection error: Bot has an active webhook configured; "
+                    "getUpdates cannot run without modifying webhook settings. Remove it outside MANTIS first."
+                ),
             )
             return
 
-        # Step 1: Dump history if full mode and destination chat is provided
-        if mode == "full" and operator_chat and dest_chat:
-            dump = (_dump_native_history if transport == "native" else _dump_history)(
-                bot_id, token, operator_chat, dest_chat, stop_ev, conn
-            )
-            if dump.get("error"):
-                _set_bot_fields(bot_id, last_error=f"dump: {dump['error']}"[:300])
+        # Mode A: MTProto-assisted /start and automatic destination chat resolution
+        if transport == "native":
+            assist = _mtproto_assist_start((bot.get("username") or "").strip(), stop_ev)
+            if assist.get("cancelled") or stop_ev.is_set():
+                _set_bot_fields(bot_id, state="cancelled", last_error="Cancelled during MTProto bot setup.")
+                return
+            if assist.get("error"):
+                _set_bot_fields(bot_id, state="error", last_error=assist["error"][:300])
+                return
+            analyst_chat = (assist.get("analyst_chat_id") or "").strip()
+            if not dest_chat and analyst_chat:
+                dest_chat = analyst_chat
+                _set_bot_fields(bot_id, dest_chat_id=dest_chat)
+            # Brief pause so Telegram propagates MTProto /start to Bot API before forwarding
+            if stop_ev.wait(0.5):
+                _set_bot_fields(bot_id, state="cancelled", last_error="Cancelled after MTProto bot setup.")
+                return
 
-        # Step 2: Live polling via getUpdates
+        # Step 1: Full History Dump (mode == "full")
+        if mode == "full":
+            dump = {}
+            if operator_chat and dest_chat:
+                dump = _dump_history(
+                    bot_id, token, operator_chat, dest_chat, stop_ev, conn, max_messages=max_messages
+                )
+                if dump.get("cancelled"):
+                    _set_bot_fields(
+                        bot_id,
+                        state="cancelled",
+                        last_error=f"Cancelled after forwarding {dump.get('copied', 0)} messages.",
+                    )
+                    return
+
+            # Drain any currently pending updates once (non-blocking) without hanging in live tail
+            offset = int(bot.get("last_update_id") or 0) + 1
+            pending = _bot_call(token, "getUpdates", {"offset": offset, "limit": 100, "timeout": 0}, timeout=10)
+            if pending.get("ok") and isinstance(pending.get("result"), list) and pending["result"]:
+                last_ts = ""
+                for update in pending["result"]:
+                    if not isinstance(update, dict):
+                        continue
+                    uid = int(update.get("update_id", 0) or 0)
+                    if uid:
+                        offset = max(offset, uid + 1)
+                    rec = _norm_message(update)
+                    if not rec:
+                        continue
+                    _store_message(bot_id, rec, conn)
+                    last_ts = rec["timestamp"] or last_ts
+                conn.execute(
+                    "UPDATE tg_bots SET last_update_id = ? WHERE id = ?",
+                    (offset - 1, bot_id),
+                )
+                conn.commit()
+                _refresh_bot_stats(bot_id, conn)
+
+            if dump.get("limit_reached"):
+                _set_bot_fields(bot_id, state="limit_reached", last_error=dump.get("notice", "")[:300])
+            elif dump.get("partial"):
+                _set_bot_fields(bot_id, state="partial", last_error=dump.get("notice", "")[:300])
+            elif dump.get("error"):
+                _set_bot_fields(bot_id, state="error", last_error=f"Collection error: {dump['error']}"[:300])
+            else:
+                _set_bot_fields(bot_id, state="completed", last_error="")
+            return
+
+        # Step 2: Live Monitor (mode == "live") — continuous getUpdates polling
         offset = int(bot.get("last_update_id") or 0) + 1
-        if mode == "live" and offset <= 1:
+        if offset <= 1:
             first = _bot_call(token, "getUpdates", {"offset": 0, "limit": 100, "timeout": 0})
             if first.get("ok") and isinstance(first.get("result"), list):
                 ids = [u.get("update_id", 0) for u in first["result"] if isinstance(u, dict)]
@@ -1708,10 +1852,13 @@ def _collection_loop(bot_id: str, stop_ev: threading.Event):
                             timeout=15)
             if not res.get("ok"):
                 err = str(res.get("error", ""))
-                _set_bot_fields(bot_id, last_error=err[:300])
+                _set_bot_fields(bot_id, last_error=f"Collection error: {err}"[:300])
                 if "conflict" in err.lower() or "409" in err:
                     logger.warning("[TG] 409 Conflict for bot %s — backing off 15 s", bot_id)
                     if stop_ev.wait(15):
+                        break
+                elif "too many requests" in err.lower() or "retry after" in err.lower():
+                    if stop_ev.wait(_parse_retry_after(err, default=5, maximum=60)):
                         break
                 else:
                     if stop_ev.wait(5):
@@ -1721,6 +1868,7 @@ def _collection_loop(bot_id: str, stop_ev: threading.Event):
             updates = res.get("result") if isinstance(res.get("result"), list) else []
             if not updates:
                 continue
+            last_ts = ""
             for update in updates:
                 if not isinstance(update, dict):
                     continue
@@ -1731,32 +1879,33 @@ def _collection_loop(bot_id: str, stop_ev: threading.Event):
                 if not rec:
                     continue
                 _store_message(bot_id, rec, conn)
+                last_ts = rec["timestamp"] or last_ts
 
-                # Forward / copy to destination chat if configured
+                # Forward to destination chat via forwardMessage (preserving provenance)
                 from_chat = operator_chat if (operator_chat and rec.get("chat_id") == operator_chat) else rec.get("chat_id")
                 if dest_chat and from_chat and str(from_chat) != str(dest_chat):
-                    ok, _item = _copy_single(token, str(from_chat), str(dest_chat), rec["message_id"])
+                    ok, _item = _forward_single(token, str(from_chat), str(dest_chat), rec["message_id"])
                     if ok:
-                        conn.execute("UPDATE tg_messages SET copied = 1 WHERE bot_id = ? AND message_id = ?",
+                        conn.execute("UPDATE tg_messages SET copied = 1, forwarded = 1 WHERE bot_id = ? AND message_id = ?",
                                      (bot_id, rec["message_id"]))
                     elif rec["message_id"] not in failed:
                         failed.append(rec["message_id"])
-
-                conn.execute(
-                    "UPDATE tg_bots SET last_update_id = ?, latest_message_at = ?,"
-                    " total_messages = (SELECT COUNT(*) FROM tg_messages WHERE bot_id = ?),"
-                    " first_message_at = CASE WHEN first_message_at = '' THEN ? ELSE first_message_at END,"
-                    " failed_ids = ?, last_error = '' WHERE id = ?",
-                    (offset - 1, rec["timestamp"] or now_iso(), bot_id,
-                     rec["timestamp"] or now_iso(), json.dumps(failed[-50:]), bot_id))
-                conn.commit()
-
                 if stop_ev.is_set():
                     break
+
+            conn.execute(
+                "UPDATE tg_bots SET last_update_id = ?, latest_message_at = ?,"
+                " total_messages = (SELECT COUNT(*) FROM tg_messages WHERE bot_id = ?),"
+                " first_message_at = CASE WHEN first_message_at = '' THEN ? ELSE first_message_at END,"
+                " failed_ids = ?, last_error = '' WHERE id = ?",
+                (offset - 1, last_ts or now_iso(), bot_id,
+                 last_ts or now_iso(), json.dumps(failed[-50:]), bot_id),
+            )
+            conn.commit()
     except Exception as e:
         logger.warning("TG collection loop failed: %s", type(e).__name__)
         try:
-            _set_bot_fields(bot_id, state="error", last_error=str(e)[:300])
+            _set_bot_fields(bot_id, state="error", last_error=f"Collection error: {e}"[:300])
         except Exception:
             pass
     finally:
@@ -1790,14 +1939,32 @@ def _build_tg_fts_query(clean_text: str) -> Optional[str]:
     return None
 
 
-def query_messages(bot_id: str = "", text: str = "", msg_type: str = "",
-                   date_from: str = "", date_to: str = "",
-                   limit: int = 200, offset: int = 0) -> dict:
-    """Chronological message explorer with text/type/date/bot filters."""
+_MSG_LIST_COLS = (
+    "m.id, m.bot_id, m.message_id, m.timestamp, m.chat_id, m.sender, m.msg_type, "
+    "m.text, m.file_name, m.file_size, m.mime_type, m.caption, m.reply_to, "
+    "m.forwarded, m.copied, b.username AS bot_username, b.display_name AS bot_display_name"
+)
+
+
+def query_messages(
+    bot_id: str = "",
+    text: str = "",
+    msg_type: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    limit: int = 200,
+    offset: int = 0,
+    owner_id: str = "",
+    is_admin: bool = True,
+) -> dict:
+    """Chronological message explorer with text/type/date/bot filters and owner isolation."""
     init_db()
     conn = connect()
     try:
         clauses, params = [], []
+        if owner_id and not is_admin:
+            clauses.append("b.owner_id = ?")
+            params.append(owner_id)
         if bot_id:
             clauses.append("m.bot_id = ?")
             params.append(bot_id)
@@ -1832,16 +1999,21 @@ def query_messages(bot_id: str = "", text: str = "", msg_type: str = "",
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         try:
             rows = conn.execute(
-                f"SELECT m.*, b.username AS bot_username FROM tg_messages m"
+                f"SELECT {_MSG_LIST_COLS} FROM tg_messages m"
                 f" LEFT JOIN tg_bots b ON b.id = m.bot_id"
                 f" {where} ORDER BY m.timestamp DESC, m.message_id DESC"
                 f" LIMIT ? OFFSET ?", (*params, max(1, limit), max(0, offset))).fetchall()
-            total = conn.execute(f"SELECT COUNT(*) FROM tg_messages m {where}",
-                                 params).fetchone()[0]
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM tg_messages m LEFT JOIN tg_bots b ON b.id = m.bot_id {where}",
+                params,
+            ).fetchone()[0]
         except sqlite3.OperationalError as op_err:
             if use_fts and clean_text:
                 logger.warning("[FTS5] Telegram search failed in FTS, falling back to LIKE: %s", op_err)
                 fb_clauses, fb_params = [], []
+                if owner_id and not is_admin:
+                    fb_clauses.append("b.owner_id = ?")
+                    fb_params.append(owner_id)
                 if bot_id:
                     fb_clauses.append("m.bot_id = ?")
                     fb_params.append(bot_id)
@@ -1859,12 +2031,14 @@ def query_messages(bot_id: str = "", text: str = "", msg_type: str = "",
                     fb_params.append(f"{date_to}T23:59:59" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_to) else date_to)
                 where_fb = ("WHERE " + " AND ".join(fb_clauses)) if fb_clauses else ""
                 rows = conn.execute(
-                    f"SELECT m.*, b.username AS bot_username FROM tg_messages m"
+                    f"SELECT {_MSG_LIST_COLS} FROM tg_messages m"
                     f" LEFT JOIN tg_bots b ON b.id = m.bot_id"
                     f" {where_fb} ORDER BY m.timestamp DESC, m.message_id DESC"
                     f" LIMIT ? OFFSET ?", (*fb_params, max(1, limit), max(0, offset))).fetchall()
-                total = conn.execute(f"SELECT COUNT(*) FROM tg_messages m {where_fb}",
-                                     fb_params).fetchone()[0]
+                total = conn.execute(
+                    f"SELECT COUNT(*) FROM tg_messages m LEFT JOIN tg_bots b ON b.id = m.bot_id {where_fb}",
+                    fb_params,
+                ).fetchone()[0]
             else:
                 raise
 
@@ -1874,8 +2048,57 @@ def query_messages(bot_id: str = "", text: str = "", msg_type: str = "",
         conn.close()
 
 
-def bot_messages_summary(bot_id: str) -> dict:
-    bot = _get_bot(bot_id)
+def _safe_csv_cell(val: Any) -> str:
+    s = str(val if val is not None else "")
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+def export_messages(
+    fmt: str = "json",
+    bot_id: str = "",
+    text: str = "",
+    msg_type: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    limit: int = 10000,
+    owner_id: str = "",
+    is_admin: bool = True,
+) -> Tuple[bytes, str, str]:
+    """Export filtered Telegram messages as JSON, JSONL, or UTF-8 CSV."""
+    fmt_clean = (fmt or "json").strip().lower()
+    if fmt_clean not in ("json", "jsonl", "csv"):
+        raise ValueError("Unsupported export format; use json, jsonl, or csv")
+    data = query_messages(
+        bot_id=bot_id, text=text, msg_type=msg_type,
+        date_from=date_from, date_to=date_to,
+        limit=max(1, min(int(limit or 10000), 10000)), offset=0,
+        owner_id=owner_id, is_admin=is_admin,
+    )
+    rows = data.get("messages") or []
+    ts_tag = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+
+    if fmt_clean == "json":
+        payload = json.dumps({"exported_at": now_iso(), "total": len(rows), "messages": rows}, ensure_ascii=False, indent=2)
+        return payload.encode("utf-8"), "application/json; charset=utf-8", f"mantis-telegram-messages-{ts_tag}.json"
+
+    if fmt_clean == "jsonl":
+        lines = [json.dumps(r, ensure_ascii=False) for r in rows]
+        return ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8"), "application/x-ndjson; charset=utf-8", f"mantis-telegram-messages-{ts_tag}.jsonl"
+
+    # CSV with UTF-8 BOM and formula-injection sanitization
+    fields = ["message_id", "timestamp", "chat_id", "bot_username", "sender", "msg_type", "text", "caption", "file_name", "file_size", "mime_type", "reply_to", "forwarded"]
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(fields)
+    for r in rows:
+        writer.writerow([_safe_csv_cell(r.get(f, "")) for f in fields])
+    return ("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"mantis-telegram-messages-{ts_tag}.csv"
+
+
+def bot_messages_summary(bot_id: str, owner_id: str = "", is_admin: bool = True) -> dict:
+    bot = _get_bot(bot_id, owner_id=owner_id, is_admin=is_admin)
     if not bot:
         return {"error": "Bot not found"}
     out = _public_bot(bot)
@@ -1884,8 +2107,7 @@ def bot_messages_summary(bot_id: str) -> dict:
     return out
 
 
-def aggregate_stream(abusech_key: str = "", urlscan_key: str = "",
-                     limit: int = 30) -> dict:
+def aggregate_stream(abusech_key: str = "", limit: int = 30) -> dict:
     """Intelligence Stream: Telegram-focused intel from MANTIS sources.
 
     Reports = local CTI articles with Telegram signals; artifacts = stored

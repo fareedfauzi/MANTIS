@@ -19,11 +19,13 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional
 
+import data_safety
+
 logger = logging.getLogger("data_updater")
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
-STATE_FILE = DATA_DIR / "auto_update_state.json"
+STATE_FILE = Path(data_safety.runtime_file("auto_update_state.json"))
 WEEKLY_INTERVAL_SECONDS = 7 * 24 * 3600  # 7 days
 
 _updater_lock = threading.Lock()
@@ -54,7 +56,7 @@ def load_update_state() -> Dict[str, Any]:
 def save_update_state(state: Dict[str, Any]) -> None:
     """Save persistent state to disk."""
     try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
     except Exception as e:

@@ -30,7 +30,7 @@
 .dc-badge i { color: var(--dc-gold); font-size: .7rem; }
 
 /* Panels */
-.dc-panel { background: var(--dc-panel); border: 1px solid var(--dc-line); border-radius: 14px; padding: 22px 24px; box-shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 10px 30px rgba(0,0,0,.18); }
+.dc .dc-panel { background: var(--dc-panel); border: 1px solid var(--dc-line); border-radius: 14px; padding: 22px 24px; box-shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 10px 30px rgba(0,0,0,.18); }
 .dc-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
 .dc-panel h2 { margin: 0; font-size: 1rem; font-weight: 650; }
 .dc-panel-head p { margin: 4px 0 0; color: var(--dc-muted); font-size: .85rem; line-height: 1.5; max-width: 640px; }
@@ -146,7 +146,7 @@
 .dc-mono { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .dc-kv { margin: 10px 0 0; font-size: .82rem; color: #b9c3d0; overflow-wrap: anywhere; line-height: 1.6; }
 .dc-kv span { display: inline-block; min-width: 64px; color: var(--dc-faint); font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
-.dc-empty { padding: 36px 16px; text-align: center; color: var(--dc-muted); font-size: .88rem; border: 1px dashed var(--dc-line-strong); border-radius: 12px; }
+.dc .dc-empty { padding: 36px 16px; text-align: center; color: var(--dc-muted); font-size: .88rem; border: 1px dashed var(--dc-line-strong); border-radius: 12px; }
 .dc-names .dc-empty { grid-column: 1 / -1; padding: 18px; }
 
 /* Pager */

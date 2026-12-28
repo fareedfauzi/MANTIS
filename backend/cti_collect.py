@@ -9,6 +9,7 @@ import email.utils
 import logging
 import os
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -24,6 +25,8 @@ from bs4 import BeautifulSoup, Tag
 import cti_config as cfg
 import cti_db as db
 import cti_extract as cx
+import cti_quality as quality
+import cti_query
 
 logger = logging.getLogger("mantis.cti.collect")
 
@@ -74,7 +77,12 @@ def extract_article_content(html: str, url: str = "") -> dict:
     for node in soup.find_all(["script", "style", "nav", "footer", "header", "aside",
                                "noscript", "iframe", "form", "button", "select", "svg"]):
         node.decompose()
-    root = soup.find("article") or soup.find("main") or soup.body or soup
+    # Related stories are often <article> cards that come before the story, so the longest text wins.
+    articles = soup.find_all("article")
+    root = max(articles, key=lambda node: len(node.get_text(" ", strip=True)), default=None)
+    page = soup.find("main") or soup.body or soup
+    if root is None or len(root.get_text(" ", strip=True)) < 0.3 * len(page.get_text(" ", strip=True)):
+        root = page
     blocks = []
     block_tags = {"h1", "h2", "h3", "h4", "p", "ul", "ol", "pre", "blockquote"}
 
@@ -108,8 +116,7 @@ def extract_article_content(html: str, url: str = "") -> dict:
                         if isinstance(value, list) else _esc(value)) + f"</{tag}>"
         for tag, value in blocks
     )[:20000]
-    words = text.split()
-    excerpt = " ".join(words[:60])
+    excerpt = quality.describe(text, title)
     return {"title": title, "text": text,
             "html": safe_html, "excerpt": excerpt[:600]}
 
@@ -164,6 +171,20 @@ def entry_embedded_text(entry) -> tuple:
         if len(text) >= 500:
             return text, "feed-summary"
     return "", ""
+
+
+def published_iso(entry, html: str = "") -> str:
+    """Publication date from the feed, else from the page. A date that lies in the future is not one."""
+    value = entry_published_iso(entry)
+    if not value and html:
+        match = re.search(r"""(?:article:published_time|datePublished)["'][^>]{0,20}?(?:content=|:)\s*["']([^"']+)["']""", html)
+        try:
+            when = datetime.fromisoformat(match.group(1).strip().replace("Z", "+00:00")) if match else None
+            if when:
+                value = (when.astimezone(timezone.utc) if when.tzinfo else when).strftime("%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            pass
+    return "" if value[:10] > time.strftime("%Y-%m-%d", time.gmtime(time.time() + 86400)) else value
 
 
 def entry_published_iso(entry) -> str:
@@ -235,8 +256,8 @@ def fetch_article(url: str):
         except Exception:
             return None, url
     except urllib.error.HTTPError as e:
-        if e.code == 429:
-            raise  # Bubble 429 to caller so it halts flooding the rate-limited host
+        if e.code in (401, 403, 429):
+            raise  # poll_feed stops at a rate limit and reports a refusal
         logger.info("CTI article fetch failed %s: %s", url[:120], e)
         return None, url
     except Exception as e:
@@ -320,6 +341,20 @@ def fetch_feed_with_discovery(url: str, timeout: int = 15, max_discoveries: int 
                 continue
             raise RuntimeError(f"TEMPORARY_ERROR: {e}")
 
+def _derived(article: dict, source: dict) -> dict:
+    """Relevance and publisher of an article."""
+    category = cti_query.display_category(cti_query.source_raw_category(source))
+    return {"relevance": quality.relevance(article, category, source.get("domain", "")),
+            "publisher": quality.publisher_of(article.get("url", ""), source, article.get("content_text", ""))}
+
+
+def _wrong_body(article: dict) -> bool:
+    """Earlier versions could store the text of a related story: not one word of the title occurs in it."""
+    words = {w[:6] for w in re.findall(r"[a-z0-9]{5,}", (article.get("title") or "").lower())}
+    text = (article.get("content_text") or "").lower()
+    return len(words) >= 3 and not any(w in text for w in words)
+
+
 def poll_feed(source: dict, conn=None) -> dict:
     """Sync one feed: discover entries, fetch/store new articles. Isolated."""
     if db.is_media_feed(source):
@@ -377,10 +412,11 @@ def poll_feed(source: dict, conn=None) -> dict:
             conn.commit()  # release the lock before any network I/O
         added_new = False
         fetched = []
+        refused = 0
         # Phase 2 (network, no open transaction): fetch + extract.
         for entry, url, norm, title, author, existing in todos:
             # If we already have this article stored with content, don't re-download it!
-            if existing and existing.get("content_text") and len(existing.get("content_text", "")) >= 200 and not _legacy_flat_article(existing):
+            if existing and existing.get("content_text") and len(existing.get("content_text", "")) >= 200 and not _legacy_flat_article(existing) and not _wrong_body(existing):
                 continue
 
             text, via, final_url, page_title, html_frag = "", "", url, "", ""
@@ -399,6 +435,7 @@ def poll_feed(source: dict, conn=None) -> dict:
                         logger.warning("CTI article fetch rate-limited (HTTP 429) by %s. Halting remaining fetches for this feed this cycle.", url[:80])
                         stats["fetch_failed"] += 1
                         break
+                    refused = e.code if e.code in (401, 403) else refused
                     html = None
                 except Exception:
                     html = None
@@ -414,7 +451,6 @@ def poll_feed(source: dict, conn=None) -> dict:
             if via and not html_frag:
                 html_frag = safe_paragraphs_html(text)
             image_url = extract_entry_image(entry, html=html if not embedded else "")
-            words = text.split()
             fetched.append({
                 "source_id": source["id"],
                 "title": title or page_title or final_url,
@@ -422,16 +458,17 @@ def poll_feed(source: dict, conn=None) -> dict:
                 "canonical_url": db.normalize_url(final_url) or norm,
                 "url_norm": norm,
                 "author": author[:200],
-                "published_at": entry_published_iso(entry),
+                "published_at": published_iso(entry, html if not embedded else ""),
                 "modified_at": "",
                 "fetched_at": db.now_iso(),
                 "content_text": text[:200000],
                 "content_html": html_frag[:20000],
-                "excerpt": " ".join(words[:60])[:600],
+                "excerpt": quality.describe(text, title or page_title),
                 "content_hash": db.content_hash(text),
                 "image_url": image_url,
                 "existing": existing,
             })
+            fetched[-1].update(_derived(fetched[-1], source))
         # Phase 3 (quick writes, one short transaction): store everything.
         for article in fetched:
             existing = article.pop("existing")
@@ -439,7 +476,7 @@ def poll_feed(source: dict, conn=None) -> dict:
                 if existing.get("content_hash") != article["content_hash"] or (_legacy_flat_article(existing) and article["content_html"] != existing.get("content_html")):
                     db.update_article_content(existing["id"], article, conn=conn)
                     db.replace_indicators(existing["id"],
-                                          cx.extract_indicators(article["content_text"]),
+                                          quality.tag_indicators(cx.extract_indicators(article["content_text"]), article, source.get("domain", "")),
                                           conn=conn)
                     stats["updated"] += 1
             else:
@@ -450,10 +487,17 @@ def poll_feed(source: dict, conn=None) -> dict:
                     stats["duplicates"] += 1
                     continue
                 aid = db.insert_article(article, conn=conn)
-                db.replace_indicators(aid, cx.extract_indicators(article["content_text"]),
+                db.replace_indicators(aid, quality.tag_indicators(cx.extract_indicators(article["content_text"]), article, source.get("domain", "")),
                                       conn=conn)
+                db.mark_duplicate(aid, conn)
                 stats["new"] += 1
                 added_new = True
+        if refused and not fetched and not any(existing for *_, existing in todos):
+            stats["error"] = f"ARTICLES_REFUSED: the site does not let MANTIS read its article pages (HTTP {refused})"
+            db.touch_source(source["id"], False, error=stats["error"], conn=conn)
+            if own:
+                conn.commit()
+            return stats
         db.touch_source(source["id"], True, new_article=added_new, conn=conn)
         if own:
             conn.commit()
@@ -477,61 +521,79 @@ def poll_feed(source: dict, conn=None) -> dict:
 
 
 def refresh_all_indicators(batch: int = 100) -> dict:
-    """Re-run current extraction rules over every stored article.
+    """Applies the current extraction and quality rules to every stored article, once per version.
 
-    Only articles whose canonical indicator set changed are rewritten.
-    Runs at most once per CTI_EXTRACT_VERSION (marker file).
+    Only derived fields change: description, relevance, publisher, duplicate link, indicators and impossible dates.
     """
     db.init_db()
-    try:
-        dedup = db.dedupe_articles()
-    except Exception as e:
-        logger.warning("CTI article dedup failed: %s", e)
-        dedup = {"groups": 0, "deleted": 0}
-    marker = os.path.join(cfg.DATA_DIR, f".cti_extract_v{cx.CTI_EXTRACT_VERSION}")
-    if os.path.exists(marker):
-        return {"checked": 0, "refreshed": 0, "skipped": "current",
-                "dupe_groups": dedup["groups"], "dupes_deleted": dedup["deleted"]}
     conn = db.connect()
     stats = {"checked": 0, "refreshed": 0}
     try:
-        ids = [r[0] for r in conn.execute("SELECT id FROM articles").fetchall()]
-        for aid in ids:
-            row = conn.execute("SELECT content_text FROM articles WHERE id = ?",
-                               (aid,)).fetchone()
-            if not row:
-                continue
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= cx.CTI_EXTRACT_VERSION:
+            return {**stats, "skipped": "current"}
+        sources = {s["id"]: s for s in db.get_sources(conn=conn)}
+        conn.execute("UPDATE articles SET published_at = '' WHERE published_at > strftime('%Y-%m-%dT%H:%M:%S', fetched_at, '+1 day')")
+        for aid in [r[0] for r in conn.execute("SELECT id FROM articles").fetchall()]:
+            row = dict(conn.execute("SELECT * FROM articles WHERE id = ?", (aid,)).fetchone())
+            source = sources.get(row["source_id"], {})
             stats["checked"] += 1
-            fresh = cx.extract_indicators(row[0] or "")
-            current = {(i["type"], i["value"])
-                       for i in db.article_indicators(aid, conn=conn)}
-            if {(t, v) for t, v, _o in fresh} != current:
+            fresh = quality.tag_indicators(cx.extract_indicators(row["content_text"] or ""), row, source.get("domain", ""))
+            if {(t, v, r) for t, v, _o, r in fresh} != {(i["type"], i["value"], i["role"]) for i in db.article_indicators(aid, conn=conn)}:
                 db.replace_indicators(aid, fresh, conn=conn)
                 stats["refreshed"] += 1
+            derived = _derived(row, source)
+            conn.execute("UPDATE articles SET excerpt = ?, relevance = ?, publisher = ? WHERE id = ?",
+                         (quality.describe(row["content_text"], row["title"]), derived["relevance"], derived["publisher"], aid))
             if stats["checked"] % max(1, batch) == 0:
                 conn.commit()
+        for (aid,) in conn.execute("SELECT MIN(id) FROM articles GROUP BY LOWER(title) HAVING COUNT(*) > 1").fetchall():
+            db.mark_duplicate(aid, conn)
+        conn.execute(f"PRAGMA user_version = {cx.CTI_EXTRACT_VERSION}")
         conn.commit()
     finally:
         conn.close()
-    try:
-        with open(marker, "w", encoding="utf-8") as f:
-            f.write(db.now_iso())
-    except OSError:
-        pass
-    logger.info("CTI indicator refresh v%d: %d checked, %d rewritten, %d dupes removed",
-                cx.CTI_EXTRACT_VERSION, stats["checked"], stats["refreshed"],
-                dedup["deleted"])
-    stats.update({"dupe_groups": dedup["groups"], "dupes_deleted": dedup["deleted"]})
+    logger.info("CTI article refresh v%d: %d checked, %d indicator sets rewritten", cx.CTI_EXTRACT_VERSION, stats["checked"], stats["refreshed"])
     return stats
 
 
+def duplicate_feeds(sources) -> set:
+    """Automatically found feeds that repeat another feed of the same site. They stay in the list but are not polled."""
+    groups: dict = {}
+    for s in sources:
+        if s.get("enabled") and s.get("feed_url"):
+            groups.setdefault((s.get("domain"), s.get("name")), []).append(s)
+    return {s["id"] for group in groups.values() if len(group) > 1
+            for s in sorted(group, key=lambda s: -(s.get("article_count") or 0))[1:] if s.get("discovery") == "autodiscovery"}
+
+
+SYNC_LOCK = threading.Lock()
+sync_progress: dict = {}
+
+
 def sync_feeds(sources=None, workers: int = 0) -> dict:
-    """Poll enabled feeds concurrently (bounded). Returns aggregate stats."""
+    """Poll enabled feeds concurrently (bounded), one collection at a time. Returns aggregate stats."""
+    if not SYNC_LOCK.acquire(blocking=False):
+        return {"feeds": 0, "new": 0, "updated": 0, "seen": 0, "failed": 0, "skipped_media": 0, "skipped": "already running"}
+    try:
+        sync_progress.clear()
+        return _sync_feeds(sources, workers)
+    finally:
+        SYNC_LOCK.release()
+
+
+def _sync_feeds(sources, workers: int) -> dict:
     db.init_db()
+    try:
+        refresh_all_indicators()
+    except Exception as e:
+        logger.warning("CTI article refresh failed: %s", e)
     sources = [s for s in (sources if sources is not None else db.get_sources())
                if s.get("enabled") and s.get("feed_url")]
+    repeated = duplicate_feeds(sources)
+    sources = [s for s in sources if s["id"] not in repeated]
     agg = {"feeds": len(sources), "new": 0, "updated": 0, "seen": 0,
            "failed": 0, "skipped_media": 0}
+    sync_progress.update(done=0, total=len(sources), new=0, failed=0)
     if not sources:
         return agg
     workers = max(1, min(workers or cfg.SYNC_WORKERS, len(sources)))
@@ -551,13 +613,11 @@ def sync_feeds(sources=None, workers: int = 0) -> dict:
                     agg["skipped_media"] += 1
                 else:
                     agg["failed"] += 1
+            sync_progress.update(done=sync_progress["done"] + 1, new=agg["new"], failed=agg["failed"],
+                                 source=quality.source_label(futures[fut]))
     logger.info("CTI sync finished: %d feeds, %d new, %d updated, %d failed, %d media-skipped",
                 agg["feeds"], agg["new"], agg["updated"], agg["failed"],
                 agg["skipped_media"])
-    try:
-        agg["re_extract"] = refresh_all_indicators()
-    except Exception as e:
-        logger.warning("CTI indicator refresh failed: %s", e)
     if agg["new"] > 0:
         _start_auto_tagging()
     return agg

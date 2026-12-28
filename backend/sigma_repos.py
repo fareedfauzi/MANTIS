@@ -5,6 +5,7 @@ statistical analytics, emerging threat classification, and MITRE ATT&CK matrix m
 """
 
 import os
+import tempfile
 import re
 import json
 import uuid
@@ -36,7 +37,10 @@ MITRE_TACTICS = [
     {"id": "TA0002", "short": "execution", "name": "Execution"},
     {"id": "TA0003", "short": "persistence", "name": "Persistence"},
     {"id": "TA0004", "short": "privilege_escalation", "name": "Privilege Escalation"},
-    {"id": "TA0005", "short": "defense_evasion", "name": "Defense Evasion"},
+    {"id": "TA0005", "short": "stealth", "name": "Stealth"},
+    {"id": "TA0112", "short": "defense_impairment", "name": "Defense Impairment"},
+    # Replaced in ATT&CK by the two tactics above. Many rules still use the old tag.
+    {"id": "TA0005", "short": "defense_evasion", "name": "Defense Evasion (retired)"},
     {"id": "TA0006", "short": "credential_access", "name": "Credential Access"},
     {"id": "TA0007", "short": "discovery", "name": "Discovery"},
     {"id": "TA0008", "short": "lateral_movement", "name": "Lateral Movement"},
@@ -45,6 +49,15 @@ MITRE_TACTICS = [
     {"id": "TA0010", "short": "exfiltration", "name": "Exfiltration"},
     {"id": "TA0040", "short": "impact", "name": "Impact"},
 ]
+
+_TACTIC_BY_LETTERS = {t["short"].replace("_", ""): t["short"] for t in MITRE_TACTICS}
+
+
+def _known_tactics(tags: List[str]) -> List[str]:
+    """Tactics named by ATT&CK tags. Repositories write them as initial-access, initial_access or initial access;
+    tags for groups (G0016) and software (S0002) are not tactics and stay in the rule's tags."""
+    return sorted({t for t in (_TACTIC_BY_LETTERS.get(re.sub(r"[^a-z]", "", str(tag).lower())) for tag in tags) if t})
+
 
 TECHNIQUE_NAMES = {
     "T1059": "Command and Scripting Interpreter",
@@ -139,6 +152,48 @@ def index_rules(force: bool = False) -> List[Dict[str, Any]]:
         return _build_index()
 
 
+def sigma_rule_rights(parsed: Any) -> Dict[str, Any]:
+    """Extract license and TLP sharing metadata from a parsed Sigma YAML dict using YARA rights semantics."""
+    import yara_repos
+    if not isinstance(parsed, dict):
+        return yara_repos.rule_rights({})
+    meta: Dict[str, Any] = {}
+    for key in ("license", "licence", "license_url", "licence_url", "tlp", "sharing"):
+        val = parsed.get(key)
+        if val not in (None, ""):
+            meta[key] = str(val).strip()
+    if "tlp" not in meta and "sharing" not in meta:
+        raw_tags = parsed.get("tags") or []
+        if isinstance(raw_tags, str):
+            raw_tags = [raw_tags]
+        for t in raw_tags:
+            ts = str(t or "").strip()
+            m = re.match(r"^tlp[.:_-]([a-z+_-]+)$", ts, re.I)
+            if m:
+                meta["tlp"] = f"TLP:{m.group(1).upper()}"
+                break
+    return yara_repos.rule_rights(meta)
+
+
+def is_restricted_sigma_yaml(yaml_text: str) -> bool:
+    """Return True when Sigma YAML declares a restricted TLP / sharing level."""
+    text = yaml_text or ""
+    try:
+        parsed = yaml.safe_load(text)
+    except Exception:
+        parsed = None
+    if isinstance(parsed, dict):
+        return bool(sigma_rule_rights(parsed).get("restricted"))
+    import yara_repos
+    for m in re.finditer(r'(?:^|\s)(?:tlp|sharing)\s*[:=]\s*["\']?([A-Za-z0-9:._+-]+)', text, re.I | re.M):
+        if yara_repos.rule_rights({"tlp": m.group(1)}).get("restricted"):
+            return True
+    for m in re.finditer(r'\btlp[.:_-]([a-z+_-]+)\b', text, re.I):
+        if yara_repos.rule_rights({"tlp": f"TLP:{m.group(1).upper()}"}).get("restricted"):
+            return True
+    return False
+
+
 def _build_index() -> List[Dict[str, Any]]:
     global _RULES_CACHE, _RULES_BY_KEY, _LAST_INDEX_TIME
 
@@ -214,6 +269,8 @@ def _build_index() -> List[Dict[str, Any]]:
                 is_lolbas = any(t in LOLBAS_TAGS for t in tags_clean) or ("lolbas" in text_corpus.lower())
                 is_emerging = bool(cves) or is_ransomware or is_apt or is_lolbas or ("emerging" in tags_clean)
 
+                rights = sigma_rule_rights(parsed)
+
                 item = {
                     "key": rel_path,
                     "repo_id": repo_id,
@@ -228,9 +285,13 @@ def _build_index() -> List[Dict[str, Any]]:
                     "author": author_str.strip(),
                     "date": str(parsed.get("date", "")),
                     "modified": str(parsed.get("modified", "")),
+                    "version": str(parsed.get("version") or ""),
+                    "license": rights.get("license", ""),
+                    "tlp": rights.get("sharing_tlp", ""),
+                    "rights": rights,
                     "references": parsed.get("references") or [],
                     "tags": tags,
-                    "mitre_tactics": parsed_tags.get("tactics", []),
+                    "mitre_tactics": _known_tactics(parsed_tags.get("tactics", [])),
                     "mitre_techniques": parsed_tags.get("techniques", []),
                     "cves": cves,
                     "logsource": {
@@ -336,7 +397,7 @@ def search_rules(
             continue
         if mitre_lower:
             mitre_match = False
-            for t in (r.get("mitre_techniques") or []) + (r.get("mitre_tactics") or []):
+            for t in (r.get("mitre_techniques") or []) + (r.get("mitre_tactics") or []) + [t for t in (r.get("tags") or []) if str(t).lower().startswith("attack.")]:
                 if t and mitre_lower in str(t).lower():
                     mitre_match = True
                     break
@@ -416,7 +477,7 @@ def get_rule(repo_id: str, filename_or_id: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def save_rule(repo_id: str, filename: str, yaml_content: str) -> Dict[str, Any]:
+def save_rule(repo_id: str, filename: str, yaml_content: str, overwrite: bool = True) -> Dict[str, Any]:
     """Validate and save an existing or updated rule."""
     validation = validate_rule_yaml(yaml_content)
     if not validation["valid"]:
@@ -431,8 +492,15 @@ def save_rule(repo_id: str, filename: str, yaml_content: str) -> Dict[str, Any]:
         return {"success": False, "message": "Invalid repository or filename."}
     target.parent.mkdir(parents=True, exist_ok=True)
 
+    pending = None
     try:
-        target.write_text(yaml_content.strip() + "\n", encoding="utf-8")
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False, mode="w", encoding="utf-8") as stream:
+            pending = stream.name
+            stream.write(yaml_content.strip() + "\n")
+        if overwrite:
+            os.replace(pending, target)
+        else:
+            os.link(pending, target)
         index_rules(force=True)
         return {
             "success": True,
@@ -441,12 +509,18 @@ def save_rule(repo_id: str, filename: str, yaml_content: str) -> Dict[str, Any]:
             "repo_id": repo_id,
             "message": f"Successfully saved rule '{filename}'."
         }
+    except FileExistsError:
+        return {"success": False, "conflict": True, "filename": filename, "repo_id": repo_id,
+                "message": f"Rule '{filename}' already exists in '{repo_id}'. Choose a different filename or explicitly confirm replacement."}
     except Exception as e:
         return {"success": False, "error": str(e), "message": f"Failed to write rule file: {e}"}
+    finally:
+        if pending:
+            Path(pending).unlink(missing_ok=True)
 
 
-def create_rule(yaml_content: str, repo_id: str = "custom", filename: Optional[str] = None) -> Dict[str, Any]:
-    """Validate and create a new Sigma rule."""
+def create_rule(yaml_content: str, repo_id: str = "custom", filename: Optional[str] = None, overwrite: bool = False) -> Dict[str, Any]:
+    """Validate and create a new Sigma rule without silently overwriting existing rules."""
     validation = validate_rule_yaml(yaml_content)
     if not validation["valid"]:
         return {
@@ -455,17 +529,17 @@ def create_rule(yaml_content: str, repo_id: str = "custom", filename: Optional[s
             "message": "Rule validation failed. Please address errors before creating."
         }
 
-    # Generate filename if not provided
-    rule_dict = validation.get("rule_dict") or {}
-    title = rule_dict.get("title") or "new_sigma_rule"
+    # Generate filename from validated rule metadata (`validate_rule_yaml` returns key "rule")
+    rule_dict = validation.get("rule") or validation.get("rule_dict") or {}
+    title = str(rule_dict.get("title") or "").strip() or "new_sigma_rule"
     if not filename:
         slug = re.sub(r'[^a-zA-Z0-9_-]', '_', title).lower().strip('_')
-        slug = re.sub(r'_+', '_', slug)[:45]
+        slug = re.sub(r'_+', '_', slug)[:45] or "new_sigma_rule"
         filename = f"{slug}.yml"
     elif not (filename.endswith(".yml") or filename.endswith(".yaml")):
         filename = f"{filename}.yml"
 
-    return save_rule(repo_id=repo_id, filename=filename, yaml_content=yaml_content)
+    return save_rule(repo_id=repo_id, filename=filename, yaml_content=yaml_content, overwrite=overwrite)
 
 
 def _safe_target(repo_id: str, filename: str) -> Optional[Path]:
@@ -968,7 +1042,7 @@ def get_emerging_threats(category: str = "all", search: str = "", limit: int = 6
 
 
 def get_mitre_matrix() -> Dict[str, Any]:
-    """Build complete 14-tactic Enterprise ATT&CK matrix with mapped techniques and rules."""
+    """Build the Enterprise ATT&CK matrix with mapped techniques and rules."""
     rules = index_rules()
 
     # Map tactics -> techniques -> rules

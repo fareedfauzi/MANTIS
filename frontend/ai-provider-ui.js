@@ -23,11 +23,43 @@
         { id: 'account', label: 'Account / OAuth' },
     ];
     const CATEGORY_ICONS = {
-        api_key: 'fa-key',
-        local: 'fa-server',
-        cli: 'fa-terminal',
-        account: 'fa-user-shield',
+        api_key: 'key',
+        local: 'dns',
+        cli: 'terminal',
+        account: 'admin_panel_settings',
     };
+    const AI_LOGO_BASE = 'assets/provider-logos/';
+    const AI_PROVIDER_LOGOS = {
+        openai: 'openai.png',
+        anthropic: 'anthropic.svg',
+        gemini: 'gemini.svg',
+        deepseek: 'deepseek.svg',
+        openrouter: 'openrouter.svg',
+        groq: 'groq.png',
+        together: 'together.png',
+        mistral: 'mistral.svg',
+        xai: 'xai.svg',
+        azure_openai: 'azure.png',
+        openai_compatible: null,
+        ollama: 'ollama.svg',
+        lmstudio: 'lmstudio.png',
+        litellm: 'litellm.png',
+        claude_code: 'claude.svg',
+        codex_cli: 'openai.png',
+        antigravity: null,
+        copilot_cli: 'githubcopilot.svg',
+        opencode: null,
+        chatgpt_oauth: 'openai.png',
+    };
+
+    function renderAiProviderLogo(pid, label, imgId) {
+        const file = AI_PROVIDER_LOGOS[pid];
+        if (!file) {
+            return `<span class="ak-logo-box ak-logo-fallback ai-provider-logo-box" id="${esc(imgId)}" aria-hidden="true"><span class="material-symbols-outlined">psychology</span></span>`;
+        }
+        const src = `${AI_LOGO_BASE}${file}`;
+        return `<span class="ak-logo-box ai-provider-logo-box"><img class="ak-logo-img" id="${esc(imgId)}" src="${esc(src)}" alt="${esc(label)} logo" loading="lazy" decoding="async" onerror="window.MantisFallbackLogo ? window.MantisFallbackLogo(this,'psychology') : (this.style.display='none')"></span>`;
+    }
 
     function esc(value) {
         return String(value == null ? '' : value)
@@ -247,27 +279,28 @@
 
         function renderVerificationChip(ver, savedCfg, modified) {
             if (modified) {
-                return `<span class="ai-state-chip modified" data-status="modified"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Unsaved edits — save or re-test</span>`;
+                return `<span class="ai-state-chip modified" data-status="modified"><span class="material-symbols-outlined" aria-hidden="true">edit_square</span> Unsaved edits — save or re-test</span>`;
             }
             const status = (ver && ver.status) || 'unverified';
             if (status === 'verified') {
                 const ms = ver.latency_ms ? ` · ${ver.latency_ms}ms` : '';
                 const mod = ver.verified_model ? ` (${esc(ver.verified_model)})` : '';
-                return `<span class="ai-state-chip verified" data-status="verified"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Verified${mod}${ms}</span>`;
+                return `<span class="ai-state-chip verified" data-status="verified"><span class="material-symbols-outlined" aria-hidden="true">check_circle</span> Verified${mod}${ms}</span>`;
             }
             if (status === 'failed') {
                 const err = ver.error ? ` — ${esc(ver.error.slice(0, 100))}` : '';
-                return `<span class="ai-state-chip failed" data-status="failed"><i class="fa-solid fa-circle-xmark" aria-hidden="true"></i> Verification Failed${err}</span>`;
+                return `<span class="ai-state-chip failed" data-status="failed"><span class="material-symbols-outlined" aria-hidden="true">cancel</span> Verification Failed${err}</span>`;
             }
             if (savedCfg && savedCfg.saved) {
-                return `<span class="ai-state-chip neutral" data-status="unverified"><i class="fa-solid fa-circle-dot" aria-hidden="true"></i> Saved (Not Verified)</span>`;
+                return `<span class="ai-state-chip neutral" data-status="unverified"><span class="material-symbols-outlined" aria-hidden="true">radio_button_checked</span> Saved (Not Verified)</span>`;
             }
-            return `<span class="ai-state-chip neutral" data-status="unconfigured"><i class="fa-regular fa-circle" aria-hidden="true"></i> Not Configured</span>`;
+            return `<span class="ai-state-chip neutral" data-status="unconfigured"><span class="material-symbols-outlined" aria-hidden="true">fiber_manual_record</span> Not Configured</span>`;
         }
 
         function renderInheritedBanner() {
             const summary = (serverState && serverState.mantis_ai_summary) || {};
-            const avail = Boolean(summary.available);
+            const availability = summary.availability || { available: Boolean(summary.available), message: summary.unavailable_reason };
+            const avail = Boolean(availability.available);
             const ver = summary.verification || {};
             const providerLabel = summary.provider_label || summary.provider || 'Not configured';
             const modelText = summary.model ? `<code>${esc(summary.model)}</code>` : '<em>No model configured</em>';
@@ -282,14 +315,13 @@
                     <div class="bl-mantis-ai-banner-content">
                         <div class="ai-inherit-head">
                             <strong>Inheriting MANTIS AI Profile: ${esc(providerLabel)}</strong>
-                            <span class="ai-state-chip ${avail ? 'verified' : 'failed'}">${avail ? 'Ready' : 'Incomplete'}</span>
+                            <span class="ai-state-chip ${avail ? 'verified' : 'failed'}">${avail ? 'Ready' : (availability.state === 'disconnected' ? 'Disconnected' : 'Incomplete')}</span>
                         </div>
                         <div class="ai-inherit-meta">
                             <span>Model: ${modelText}</span>
                             <span>${detailLine}</span>
                             ${renderVerificationChip(ver, { saved: avail }, false)}
                         </div>
-                        ${!avail && summary.unavailable_reason ? `<div class="ai-inherit-error">${esc(summary.unavailable_reason)}</div>` : ''}
                     </div>
                 </div>
             `;
@@ -302,10 +334,10 @@
             const pathStr = st.path || st.detected_path || '';
             const verStr = st.version ? ` · ${esc(st.version)}` : '';
             if (found) {
-                return `<div id="${prefix}-exe-status" class="ai-path-status-badge valid" data-exe-valid="true"><i class="fa-solid fa-circle-check" aria-hidden="true"></i><span>Found: <code>${esc(pathStr)}</code>${verStr}</span></div>`;
+                return `<div id="${prefix}-exe-status" class="ai-path-status-badge valid" data-exe-valid="true"><span class="material-symbols-outlined" aria-hidden="true">check_circle</span><span>Found: <code>${esc(pathStr)}</code>${verStr}</span></div>`;
             }
             const errMsg = st.error || (customVal ? `Executable not found: ${customVal}` : `${meta.label} executable not found on this host.`);
-            return `<div id="${prefix}-exe-status" class="ai-path-status-badge invalid" data-exe-valid="false"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>${esc(errMsg)}</span></div>`;
+            return `<div id="${prefix}-exe-status" class="ai-path-status-badge invalid" data-exe-valid="false"><span class="material-symbols-outlined" aria-hidden="true">warning</span><span>${esc(errMsg)}</span></div>`;
         }
 
         function renderOAuthSection(meta) {
@@ -316,7 +348,7 @@
             const hasSavedEmail = Boolean(acct.email);
             const canSignin = acct.interactive_signin_supported !== false;
             const badgeClass = connected && !expired ? 'signed-in' : 'not-signed-in';
-            const badgeIcon = connected && !expired ? 'fa-circle-check' : 'fa-circle-exclamation';
+            const badgeIcon = connected && !expired ? 'check_circle' : 'error';
             let badgeText = 'Not Connected';
             if (connected && !expired) {
                 badgeText = `Connected as ${esc(acct.email || 'ChatGPT Account')}`;
@@ -329,7 +361,7 @@
             const unavailable = (serverState && serverState.account_unavailable) || [];
             const unavailHtml = unavailable.length
                 ? `<details class="ai-disclosure" id="${prefix}-account-unavailable">
-                    <summary><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Why aren't Claude, Qwen, MiniMax, or Grok listed here?</summary>
+                    <summary><span class="material-symbols-outlined" aria-hidden="true">info</span> Why aren't Claude, Qwen, MiniMax, or Grok listed here?</summary>
                     <ul class="ai-disclosure-list">
                         ${unavailable.map((item) => `
                             <li>
@@ -347,13 +379,13 @@
                     <div class="ai-sso-card">
                         <div class="ai-sso-status">
                             <span id="${prefix}-oauth-badge" class="ai-sso-badge ${badgeClass}" data-connected="${connected ? 'true' : 'false'}">
-                                <i class="fa-solid ${badgeIcon}" aria-hidden="true"></i> ${badgeText}
+                                <span class="material-symbols-outlined" aria-hidden="true">${badgeIcon}</span> ${badgeText}
                             </span>
                             ${!canSignin && acct.interactive_signin_reason ? `<div class="ai-capability-note">${esc(acct.interactive_signin_reason)}</div>` : ''}
                         </div>
                         <div class="ai-sso-actions">
                             <button type="button" id="${prefix}-btn-oauth-connect" class="ai-btn ai-btn-primary" ${(!canSignin || busyAction === 'oauth') ? 'disabled' : ''} ${!canSignin ? 'title="' + esc(acct.interactive_signin_reason || 'Unavailable') + '"' : ''}>
-                                <i class="fa-solid ${busyAction === 'oauth' ? 'fa-spinner fa-spin' : 'fa-arrow-up-right-from-square'}" aria-hidden="true"></i>
+                                <span class="material-symbols-outlined ${busyAction === 'oauth' ? "ms-spin" : ""}" aria-hidden="true">${busyAction === 'oauth' ? 'progress_activity' : 'open_in_new'}</span>
                                 ${(connected || hasSavedEmail) ? 'Reconnect Account' : 'Connect Account'}
                             </button>
                             <button type="button" id="${prefix}-btn-oauth-disconnect" class="ai-btn ai-btn-ghost" ${!(connected || hasSavedEmail) || busyAction === 'oauth' ? 'disabled' : ''}>
@@ -372,7 +404,7 @@
             const filtered = q ? modelsList.filter((m) => m.toLowerCase().includes(q)) : modelsList;
             const searchHtml = modelsList.length > 6
                 ? `<div class="ai-discovered-search">
-                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">search</span>
                     <input type="text" id="${prefix}-discovered-filter" class="ai-mono-input" value="${esc(modelFilterQuery)}" placeholder="Filter ${modelsList.length} discovered models…" autocomplete="off">
                    </div>`
                 : '';
@@ -393,7 +425,7 @@
                 return `
                     <div class="ai-confirm-inline" id="${prefix}-clear-key-confirm">
                         <button type="button" id="${prefix}-btn-clear-key-confirm" class="ai-btn ai-btn-danger" ${busyAction === 'clear_key' ? 'disabled' : ''}>
-                            <i class="fa-solid ${busyAction === 'clear_key' ? 'fa-spinner fa-spin' : 'fa-trash-can'}" aria-hidden="true"></i> Confirm Clear
+                            <span class="material-symbols-outlined ${busyAction === 'clear_key' ? "ms-spin" : ""}" aria-hidden="true">${busyAction === 'clear_key' ? 'progress_activity' : 'delete'}</span> Confirm Clear
                         </button>
                         <button type="button" id="${prefix}-btn-clear-key-cancel" class="ai-btn ai-btn-ghost" ${busyAction === 'clear_key' ? 'disabled' : ''}>Cancel</button>
                     </div>
@@ -418,7 +450,7 @@
                 const activeServerPid = serverState.provider || '';
                 const isActive = activeServerPid === meta.id && savedCfg.saved;
                 const profileChip = isActive
-                    ? '<span class="ai-state-chip active"><i class="fa-solid fa-bolt" aria-hidden="true"></i> Active Profile</span>'
+                    ? '<span class="ai-state-chip active"><span class="material-symbols-outlined" aria-hidden="true">bolt</span> Active Profile</span>'
                     : (savedCfg.saved
                         ? '<span class="ai-state-chip neutral">Saved Profile</span>'
                         : '<span class="ai-state-chip neutral">New Profile</span>');
@@ -433,8 +465,8 @@
                 discBtn.disabled = isDiscovering || !gate.ok;
                 discBtn.title = gate.ok ? 'Fetch available models from this provider' : gate.reason;
                 discBtn.innerHTML = isDiscovering
-                    ? '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Discovering…'
-                    : '<i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Discover Models';
+                    ? '<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Discovering…'
+                    : '<span class="material-symbols-outlined" aria-hidden="true">sync</span> Discover Models';
             }
 
             // 3. Update Save / Test / Discard buttons
@@ -444,16 +476,16 @@
                 saveBtn.disabled = Boolean(busyAction) || (!useMantisAi && isRestricted);
                 saveBtn.classList.toggle('is-dirty', modified && !isSaving);
                 saveBtn.innerHTML = isSaving
-                    ? '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Saving…'
-                    : (modified ? '<i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Save Changes' : '<i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Save Settings');
+                    ? '<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Saving…'
+                    : (modified ? '<span class="material-symbols-outlined" aria-hidden="true">save</span> Save Changes' : '<span class="material-symbols-outlined" aria-hidden="true">save</span> Save Settings');
             }
             const testBtn = container.querySelector(`#${prefix}-btn-test`);
             if (testBtn) {
                 const isTesting = busyAction === 'test';
                 testBtn.disabled = Boolean(busyAction) || (!useMantisAi && isRestricted);
                 testBtn.innerHTML = isTesting
-                    ? '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Testing…'
-                    : '<i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i> Test Connection';
+                    ? '<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Testing…'
+                    : '<span class="material-symbols-outlined" aria-hidden="true">power</span> Test Connection';
             }
             const discardBtn = container.querySelector(`#${prefix}-btn-discard`);
             if (discardBtn) {
@@ -534,10 +566,10 @@
 
                         <div class="ai-category-pills" role="tablist" aria-label="Provider Category">
                             ${categories.map((cat) => {
-                                const icon = CATEGORY_ICONS[cat.id] || 'fa-microchip';
+                                const icon = CATEGORY_ICONS[cat.id] || 'memory';
                                 return `
                                     <button type="button" class="ai-category-pill ${cat.id === activeCategory ? 'active' : ''}" data-category="${esc(cat.id)}" role="tab" aria-selected="${cat.id === activeCategory ? 'true' : 'false'}">
-                                        <i class="fa-solid ${icon}" aria-hidden="true"></i>
+                                        <span class="material-symbols-outlined" aria-hidden="true">${icon}</span>
                                         <span>${esc(cat.label)}</span>
                                     </button>
                                 `;
@@ -546,16 +578,19 @@
 
                         <div class="ai-field">
                             <label for="${prefix}-provider">AI Provider</label>
-                            <select id="${prefix}-provider" class="ai-select">
-                                ${providersInCat.map((p) => {
-                                    const pSaved = getSavedConfig(p.id);
-                                    const tag = p.id === activeServerPid && pSaved.saved ? ' · Active' : (pSaved.saved ? ' · Saved' : '');
-                                    return `<option value="${esc(p.id)}" ${p.id === meta.id ? 'selected' : ''}>${esc(p.label)}${tag}</option>`;
-                                }).join('')}
-                            </select>
+                            <div class="ai-provider-select-row">
+                                ${renderAiProviderLogo(meta.id, meta.label, `${prefix}-provider-logo`)}
+                                <select id="${prefix}-provider" class="ai-select">
+                                    ${providersInCat.map((p) => {
+                                        const pSaved = getSavedConfig(p.id);
+                                        const tag = p.id === activeServerPid && pSaved.saved ? ' · Active' : (pSaved.saved ? ' · Saved' : '');
+                                        return `<option value="${esc(p.id)}" ${p.id === meta.id ? 'selected' : ''}>${esc(p.label)}${tag}</option>`;
+                                    }).join('')}
+                                </select>
+                            </div>
                         </div>
 
-                        ${isRestricted ? `<div class="ai-capability-banner"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i><span>${esc(cap.reason || 'This provider is restricted in the current deployment mode.')}</span></div>` : ''}
+                        ${isRestricted ? `<div class="ai-capability-banner"><span class="material-symbols-outlined" aria-hidden="true">security</span><span>${esc(cap.reason || 'This provider is restricted in the current deployment mode.')}</span></div>` : ''}
                     </div>
 
                     <!-- 2. Connection Configuration -->
@@ -570,7 +605,7 @@
                                 <div class="ai-field" id="${prefix}-endpoint-row">
                                     <div class="ai-label-row">
                                         <label for="${prefix}-endpoint">Endpoint URL</label>
-                                        ${meta.default_endpoint ? `<button type="button" id="${prefix}-btn-default-endpoint" class="ai-inline-action-btn"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Use Official Default</button>` : ''}
+                                        ${meta.default_endpoint ? `<button type="button" id="${prefix}-btn-default-endpoint" class="ai-inline-action-btn"><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> Use Official Default</button>` : ''}
                                     </div>
                                     <input id="${prefix}-endpoint" class="ai-input ai-mono-input" type="text" value="${esc(draft.endpoint)}" placeholder="${esc(meta.default_endpoint || 'https://api.example.com/v1/chat/completions')}" autocomplete="off">
                                 </div>
@@ -582,13 +617,13 @@
                                         <label for="${prefix}-key">
                                             API Key ${meta.api_key_required ? '' : '<span class="ai-optional-tag">(Optional)</span>'}
                                         </label>
-                                        ${savedCfg.api_key_set ? '<span class="ai-inline-meta"><i class="fa-solid fa-lock" aria-hidden="true"></i> Encrypted on server</span>' : ''}
+                                        ${savedCfg.api_key_set ? '<span class="ai-inline-meta"><span class="material-symbols-outlined" aria-hidden="true">lock</span> Encrypted on server</span>' : ''}
                                     </div>
                                     <div class="api-input-wrapper">
                                         <div class="ai-input-with-icon">
                                             <input id="${prefix}-key" class="ai-input ai-mono-input" type="${keyRevealed ? 'text' : 'password'}" value="${esc(draft.api_key)}" placeholder="${savedCfg.api_key_set ? 'Encrypted key stored server-side' : (meta.api_key_required ? 'Enter provider API key (encrypted server-side)' : 'Optional bearer token for authenticated proxy')}" autocomplete="new-password" data-mantis-ai-key="true">
                                             <button type="button" id="${prefix}-btn-toggle-key" class="ai-eye-btn" title="${keyRevealed ? 'Hide API key' : 'Show API key'}" aria-label="Toggle API key visibility" aria-pressed="${keyRevealed ? 'true' : 'false'}">
-                                                <i class="fa-solid ${keyRevealed ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i>
+                                                <span class="material-symbols-outlined" aria-hidden="true">${keyRevealed ? 'visibility_off' : 'visibility'}</span>
                                             </button>
                                         </div>
                                         <span id="${prefix}-clear-key-slot">${renderClearKeyControls(savedCfg)}</span>
@@ -600,11 +635,11 @@
                                 <div class="ai-field" id="${prefix}-cli-row">
                                     <div class="ai-label-row">
                                         <label for="${prefix}-exe-path">CLI Executable Path</label>
-                                        <button type="button" id="${prefix}-btn-detect-exe" class="ai-inline-action-btn"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Auto-Detect</button>
+                                        <button type="button" id="${prefix}-btn-detect-exe" class="ai-inline-action-btn"><span class="material-symbols-outlined" aria-hidden="true">search</span> Auto-Detect</button>
                                     </div>
                                     <div class="ai-path-wrapper">
                                         <input id="${prefix}-exe-path" class="ai-input ai-mono-input" type="text" value="${esc(draft.executable_path)}" placeholder="${esc(meta.detected_executable_path || 'Leave blank to use detected executable on PATH')}" autocomplete="off">
-                                        ${isDesktopWorkstation ? `<button type="button" id="${prefix}-btn-browse-exe" class="ai-btn ai-btn-ghost ai-path-btn"><i class="fa-solid fa-folder-open" aria-hidden="true"></i> Browse…</button>` : ''}
+                                        ${isDesktopWorkstation ? `<button type="button" id="${prefix}-btn-browse-exe" class="ai-btn ai-btn-ghost ai-path-btn"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Browse…</button>` : ''}
                                     </div>
                                     ${renderExecutableStatus(meta, draft)}
                                 </div>
@@ -624,14 +659,14 @@
                         <div class="ai-field">
                             <div class="ai-label-row">
                                 <label for="${prefix}-model">Model Identifier</label>
-                                ${meta.supports_model_discovery ? `<button type="button" id="${prefix}-btn-discover-models" class="ai-inline-action-btn" ${!discGate.ok ? 'disabled' : ''} title="${esc(discGate.ok ? 'Fetch available models from this provider' : discGate.reason)}"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Discover Models</button>` : ''}
+                                ${meta.supports_model_discovery ? `<button type="button" id="${prefix}-btn-discover-models" class="ai-inline-action-btn" ${!discGate.ok ? 'disabled' : ''} title="${esc(discGate.ok ? 'Fetch available models from this provider' : discGate.reason)}"><span class="material-symbols-outlined" aria-hidden="true">sync</span> Discover Models</button>` : ''}
                             </div>
                             <div class="ai-model-wrapper">
                                 <input id="${prefix}-model" class="ai-input ai-mono-input" type="text" value="${esc(draft.model)}" placeholder="${meta.supports_model_discovery ? 'Enter model ID or click Discover Models' : 'Enter model ID (or leave blank for provider default)'}" autocomplete="off">
                                 <div id="${prefix}-discovered-slot">${renderDiscoveredModelsHtml(modelsList, draft.model)}</div>
                                 ${meta.models_url ? `
                                     <div class="ai-model-list-hint">
-                                        Official models catalogue: <a href="${esc(meta.models_url)}" target="_blank" rel="noopener noreferrer">${esc(shortUrlHost(meta.models_url))} <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
+                                        Official models catalogue: <a href="${esc(meta.models_url)}" target="_blank" rel="noopener noreferrer">${esc(shortUrlHost(meta.models_url))} <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span></a>
                                     </div>
                                 ` : `<div class="ai-model-list-hint">Enter the exact model ID exposed by your endpoint.</div>`}
                             </div>
@@ -642,7 +677,7 @@
                     ${showAdvancedLimits ? `
                         <details class="ai-advanced-details" id="${prefix}-advanced-details" ${advancedOpen ? 'open' : ''}>
                             <summary>
-                                <span class="ai-adv-title"><i class="fa-solid fa-sliders" aria-hidden="true"></i> Advanced Parameters</span>
+                                <span class="ai-adv-title"><span class="material-symbols-outlined" aria-hidden="true">tune</span> Advanced Parameters</span>
                                 <span class="ai-adv-meta" id="${prefix}-adv-meta">Timeout ${Number(draft.timeout_seconds) || 30}s · Max ${(Number(draft.max_output_tokens) || 2200).toLocaleString()} tokens</span>
                             </summary>
                             <div class="ai-field-group ai-field-group-narrow ai-adv-body">
@@ -661,7 +696,7 @@
             `;
 
             const feedbackIcon = feedback
-                ? (feedback.kind === 'success' ? 'fa-circle-check' : (feedback.kind === 'error' ? 'fa-circle-xmark' : 'fa-spinner fa-spin'))
+                ? (feedback.kind === 'success' ? 'check_circle' : (feedback.kind === 'error' ? 'cancel' : 'progress_activity'))
                 : '';
 
             const actionsHtml = `
@@ -669,18 +704,18 @@
                     <div class="ai-footer-status" id="${prefix}-footer-status"></div>
                     <div class="ai-settings-actions">
                         <button type="button" id="${prefix}-btn-discard" class="ai-btn ai-btn-ghost" style="display:${modified ? 'inline-flex' : 'none'}">
-                            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Discard Changes
+                            <span class="material-symbols-outlined" aria-hidden="true">undo</span> Discard Changes
                         </button>
                         <button type="button" id="${prefix}-btn-test" class="ai-btn ai-btn-secondary" ${(!useMantisAi && isRestricted) ? 'disabled' : ''}>
-                            <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i> Test Connection
+                            <span class="material-symbols-outlined" aria-hidden="true">power</span> Test Connection
                         </button>
                         ${showSaveButton ? `<button type="button" id="${prefix}-btn-save" class="ai-btn ai-btn-primary ${modified ? 'is-dirty' : ''}" ${(!useMantisAi && isRestricted) ? 'disabled' : ''}>
-                            <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> ${modified ? 'Save Changes' : 'Save Settings'}
+                            <span class="material-symbols-outlined" aria-hidden="true">save</span> ${modified ? 'Save Changes' : 'Save Settings'}
                         </button>` : ''}
                     </div>
                 </div>
                 <div id="${prefix}-action-status" class="ai-status-container ${feedback ? esc(feedback.kind) : ''}" role="status" aria-live="polite" style="${feedback ? '' : 'display:none'}">
-                    ${feedback ? `<i class="fa-solid ${feedbackIcon}" aria-hidden="true"></i><span>${esc(feedback.message)}</span>` : ''}
+                    ${feedback ? `<span class="material-symbols-outlined${feedbackIcon === 'progress_activity' ? ' ms-spin' : ''}" aria-hidden="true">${feedbackIcon}</span><span>${esc(feedback.message)}</span>` : ''}
                 </div>
             `;
 
@@ -700,10 +735,10 @@
             if (!container) return;
             const box = container.querySelector(`#${prefix}-action-status`);
             if (!box) return;
-            const icon = kind === 'success' ? 'fa-circle-check' : (kind === 'error' ? 'fa-circle-xmark' : 'fa-spinner fa-spin');
+            const icon = kind === 'success' ? 'check_circle' : (kind === 'error' ? 'cancel' : 'progress_activity');
             box.className = `ai-status-container ${kind}`;
             box.style.display = 'flex';
-            box.innerHTML = `<i class="fa-solid ${icon}" aria-hidden="true"></i><span>${esc(message)}</span>`;
+            box.innerHTML = `<span class="material-symbols-outlined${icon === 'progress_activity' ? ' ms-spin' : ''}" aria-hidden="true">${icon}</span><span>${esc(message)}</span>`;
         }
 
         function clearFeedback() {
@@ -875,6 +910,7 @@
                 busyAction = null;
                 updateDynamicStates();
                 setFeedback('error', `Connection test failed: ${err.message}`);
+                window.MantisAIGate?.refresh();
             }
         }
 
@@ -1171,8 +1207,8 @@
                     keyEl.type = keyRevealed ? 'text' : 'password';
                     toggleKeyBtn.setAttribute('aria-pressed', keyRevealed ? 'true' : 'false');
                     toggleKeyBtn.title = keyRevealed ? 'Hide API key' : 'Show API key';
-                    const icon = toggleKeyBtn.querySelector('i');
-                    if (icon) icon.className = `fa-solid ${keyRevealed ? 'fa-eye-slash' : 'fa-eye'}`;
+                    const icon = toggleKeyBtn.querySelector('.material-symbols-outlined');
+                    if (icon) icon.textContent = keyRevealed ? 'visibility_off' : 'visibility';
                 });
             }
 

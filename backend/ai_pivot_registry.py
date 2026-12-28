@@ -28,7 +28,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "hash_to_network_iocs",
         "input_type": "hash",
         "description": "Query threat intelligence databases and sandbox detonations for associated C2s and contacted hosts",
-        "preferred_sources": ["virustotal", "threatfox", "triage", "hybrid-analysis", "tip", "alienvault", "urlhaus", "threatminer"],
+        "preferred_sources": ["virustotal", "threatfox", "triage", "hybrid-analysis", "alienvault", "urlhaus"],
         "is_passive": True,
     },
     "hash_to_yara_matches": {
@@ -42,7 +42,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "hash_to_family_context",
         "input_type": "hash",
         "description": "Retrieve malware family labels, signatures, and tags across threat databases",
-        "preferred_sources": ["malwarebazaar", "threatfox", "virustotal", "alienvault", "triage", "hybrid-analysis", "tip", "malware_news"],
+        "preferred_sources": ["malwarebazaar", "threatfox", "virustotal", "alienvault", "triage", "hybrid-analysis", "malware_news"],
         "is_passive": True,
     },
     "hash_to_behavioral_signatures": {
@@ -127,7 +127,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "ip_to_certificates",
         "input_type": "ip",
         "description": "Enumerate TLS/SSL certificates observed on this IP address across scan repositories",
-        "preferred_sources": ["censys", "shodan", "driftnet", "fofa", "validin", "virustotal", "threatminer"],
+        "preferred_sources": ["censys", "shodan", "driftnet", "fofa", "validin", "virustotal"],
         "is_passive": True,
     },
     "ip_to_services_and_ports": {
@@ -148,7 +148,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "ip_to_threat_pulses",
         "input_type": "ip",
         "description": "Extract threat intelligence community pulses, adversary links, and downloaded payload records referencing this IP",
-        "preferred_sources": ["tip", "alienvault", "threatbook", "orkl", "malware_news", "cti_articles", "tweetfeed"],
+        "preferred_sources": ["alienvault", "threatbook", "orkl", "malware_news", "cti_articles", "tweetfeed"],
         "is_passive": True,
     },
 
@@ -209,7 +209,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "threat_actor_to_campaign",
         "input_type": "keyword",
         "description": "Retrieve adversary profile, known aliases, historical campaigns, and shared TTPs",
-        "preferred_sources": ["alienvault", "misp_galaxy", "threat_actor_knowledge", "orkl", "cb", "malware_news", "github", "threatactorusernames"],
+        "preferred_sources": ["alienvault", "misp_galaxy", "threat_actor_knowledge", "orkl", "malware_news", "github", "threatactorusernames"],
         "is_passive": True,
     },
     "threat_actor_to_infrastructure": {
@@ -234,7 +234,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "cve_to_exploits_and_pocs",
         "input_type": "keyword",
         "description": "Identify public Proof-of-Concept (PoC) exploit scripts, GitHub repositories, and weaponization context",
-        "preferred_sources": ["github", "github_repos", "cb", "orkl", "malware_news", "cti_articles"],
+        "preferred_sources": ["github", "github_repos", "orkl", "malware_news", "cti_articles"],
         "is_passive": True,
     },
     "cve_to_wild_exploitation": {
@@ -259,7 +259,7 @@ PIVOT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pivot_type": "ioc_to_social_mentions",
         "input_type": "auto",
         "description": "Monitor real-time infosec community discussions, zero-day chatter, and shared IOC feeds",
-        "preferred_sources": ["tweetfeed", "twitter", "x_monitor", "rss_intel", "malware_news"],
+        "preferred_sources": ["tweetfeed", "x_monitor", "rss_intel", "malware_news"],
         "is_passive": True,
     },
     "ioc_to_threatfox": {

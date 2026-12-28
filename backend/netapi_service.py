@@ -15,7 +15,7 @@ Single source of truth for:
       * Reverse IP lookup:             /api-json/?method=lookup-ip&ip=IP
       * Account & tier limits:         /api-json/?method=me
   - Local SQLite persistence inside `reputation_feeds.db` (shared across Today's Intelligence,
-    IOC Search, Data Feeds, Vulnerability Intelligence, Malware & Tools, Infra Pivot/Search,
+    IOC Search, Data Feeds, Vulnerability Intelligence, Malware & Tools, Infra Search,
     MANTIS AI, and TI Case Manager) with atomic sync, deduplication, and last-known-good safety.
 
 Attribution: NetAPI / NetAPI Nightwatch (https://netapi.com) — CC BY 4.0.
@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS netapi_cve_index (
     PRIMARY KEY (cve, ip, threat_type)
 );
 CREATE INDEX IF NOT EXISTS idx_netapi_cve_lookup ON netapi_cve_index(cve, last_seen);
+CREATE INDEX IF NOT EXISTS idx_netapi_cve_ip ON netapi_cve_index(ip);
 
 CREATE TABLE IF NOT EXISTS netapi_domains (
     domain TEXT PRIMARY KEY,
@@ -285,22 +286,47 @@ def _later_ts(a: str, b: str) -> str:
     return max(a, b)
 
 
-def _token_fingerprint(token: str) -> str:
-    clean = (token or "").strip()
-    if not clean:
-        return "anon"
-    return hashlib.sha256(clean.encode("utf-8")).hexdigest()[:12]
+def _owner(token: str) -> str:
+    """Whose answers these are: token and analyst, neither readable."""
+    from intel_query import _key_owner
+    return _key_owner(token or "")
 
 
 def resolve_netapi_token(explicit_token: str = "") -> str:
-    """Resolve optional NetAPI token from explicit param or server env vars."""
-    if (explicit_token or "").strip():
-        return explicit_token.strip()
-    for env_name in ("NETAPI_API_KEY", "MANTIS_NETAPI_KEY", "IOCINTEL_NETAPI_KEY"):
-        val = (os.environ.get(env_name) or "").strip()
-        if val:
-            return val
-    return ""
+    """The token of the analyst, or the token of the server when analysts may use it (MANTIS_NETAPI_SHARED_KEY on a Team Server)."""
+    from intel_query import provider_server_key
+    return (explicit_token or "").strip() or provider_server_key("netapi")
+
+
+def _feed_token() -> str:
+    """The token of the server for its own feed downloads. No analyst takes part in them."""
+    return next(((os.environ.get(name) or "").strip() for name in ("NETAPI_API_KEY", "MANTIS_NETAPI_KEY", "IOCINTEL_NETAPI_KEY") if (os.environ.get(name) or "").strip()), "")
+
+
+_MOST_BYTES, _MOST_SECONDS, _MOST_CACHED = 5 * 1024 * 1024, 40, 2048
+
+
+class _TooLarge(Exception):
+    pass
+
+
+def _read_json(resp: requests.Response) -> Optional[Dict[str, Any]]:
+    """The body as an object, or None. Reading stops at a size and a time."""
+    body, until = bytearray(), time.monotonic() + _MOST_SECONDS
+    try:
+        for chunk in resp.iter_content(65536):
+            body.extend(chunk)
+            if len(body) > _MOST_BYTES:
+                raise _TooLarge()
+            if time.monotonic() > until:
+                raise requests.exceptions.Timeout()
+    finally:
+        resp.close()
+    try:
+        parsed = json.loads(bytes(body))
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _is_valid_ipv4(value: str) -> bool:
@@ -415,11 +441,12 @@ def _http_get_json(
     timeout: int = 15,
     cache_ttl: int = 300,
     max_retries: int = 2,
+    valid: Optional[Callable[[Dict[str, Any]], bool]] = None,
 ) -> Dict[str, Any]:
     """Perform a GET against NetAPI JSON endpoints with caching, single-flight, and normalized errors."""
     clean_params = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
     tok = resolve_netapi_token(token)
-    cache_key = f"json|{path}|{urlencode(sorted(clean_params.items()))}|{_token_fingerprint(tok)}"
+    cache_key = f"json|{path}|{urlencode(sorted(clean_params.items()))}|{_owner(tok)}"
 
     # Check TTL cache first
     if cache_ttl > 0:
@@ -460,7 +487,11 @@ def _http_get_json(
         for attempt in range(max_retries + 1):
             _wait_rate_slot()
             try:
-                resp = _HTTP_SESSION.get(url, params=clean_params, headers=headers, timeout=timeout, verify=True)
+                resp = _HTTP_SESSION.get(url, params=clean_params, headers=headers, timeout=timeout, verify=True, stream=True)
+                parsed = _read_json(resp)
+            except _TooLarge:
+                result = {"ok": False, "status": "provider_unavailable", "http_status": 0, "error_code": "too_large", "error": "NetAPI sent an answer that is larger than MANTIS reads. Its records are unknown."}
+                break
             except requests.exceptions.Timeout:
                 if attempt < max_retries:
                     time.sleep(0.5 * (attempt + 1))
@@ -469,10 +500,11 @@ def _http_get_json(
                     "ok": False,
                     "status": "provider_unavailable",
                     "http_status": 0,
-                    "error": "NetAPI request timed out.",
+                    "error_code": "timeout",
+                    "error": "NetAPI request timed out. Its records are unknown.",
                 }
                 break
-            except requests.exceptions.RequestException as exc:
+            except requests.exceptions.RequestException:
                 if attempt < max_retries:
                     time.sleep(0.5 * (attempt + 1))
                     continue
@@ -480,26 +512,21 @@ def _http_get_json(
                     "ok": False,
                     "status": "provider_unavailable",
                     "http_status": 0,
-                    "error": f"NetAPI network error: {exc}",
+                    "error_code": "network",
+                    "error": "NetAPI could not be reached.",
                 }
                 break
 
             code = resp.status_code
-            parsed: Optional[Dict[str, Any]] = None
-            try:
-                raw_json = resp.json()
-                if isinstance(raw_json, dict):
-                    parsed = raw_json
-            except ValueError:
-                parsed = None
 
             if code == 200:
-                if parsed is None:
+                if parsed is None or valid and not valid(parsed):
                     result = {
                         "ok": False,
                         "status": "provider_unavailable",
                         "http_status": 200,
-                        "error": "NetAPI returned malformed JSON.",
+                        "error_code": "provider",
+                        "error": "NetAPI sent an answer in an unexpected form. Its records are unknown.",
                     }
                 else:
                     result = {
@@ -515,8 +542,10 @@ def _http_get_json(
             err_obj = (parsed or {}).get("error") if isinstance(parsed, dict) else None
             err_code = str(err_obj.get("code") or "") if isinstance(err_obj, dict) else ""
             err_msg = str(err_obj.get("message") or "").strip() if isinstance(err_obj, dict) else ""
-            if not err_msg:
-                err_msg = (resp.text or f"HTTP {code}").strip()[:300]
+            # A message of the provider can quote the request, so it is shortened and never holds the token.
+            err_msg = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", err_msg.replace(tok, "[removed]") if tok else err_msg)).strip()[:200]
+            meaning = {401: "did not accept the API token", 402: "has no balance left for this request, quota exceeded", 403: "denied access. The token or its plan does not cover this request", 429: "rate limit exceeded"}.get(code, "answered with an error")
+            err_msg = f"NetAPI {meaning} (HTTP {code}).{f' NetAPI answered: {err_msg}' if err_msg else ''}"
 
             if code == 400:
                 result = {
@@ -593,11 +622,13 @@ def _http_get_json(
         # Cache successful responses (never cache 429/5xx/network errors)
         if cache_ttl > 0 and result.get("ok"):
             with _CACHE_LOCK:
-                if len(_RESPONSE_CACHE) > 2048:
-                    now_m = time.monotonic()
-                    expired_keys = [k for k, (exp, _) in _RESPONSE_CACHE.items() if exp <= now_m]
-                    for k in expired_keys[:512]:
+                now_m = time.monotonic()
+                if len(_RESPONSE_CACHE) >= _MOST_CACHED:
+                    for k in [k for k, (exp, _) in _RESPONSE_CACHE.items() if exp <= now_m]:
                         _RESPONSE_CACHE.pop(k, None)
+                    while len(_RESPONSE_CACHE) >= _MOST_CACHED:
+                        _RESPONSE_CACHE.pop(next(iter(_RESPONSE_CACHE)))
+                result["collected_at"] = _utc_iso()
                 _RESPONSE_CACHE[cache_key] = (time.monotonic() + cache_ttl, dict(result))
         return result
     finally:
@@ -634,7 +665,7 @@ def _stream_lines_bounded(
     a timed-out or truncated stream is NEVER treated as a complete snapshot.
     """
     headers = {"User-Agent": NETAPI_USER_AGENT}
-    tok = resolve_netapi_token(token)
+    tok = (token or "").strip() or _feed_token()
     if tok:
         headers["Authorization"] = f"Bearer {tok}"
 
@@ -1582,12 +1613,13 @@ def compromised_check(value: str, *, token: str = "") -> Dict[str, Any]:
     clean = (value or "").strip()
     if not clean:
         return {"ok": False, "status": "invalid_query", "error": "Value is required."}
-    res = _http_get_json("/api-json/", {"method": "compromised-check", "value": clean}, token=token, cache_ttl=300)
+    res = _http_get_json("/api-json/", {"method": "compromised-check", "value": clean}, token=token, cache_ttl=300, valid=lambda d: isinstance(d.get("listed_now"), bool))
     if not res.get("ok"):
         return res
     data = res.get("data") or {}
-    listed_now = bool(data.get("listed_now"))
-    listed_ever = bool(data.get("listed_ever"))
+    if not isinstance(data.get("listed_now"), bool) or not isinstance(data.get("listed_ever", False), bool):
+        return {"ok": False, "status": "provider_unavailable", "error_code": "provider", "error": "NetAPI sent an answer in an unexpected form. The listing is unknown."}
+    listed_now, listed_ever = data["listed_now"], bool(data.get("listed_ever"))
     matched_value = data.get("matched_value") or ""
     if listed_now:
         match_status = "matched"
@@ -1599,6 +1631,7 @@ def compromised_check(value: str, *, token: str = "") -> Dict[str, Any]:
         "ok": True,
         "status": match_status,
         "cached": bool(res.get("cached")),
+        "collected_at": res.get("collected_at") or "",
         "value": data.get("value") or clean,
         "type": data.get("type") or "",
         "listed_now": listed_now,
@@ -1636,7 +1669,9 @@ def search_new_domains(
             "ok": False,
             "status": "invalid_query",
             "error_code": "query_too_short",
-            "error": "NetAPI newly registered domain search requires a keyword of at least 4 characters.",
+            "error": "NetAPI searches new domains for keywords of at least 4 characters.",
+            "lookup_status": "not_applicable",
+            "note": "NetAPI searches new domains for keywords of at least 4 characters.",
             "query": q,
             "results": [],
             "count": 0,
@@ -1656,7 +1691,7 @@ def search_new_domains(
     if clean_tld:
         params["tld"] = clean_tld
 
-    res = _http_get_json("/api-json/", params, token=token, cache_ttl=300)
+    res = _http_get_json("/api-json/", params, token=token, cache_ttl=300, valid=lambda d: isinstance(d.get("results"), list))
     if not res.get("ok"):
         return {
             "ok": False,
@@ -1670,7 +1705,9 @@ def search_new_domains(
             "count": 0,
         }
     data = res.get("data") or {}
-    raw_results = data.get("results") if isinstance(data.get("results"), list) else []
+    raw_results = data.get("results")
+    if not isinstance(raw_results, list):
+        return {"ok": False, "status": "provider_unavailable", "error_code": "provider", "error": "NetAPI sent an answer in an unexpected form. Its records are unknown.", "query": q, "results": [], "count": 0}
     normalized = []
     for item in raw_results:
         if not isinstance(item, dict):
@@ -1697,6 +1734,8 @@ def search_new_domains(
         "count": len(normalized),
         "truncated": bool(data.get("truncated")),
         "results": normalized,
+        "collected_at": res.get("collected_at") or "",
+        **({} if normalized else {"lookup_status": "no_records", "note": f"NetAPI has no domain with this keyword that was registered in the last {clamped_days} days."}),
         "classification": "newly_registered_lead",
         "disclaimer": "Results are newly registered domain leads, not confirmed phishing or malicious domains.",
         "attribution": NETAPI_ATTRIBUTION,
@@ -1719,7 +1758,7 @@ def compromised_zone(tld: str, *, limit: int = 200, token: str = "") -> Dict[str
         if dom:
             domains.append(dom)
 
-    res = _stream_lines_bounded(url, token=token, max_seconds=20, max_bytes=10 * 1024 * 1024, max_lines=clamped + 50, on_line=_on_line)
+    res = _stream_lines_bounded(url, token=resolve_netapi_token(token), max_seconds=20, max_bytes=10 * 1024 * 1024, max_lines=clamped + 50, on_line=_on_line)
     if not res.get("ok") and not domains:
         return {"ok": False, "status": "provider_unavailable", "error": res.get("error", "Zone fetch failed."), "tld": clean_tld, "domains": []}
     return {
@@ -1743,9 +1782,9 @@ def lookup_domain(domain: str, *, token: str = "") -> Dict[str, Any]:
         return {
             "ok": False,
             "status": "auth_required",
-            "error": "NetAPI API token required for domain enrichment (free account provides 50 lookups/day).",
+            "error": "NetAPI was not queried, because no token is set. A free account has 50 lookups a day.",
         }
-    res = _http_get_json("/api-json/", {"method": "lookup-domain", "domain": clean}, token=tok, cache_ttl=900)
+    res = _http_get_json("/api-json/", {"method": "lookup-domain", "domain": clean}, token=tok, cache_ttl=900, max_retries=0)
     if not res.get("ok"):
         return res
     data = res.get("data") or {}
@@ -1797,7 +1836,7 @@ def lookup_ip(ip: str, *, token: str = "", limit: int = 100, page: int = 1) -> D
         return {
             "ok": False,
             "status": "auth_required",
-            "error": "NetAPI API token required for reverse IP lookup (free account provides 50 lookups/day).",
+            "error": "NetAPI was not queried, because no token is set. A free account has 50 lookups a day.",
         }
     params = {
         "method": "lookup-ip",
@@ -1805,7 +1844,7 @@ def lookup_ip(ip: str, *, token: str = "", limit: int = 100, page: int = 1) -> D
         "limit": max(1, min(int(limit or 100), 1000)),
         "page": max(1, int(page or 1)),
     }
-    res = _http_get_json("/api-json/", params, token=tok, cache_ttl=900)
+    res = _http_get_json("/api-json/", params, token=tok, cache_ttl=900, max_retries=0)
     if not res.get("ok"):
         return res
     data = res.get("data") or {}
@@ -1879,8 +1918,6 @@ def account_me(token: str = "") -> Dict[str, Any]:
         "ok": True,
         "authenticated": True,
         "status": "connected",
-        "email": data.get("email") or "",
-        "registered_on": data.get("registered_on") or "",
         "tier": data.get("tier") or "free",
         "plan": data.get("plan"),
         "auth": data.get("auth") or "api_token",
@@ -1989,7 +2026,28 @@ def get_top1m_rank(domain: str, db_path: str = "") -> Optional[int]:
 # Composite IOC Enrichment Builders (IPv4, Domain, URL, Keyword)
 # ---------------------------------------------------------------------------
 
-def enrich_ip(ip: str, *, token: str = "", include_auth: bool = True, db_path: str = "") -> Dict[str, Any]:
+def _feed_state(db_path: str, *feed_ids: str) -> Dict[str, Any]:
+    """How current the local copies are, for an analyst who reads "not listed"."""
+    feeds, now = get_sync_status(db_path)["feeds"], _utc_now()
+    out = {}
+    for name, feed_id in zip(("active", "historical"), feed_ids):
+        meta = feeds[feed_id]
+        last = _parse_iso(meta["last_succeeded"])
+        state = "never" if not last else "stale" if (now - last).total_seconds() > 2 * meta["interval_seconds"] else "current"
+        out[name] = {"state": state, "last_synced": meta["last_succeeded"], "feed_updated_at": meta["feed_updated_at"], "records": meta["indicator_count"], "partial": meta["partial"], "last_attempt_failed": bool(meta["error"])}
+    return out
+
+
+def _with_state(out: Dict[str, Any], live: Dict[str, Any]) -> Dict[str, Any]:
+    """Says when nothing is listed and when nothing is known. A local copy alone cannot show that a value is not listed."""
+    if out["listed_now"] or out["listed_ever"]:
+        return out
+    if not live.get("ok"):
+        return {**out, "error": live.get("error") or "NetAPI did not answer.", "error_code": live.get("error_code") or "provider", **({"retry_after": live["retry_after"]} if live.get("retry_after") else {})}
+    return {**out, "lookup_status": "no_records", "note": f"Not listed by NetAPI. Its lists hold {'attackers seen by honeypots in the last 30 days' if out['indicator_type'] == 'ip' else 'known compromised domains'}. This does not show that the indicator is benign."}
+
+
+def enrich_ip(ip: str, *, token: str = "", db_path: str = "") -> Dict[str, Any]:
     """Combine free `compromised-check` + local cached honeypot telemetry + optional `lookup-ip`."""
     clean = (ip or "").strip()
     if not _is_valid_ipv4(clean):
@@ -1998,7 +2056,9 @@ def enrich_ip(ip: str, *, token: str = "", include_auth: bool = True, db_path: s
             "indicator_type": "ip",
             "value": clean,
             "status": "invalid_query",
-            "error": "NetAPI supports IPv4 addresses only (IPv6 is not supported).",
+            "error": "NetAPI supports IPv4 addresses only.",
+            "lookup_status": "not_applicable",
+            "note": "NetAPI supports IPv4 addresses only.",
             "attribution": NETAPI_ATTRIBUTION,
         }
 
@@ -2023,34 +2083,7 @@ def enrich_ip(ip: str, *, token: str = "", include_auth: bool = True, db_path: s
     else:
         status = "no_match"
 
-    # Optional authenticated reverse IP lookup
-    tok = resolve_netapi_token(token)
-    reverse_ip: Dict[str, Any] = {"available": False, "auth_required": not bool(tok), "domains": [], "total": 0}
-    if include_auth and tok:
-        rip = lookup_ip(clean, token=tok, limit=100, page=1)
-        if rip.get("ok"):
-            reverse_ip = {
-                "available": True,
-                "auth_required": False,
-                "status": rip.get("status"),
-                "total": rip.get("total", 0),
-                "domains": rip.get("domains", []),
-                "page": rip.get("page", 1),
-                "pages": rip.get("pages", 0),
-                "order": rip.get("order", ""),
-                "note": "Co-hosted domains on a shared IP are passive hosting context, not proof of shared ownership or malice.",
-            }
-        else:
-            reverse_ip = {
-                "available": False,
-                "auth_required": rip.get("status") == "auth_required",
-                "status": rip.get("status"),
-                "error": rip.get("error", ""),
-                "domains": [],
-                "total": 0,
-            }
-
-    return {
+    return _with_state({
         "provider": "netapi",
         "indicator_type": "ip",
         "value": clean,
@@ -2077,14 +2110,16 @@ def enrich_ip(ip: str, *, token: str = "", include_auth: bool = True, db_path: s
         "cached_feed_hit": bool(cached),
         "live_check_ok": bool(live.get("ok")),
         "live_check_error": "" if live.get("ok") else (live.get("error") or ""),
-        "reverse_ip": reverse_ip,
+        "collected_at": live.get("collected_at") or _utc_iso(),
+        "cached": bool(live.get("cached")),
+        "feed": _feed_state(db_path, FEED_IP_ACTIVE, FEED_IP_HISTORICAL),
         "context_note": "NetAPI Nightwatch reports honeypot attack observations (last 48h active / 30d historical), not confirmed C2 or compromise attribution.",
         "attribution": NETAPI_ATTRIBUTION,
         "reference_url": NETAPI_COMPROMISED_IPS_URL,
-    }
+    }, live)
 
 
-def enrich_domain(domain: str, *, token: str = "", include_auth: bool = True, db_path: str = "") -> Dict[str, Any]:
+def enrich_domain(domain: str, *, token: str = "", db_path: str = "") -> Dict[str, Any]:
     """Combine free `compromised-check` + local `netapi_domains`/`netapi_top1m` + optional `lookup-domain`."""
     clean = _normalize_domain(domain)
     if not clean:
@@ -2119,41 +2154,7 @@ def enrich_domain(domain: str, *, token: str = "", include_auth: bool = True, db
     else:
         status = "no_match"
 
-    # Optional authenticated domain enrichment
-    tok = resolve_netapi_token(token)
-    enrichment: Dict[str, Any] = {"available": False, "auth_required": not bool(tok)}
-    if include_auth and tok:
-        ld = lookup_domain(clean, token=tok)
-        if ld.get("ok") and ld.get("found"):
-            enrichment = {
-                "available": True,
-                "auth_required": False,
-                "nameservers": ld.get("nameservers") or [],
-                "dns_provider": ld.get("dns_provider"),
-                "hostname": ld.get("hostname") or "",
-                "hosting_ip": ld.get("ip") or "",
-                "hosting_country": ld.get("ip_country") or "",
-                "asn": ld.get("asn") or 0,
-                "as_name": ld.get("as_name") or "",
-                "registrar": ld.get("registrar"),
-                "registered_on": ld.get("registered_on") or "",
-                "expires_on": ld.get("expires_on") or "",
-                "whois_checked_on": ld.get("whois_checked_on") or "",
-                "last_seen": ld.get("last_seen") or "",
-                "co_hosted_domain_count": ld.get("co_hosted_domain_count"),
-                "top1m_rank": ld.get("top1m_rank"),
-            }
-        else:
-            enrichment = {
-                "available": False,
-                "auth_required": ld.get("status") == "auth_required",
-                "status": ld.get("status"),
-                "error": ld.get("error") or ld.get("note") or "",
-            }
-
-    top1m_rank = enrichment.get("top1m_rank") if enrichment.get("available") else local_rank
-
-    return {
+    return _with_state({
         "provider": "netapi",
         "indicator_type": "domain",
         "value": clean,
@@ -2171,22 +2172,24 @@ def enrich_domain(domain: str, *, token: str = "", include_auth: bool = True, db
         "is_related_phishing": threat_type == "related-phishing",
         "evidence": evidence,
         "block_reason": live.get("block_reason") or "",
-        "registrar": live.get("registrar") or enrichment.get("registrar"),
+        "registrar": live.get("registrar"),
         "first_seen": _earlier_ts((cached or {}).get("first_seen", ""), live.get("first_seen", "")),
         "last_seen": _later_ts((cached or {}).get("last_seen", ""), live.get("last_seen", "")),
-        "top1m_rank": top1m_rank,
-        "top1m_note": "Top 1M ranking is popularity context only, not proof that a domain is benign." if top1m_rank else "",
-        "enrichment": enrichment,
+        "top1m_rank": local_rank,
+        "top1m_note": "Top 1M ranking is popularity context only, not proof that a domain is benign." if local_rank else "",
+        "collected_at": live.get("collected_at") or _utc_iso(),
+        "cached": bool(live.get("cached")),
+        "feed": _feed_state(db_path, FEED_DOMAINS_ACTIVE, FEED_DOMAINS_HISTORICAL),
         "cached_feed_hit": bool(cached),
         "live_check_ok": bool(live.get("ok")),
         "live_check_error": "" if live.get("ok") else (live.get("error") or ""),
         "note": live.get("note") or "",
         "attribution": NETAPI_ATTRIBUTION,
         "reference_url": NETAPI_COMPROMISED_DOMAINS_URL,
-    }
+    }, live)
 
 
-def enrich_url(url: str, *, token: str = "", include_auth: bool = True, db_path: str = "") -> Dict[str, Any]:
+def enrich_url(url: str, *, token: str = "", db_path: str = "") -> Dict[str, Any]:
     """Normalize URL, extract host, and run NetAPI host/domain reputation check."""
     raw = (url or "").strip()
     parsed = urlparse(raw if "://" in raw else f"http://{raw}")
@@ -2201,9 +2204,11 @@ def enrich_url(url: str, *, token: str = "", include_auth: bool = True, db_path:
             "attribution": NETAPI_ATTRIBUTION,
         }
     if _is_valid_ipv4(host):
-        res = enrich_ip(host, token=token, include_auth=include_auth, db_path=db_path)
+        res = enrich_ip(host, token=token, db_path=db_path)
     else:
-        res = enrich_domain(host, token=token, include_auth=include_auth, db_path=db_path)
+        res = enrich_domain(host, token=token, db_path=db_path)
+    if res["status"] == "invalid_query":
+        return {**res, "indicator_type": "url", "submitted_url": raw}
     res["indicator_type"] = "url"
     res["submitted_url"] = raw
     res["extracted_host"] = host
@@ -2763,20 +2768,39 @@ def get_malware_honeypot_activity(
 # TI Case Manager / IOC Registry Bulk Local Feed Matcher
 # ---------------------------------------------------------------------------
 
+def _cached_keys(table: str, column: str, values: Iterable[str], db_path: str) -> set:
+    """Which of the values are in a saved feed table. One connection for all of them."""
+    wanted, found = list(values), set()
+    conn = _db_connect(db_path)
+    try:
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start:start + 500]
+            found.update(row[0] for row in conn.execute(f"SELECT {column} FROM {table} WHERE {column} IN ({','.join('?' * len(chunk))})", chunk))
+    finally:
+        conn.close()
+    return found
+
+
 def bulk_match_iocs(iocs: Iterable[Dict[str, Any]], *, db_path: str = "") -> Dict[str, Any]:
     """Match a list of IOCs (`[{type, value}]`) against locally cached NetAPI feeds without network I/O."""
     matches: List[Dict[str, Any]] = []
     checked = 0
+    iocs = [item for item in iocs if isinstance(item, dict)]
+    values = {str(item.get("value") or "").strip() for item in iocs}
+    known_ips = _cached_keys("netapi_ips", "ip", {value for value in values if _is_valid_ipv4(value)}, db_path)
+    parents: Dict[str, List[str]] = {}
+    for name in {_normalize_domain(value) for value in values if value} - {""}:
+        parts = name.split(".")
+        parents[name] = [".".join(parts[i:]) for i in range(len(parts) - 1)]
+    known_domains = _cached_keys("netapi_domains", "domain", {name for names in parents.values() for name in names}, db_path)
     for item in iocs:
-        if not isinstance(item, dict):
-            continue
         itype = str(item.get("type") or item.get("ioc_type") or "").strip().lower()
         val = str(item.get("value") or "").strip()
         if not val:
             continue
         checked += 1
         if itype in ("ip", "ipv4") or _is_valid_ipv4(val):
-            hit = get_cached_ip(val, db_path=db_path)
+            hit = get_cached_ip(val, db_path=db_path) if val in known_ips else None
             if hit:
                 threats = hit.get("threats") or []
                 matches.append({
@@ -2800,7 +2824,7 @@ def bulk_match_iocs(iocs: Iterable[Dict[str, Any]], *, db_path: str = "") -> Dic
                 })
         elif itype in ("domain", "url", "hostname"):
             dom = _normalize_domain(val)
-            if dom:
+            if dom and known_domains.intersection(parents.get(dom, ())):
                 hit = get_cached_domain(dom, db_path=db_path)
                 if hit:
                     matches.append({

@@ -35,12 +35,11 @@ body.mantis-workstation-mode [data-settings-section="deployment"] {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 24px;
-    background: linear-gradient(135deg, rgba(20, 25, 38, 0.95), rgba(15, 18, 28, 0.95));
+    padding: 18px 20px;
+    background: #111725;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 12px;
-    margin-bottom: 24px;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+    border-radius: 10px;
+    margin-bottom: 20px;
 }
 
 .deploy-hero-title {

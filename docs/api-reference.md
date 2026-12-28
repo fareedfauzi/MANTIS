@@ -25,17 +25,49 @@ FastAPI generates interactive docs at `/docs` (Swagger UI) and the schema at `/o
 | --- | --- | --- |
 | IOC lookup and feeds | [IOC Search](ioc-search.md) | `/api/query`, `/api/feeds` |
 | MANTIS AI | [MANTIS AI](mantis-ai.md) | `/api/ai`, `/api/ai/case` |
-| Infrastructure | [Infrastructure Hunting](infrastructure-hunting.md) | `/api/infra-hunts`, `/api/infra-pivoting`, `/api/exposure-monitor` |
-| Threat intelligence | [Threat Intelligence](threat-intelligence.md) | `/api/todays-intelligence`, `/api/ransomware-monitor`, `/api/cti`, `/api/intel-reports`, `/api/poc`, `/api/osv` |
-| Threat knowledge | [Threat Knowledge](threat-knowledge.md) | `/api/misp-galaxy`, `/api/ktip`, `/api/vt/hunting`, `/api/malware-db` |
+| Infrastructure | [Infrastructure Hunting](infrastructure-hunting.md) | `/api/infra-hunts`, `/api/exposure-monitor` |
+| Threat intelligence | [Threat Intelligence](threat-intelligence.md) | `/api/todays-intelligence`, `/api/ransomware-monitor`, `/api/cti`, `/api/intel-reports`, `/api/poc`, `/api/osv`, `/api/aof-intelligence` |
+| Threat knowledge | [Threat Knowledge](threat-knowledge.md) | `/api/knowledge`, `/api/misp-galaxy`, `/api/ktip`, `/api/vt/hunting`, `/api/malware-db` |
 | Sigma | [Sigma Rules](sigma-rules.md) | `/api/sigma` |
 | YARA | [YARA](yara.md) | `/api/yara`, `/api/ai/yara` |
 | Similarity | [Similarity](similarity.md) | `/api/similarity` |
+| Enterprise Threat Intelligence | CrowdStrike, Recorded Future and Google Threat Intelligence | `/api/enterprise` |
 | Monitoring | [Monitoring](monitoring.md) | `/api/x-monitor`, `/api/breach-watcher`, `/api/credential-stealer` |
 | Telegram | [Telegram Toolkit](telegram-toolkit.md) | `/api/tg` |
 | Binary analysis | [AI Binary Analysis Lab](ai_binary_lab.md) | `/api/binary-lab` |
-| VirusTotal | [VT Samples Downloader](vt_bulk_downloader.md) | `/api/vt` |
+| Sample Downloader | [Sample Downloader](vt_bulk_downloader.md) | `/api/samples`, `/api/vt/download` |
 | Settings and users | [Getting Started](getting-started.md) | `/api/auth/users`, `/api/ai/settings`, `/api/config` |
+
+### C2 Hunting Catalog
+
+The catalog exposes authenticated framework profiles at `GET /api/infra-hunts/playbooks/frameworks` and `GET /api/infra-hunts/playbooks/frameworks/{slug}`.
+
+### Exposure Management
+
+All paths start with `/api/aem`. A profile that you may not open answers with 404.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET, POST /orgs`, `GET, PUT, DELETE /orgs/{id}` | Organization profiles. |
+| `GET /orgs/{id}/overview`, `/audit` | Summary and log of changes. |
+| `/orgs/{id}/assets`, `/technologies` | Inventory, with `/assets/export.csv`. |
+| `GET, POST /orgs/{id}/imports` | Import of inventory, Nuclei, Nmap and SARIF files. |
+| `/orgs/{id}/applicability` | Evaluated CVEs, with `/evaluate` and `/vex.json`. |
+| `/orgs/{id}/findings`, `/relevance` | Findings and relevant threats, with `/relevance/run`. |
+| `GET, POST /catalog` | Assessment library. Loading it is for administrators. |
+
+### Case Manager
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/ti/cases`, `/cases/stats`, `/cases/{id}/overview` | Case list with search, status, tags and sorting, statistics, and one case. |
+| `GET /api/ti/cases/{id}/iocs`, `/evidence`, `/samples`, `/activity` | The parts of one case. |
+| `POST /api/ti/add` | Add indicators, evidence, samples, an analysis or a visualization to an existing or new case, all or none. |
+| `POST /api/ti/iocs/import` | Bulk import. `preview=true` checks the entries without saving. |
+| `POST /api/ti/iocs/inspect` | Detected type, canonical value and an existing match of one indicator. |
+| `GET /api/ti/iocs/normalization-conflicts` | Older indicators that are now read as the same value. Nothing is merged. |
+| `POST /api/ti/cases/{id}/report` | Markdown report of the selected sections. |
+| `GET /api/ti/cases/{id}/iocs/export`, `/iocs/export` | CSV or JSON. |
 
 ## Example
 

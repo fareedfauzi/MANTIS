@@ -935,7 +935,7 @@ def deploy_workspace_tools(target_dir: str | Path) -> list[str]:
     ]
     candidates_stage_dump = [
         Path(__file__).parent.parent / "scripts" / "dump_ai_workspace.py",
-        Path(r"c:\Work\RESEARCH_AREA\dump_ai_workspace.py"),
+        Path(__file__).parent.parent / "omni_runtime" / "scripts" / "dump_ai_workspace.py",
     ]
     candidates_ida_finder = [
         Path(__file__).parent.parent / "scripts" / "find_ida.py",

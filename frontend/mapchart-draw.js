@@ -260,7 +260,7 @@
 
     function saveToStorage() {
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            const snapshot = {
                 title: state.title,
                 theme: state.theme,
                 region: state.region,
@@ -274,15 +274,24 @@
                 labelFontStyle: state.labelFontStyle,
                 labelCase: state.labelCase,
                 targetingData: state.targetingData
-            }));
+            };
+            if (window.MantisStudio && typeof window.MantisStudio.writeLocalDraft === 'function') {
+                window.MantisStudio.writeLocalDraft(STORAGE_KEY, snapshot);
+            } else {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+            }
+            if (window.MantisStudio && typeof window.MantisStudio.scheduleAutosave === 'function') {
+                window.MantisStudio.scheduleAutosave('mapchart');
+            }
         } catch (e) { /* ignore */ }
     }
 
     function loadFromStorage() {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
-            if (!raw) return false;
-            const parsed = JSON.parse(raw);
+            const parsed = (window.MantisStudio && typeof window.MantisStudio.readLocalDraft === 'function')
+                ? window.MantisStudio.readLocalDraft(STORAGE_KEY)
+                : JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+            if (!parsed) return false;
             if (parsed && parsed.targetingData) {
                 state.title = parsed.title || PREBUILT_TEMPLATES['ransomware-surge'].title;
                 state.theme = parsed.theme || 'crimson-threat';
@@ -364,17 +373,23 @@
         });
         return worldMapLoadPromise;
     }
+    window.ensureWorldMapData = ensureWorldMapData;
 
     function initMapChartStudio() {
         const pane = document.getElementById('mapchart-draw-pane');
         if (!pane) return;
 
+        if (pane.dataset.mapMounted === '1') {
+            setTimeout(fitToScreen, 60);
+            return;
+        }
+
         if (!(window.WORLD_MAP_DATA && Array.isArray(window.WORLD_MAP_DATA.locations))) {
-            pane.innerHTML = '<div style="padding:48px;text-align:center;color:#94a3b8;font-size:0.9rem;"><i class="fa-solid fa-circle-notch mantis-spin" style="margin-right:8px;"></i>Loading world map geometry...</div>';
+            pane.innerHTML = '<div style="padding:48px;text-align:center;color:#94a3b8;font-size:0.9rem;"><span class="material-symbols-outlined ms-spin" style="margin-right:8px;" aria-hidden="true">progress_activity</span>Loading world map geometry...</div>';
             ensureWorldMapData()
                 .then(() => initMapChartStudio())
                 .catch((err) => {
-                    pane.innerHTML = `<div style="padding:48px;text-align:center;color:#f87171;">${err.message || 'Could not load world map data.'}</div>`;
+                    pane.innerHTML = `<div style="padding:48px;text-align:center;color:#f87171;">${esc(err && err.message ? err.message : 'Could not load world map data.')}</div>`;
                 });
             return;
         }
@@ -394,7 +409,36 @@
             pushHistory();
         }
 
+        pane.dataset.mapMounted = '1';
         renderShell(pane);
+        if (window.MantisStudio) {
+            window.MantisStudio.attachWorkspaceControls({
+                toolType: 'mapchart',
+                getFigure: () => buildExportSvgString('white'),
+                container: pane.querySelector('.map-top-right'),
+                localStorageKey: STORAGE_KEY,
+                getTitle: () => state.title || 'Untitled Map Chart',
+                getPayload: () => ({ title: state.title, theme: state.theme, region: state.region, labelMode: state.labelMode, labelColor: state.labelColor, labelFontSize: state.labelFontSize, showBorders: state.showBorders, showLegend: state.showLegend, legendTitle: state.legendTitle, legendItems: state.legendItems, targetingData: state.targetingData }),
+                applyDocument: (doc) => {
+                    const p = doc && doc.payload ? doc.payload : {};
+                    if (doc && doc.title) state.title = doc.title;
+                    if (p.theme) state.theme = p.theme;
+                    if (p.region) state.region = p.region;
+                    if (p.labelMode) state.labelMode = p.labelMode;
+                    if (p.labelColor) state.labelColor = p.labelColor;
+                    if (p.legendTitle) state.legendTitle = p.legendTitle;
+                    if (Array.isArray(p.legendItems)) state.legendItems = JSON.parse(JSON.stringify(p.legendItems));
+                    if (p.targetingData) state.targetingData = JSON.parse(JSON.stringify(p.targetingData));
+                    const ti = document.getElementById('map-title-input');
+                    if (ti) ti.value = state.title;
+                    saveToStorage();
+                    renderPalette();
+                    renderCanvas();
+                    renderInspector();
+                    setTimeout(fitToScreen, 50);
+                },
+            });
+        }
         renderPalette();
         renderCanvas();
         renderInspector();
@@ -410,7 +454,7 @@
                     <!-- Left: Brand + Title + Status -->
                     <div class="map-top-left">
                         <div class="map-logo" title="MANTIS MapChart Studio">
-                            <i class="fa-solid fa-earth-americas"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">public</span>
                         </div>
                         <input type="text" class="map-title" id="map-title-input" value="${esc(state.title)}" title="Click to rename Map Chart" />
                         <span class="map-status" id="map-status-pill">256 NATIONS</span>
@@ -436,21 +480,21 @@
                         <!-- Quick Font Size & Style Stepper -->
                         <div class="map-seg map-seg-font" role="group" aria-label="Typography Controls" title="Quick Label Font Size & Style Controls">
                             <button type="button" id="map-btn-font-dec" title="Decrease Font Size (A-)" class="map-font-step-btn">
-                                <i class="fa-solid fa-font" style="font-size:0.68rem;"></i><i class="fa-solid fa-minus" style="font-size:0.55rem;margin-left:2px;"></i>
+                                <span class="material-symbols-outlined" style="font-size:14px;" aria-hidden="true">text_fields</span><span class="material-symbols-outlined" style="font-size:14px;margin-left:2px;" aria-hidden="true">remove</span>
                             </button>
                             <div class="map-font-size-box" title="Click or type font size (8-48px)">
                                 <input type="number" id="map-font-size-toolbar-input" min="8" max="48" step="1" value="${state.labelFontSize || 11}" class="map-font-quick-input" aria-label="Font size in pixels" />
                                 <span class="map-font-quick-unit">px</span>
                             </div>
                             <button type="button" id="map-btn-font-inc" title="Increase Font Size (A+)" class="map-font-step-btn">
-                                <i class="fa-solid fa-font" style="font-size:0.76rem;"></i><i class="fa-solid fa-plus" style="font-size:0.55rem;margin-left:2px;"></i>
+                                <span class="material-symbols-outlined" style="font-size:14px;" aria-hidden="true">text_fields</span><span class="material-symbols-outlined" style="font-size:14px;margin-left:2px;" aria-hidden="true">add</span>
                             </button>
                             <div class="map-seg-divider"></div>
                             <button type="button" id="map-btn-font-bold" class="${Number(state.labelFontWeight) >= 700 ? 'active' : ''}" title="Toggle Bold Weight" style="padding: 5px 8px;">
-                                <i class="fa-solid fa-bold"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">format_bold</span>
                             </button>
                             <button type="button" id="map-btn-font-italic" class="${state.labelFontStyle === 'italic' ? 'active' : ''}" title="Toggle Italic Style" style="padding: 5px 8px;">
-                                <i class="fa-solid fa-italic"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">format_italic</span>
                             </button>
                             <button type="button" id="map-btn-font-case" class="${state.labelCase === 'uppercase' ? 'active' : ''}" title="Toggle UPPERCASE" style="padding: 5px 8px; font-weight:800; font-size:0.7rem;">
                                 AA
@@ -458,22 +502,22 @@
                         </div>
 
                         <button type="button" class="map-tbtn" id="map-btn-clear-colors" style="color:#f87171;" title="Clear All Country Colors">
-                            <i class="fa-solid fa-eraser"></i><span>Reset Colors</span>
+                            <span class="material-symbols-outlined" aria-hidden="true">ink_eraser</span><span>Reset Colors</span>
                         </button>
                     </div>
 
                     <!-- Right: Presets Drawer + Style Popover + Export -->
                     <div class="map-top-right">
                         <button type="button" class="map-tbtn" id="map-btn-presets" title="Browse Threat Scenarios">
-                            <i class="fa-solid fa-map-location-dot" style="color:#ffcc00;"></i>
+                            <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">map</span>
                             <span>Presets</span>
                         </button>
 
                         <div class="map-pop-wrap">
                             <button type="button" class="map-tbtn" id="map-btn-style-pop" title="Map Appearance & Typography Settings">
-                                <i class="fa-solid fa-sliders"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">tune</span>
                                 <span>Style</span>
-                                <i class="fa-solid fa-chevron-down mmd-caret"></i>
+                                <span class="material-symbols-outlined mmd-caret" aria-hidden="true">keyboard_arrow_down</span>
                             </button>
                             <div class="map-pop" id="map-style-pop" style="min-width: 260px;">
                                 <div class="map-pop-sec">MAP APPEARANCE</div>
@@ -544,9 +588,9 @@
 
                         <div class="map-pop-wrap">
                             <button type="button" class="map-tbtn map-primary" id="map-btn-export-pop">
-                                <i class="fa-solid fa-arrow-down-to-bracket"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">download</span>
                                 <span>Export</span>
-                                <i class="fa-solid fa-chevron-down mmd-caret"></i>
+                                <span class="material-symbols-outlined mmd-caret" aria-hidden="true">keyboard_arrow_down</span>
                             </button>
                             <div class="map-pop" id="map-export-pop">
                                 <div class="map-pop-sec">HIGH-DPI PNG (2X)</div>
@@ -554,12 +598,12 @@
                                 <button type="button" class="map-pop-item" data-map-export="png-dark"><span class="dd-dot-swatch dd-dot-dark"></span>Dark Background</button>
                                 <button type="button" class="map-pop-item" data-map-export="png-white"><span class="dd-dot-swatch dd-dot-white"></span>White Background (Black Font)</button>
                                 <div class="map-pop-sec" style="margin-top:6px;">VECTOR & SPREADSHEET</div>
-                                <button type="button" class="map-pop-item" data-map-export="svg-dark"><i class="fa-solid fa-bezier-curve" style="color:#ffcc00;"></i>Vector SVG (Dark)</button>
-                                <button type="button" class="map-pop-item" data-map-export="svg-white"><i class="fa-solid fa-bezier-curve" style="color:#f8fafc;"></i>Vector SVG (White Background)</button>
-                                <button type="button" class="map-pop-item" id="map-action-export-csv"><i class="fa-solid fa-file-csv" style="color:#f59e0b;"></i>Victimology CSV</button>
+                                <button type="button" class="map-pop-item" data-map-export="svg-dark"><span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">polyline</span>Vector SVG (Dark)</button>
+                                <button type="button" class="map-pop-item" data-map-export="svg-white"><span class="material-symbols-outlined" style="color:#f8fafc;" aria-hidden="true">polyline</span>Vector SVG (White Background)</button>
+                                <button type="button" class="map-pop-item" id="map-action-export-csv"><span class="material-symbols-outlined" style="color:#f59e0b;" aria-hidden="true">table_view</span>Victimology CSV</button>
                                 <div class="map-pop-sec" style="margin-top:6px;">PROJECT BACKUP</div>
-                                <button type="button" class="map-pop-item" id="map-action-save-project"><i class="fa-solid fa-floppy-disk" style="color:#10b981;"></i>Save .mantis-map</button>
-                                <button type="button" class="map-pop-item" id="map-action-load-project"><i class="fa-solid fa-folder-open" style="color:#ffcc00;"></i>Open .mantis-map</button>
+                                <button type="button" class="map-pop-item" id="map-action-save-project"><span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">save</span>Save .mantis-map</button>
+                                <button type="button" class="map-pop-item" id="map-action-load-project"><span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">folder_open</span>Open .mantis-map</button>
                             </div>
                         </div>
 
@@ -574,10 +618,10 @@
                         <div class="dd-palette-header">
                             <div class="dd-palette-top-row">
                                 <span style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:0.75rem;">
-                                    <i class="fa-solid fa-palette" style="color:#ffcc00;"></i> MAPCHART PAINTER
+                                    <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">palette</span> MAPCHART PAINTER
                                 </span>
                                 <button type="button" class="dd-inspector-collapse-btn" id="map-btn-collapse-palette" title="Collapse Left Sidebar">
-                                    <i class="fa-solid fa-angles-left"></i>
+                                    <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_left</span>
                                 </button>
                             </div>
 
@@ -586,7 +630,7 @@
 
                             <!-- Country Search -->
                             <div class="dd-palette-search" style="margin-top:8px;">
-                                <i class="fa-solid fa-magnifying-glass"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">search</span>
                                 <input type="text" id="map-country-search" placeholder="Search 256 countries, ISO...">
                             </div>
 
@@ -606,7 +650,7 @@
                     <!-- CENTER CANVAS -->
                     <div class="dd-canvas-wrap theme-${state.canvasBg}" id="map-canvas-wrap" style="position:relative;">
                         <button type="button" class="dd-expand-palette-pill" id="map-btn-expand-palette" title="Expand Palette Panel">
-                            <i class="fa-solid fa-angles-right"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_right</span>
                             <span>PAINTER</span>
                         </button>
 
@@ -620,7 +664,7 @@
                                 </div>
                                 <span class="dd-divider"></span>
                                 <button type="button" class="dd-dock-btn" id="map-btn-fit-dock" title="Fit Map to Viewport">
-                                    <i class="fa-solid fa-expand"></i><span>Fit Map</span>
+                                    <span class="material-symbols-outlined" aria-hidden="true">open_in_full</span><span>Fit Map</span>
                                 </button>
                             </div>
                         </div>
@@ -659,15 +703,15 @@
                                 <span><kbd>Scroll</kbd> Zoom</span>
                             </div>
                             <div class="dd-zoom-controls">
-                                <button type="button" class="dd-zoom-btn" id="map-zoom-out" title="Zoom Out"><i class="fa-solid fa-minus"></i></button>
+                                <button type="button" class="dd-zoom-btn" id="map-zoom-out" title="Zoom Out"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
                                 <span class="dd-zoom-readout" id="map-zoom-label">100%</span>
-                                <button type="button" class="dd-zoom-btn" id="map-zoom-in" title="Zoom In"><i class="fa-solid fa-plus"></i></button>
-                                <button type="button" class="dd-zoom-btn" id="map-zoom-fit" title="Fit Map to Screen"><i class="fa-solid fa-expand"></i></button>
+                                <button type="button" class="dd-zoom-btn" id="map-zoom-in" title="Zoom In"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
+                                <button type="button" class="dd-zoom-btn" id="map-zoom-fit" title="Fit Map to Screen"><span class="material-symbols-outlined" aria-hidden="true">open_in_full</span></button>
                             </div>
                         </div>
 
                         <button type="button" class="dd-expand-inspector-pill" id="map-btn-expand-inspector" title="Open Country Properties">
-                            <i class="fa-solid fa-angles-left"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_left</span>
                             <span>TARGET DETAILS</span>
                         </button>
                     </div>
@@ -680,7 +724,7 @@
                                 <span class="dd-inspector-badge" id="map-inspector-badge">US</span>
                             </span>
                             <button type="button" class="dd-inspector-collapse-btn" id="map-btn-collapse-inspector" title="Collapse Panel">
-                                <i class="fa-solid fa-angles-right"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_right</span>
                             </button>
                         </div>
                         <div class="dd-inspector-body dark-scroll" id="map-inspector-body"></div>
@@ -692,11 +736,11 @@
                 <aside id="map-presets-drawer">
                     <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 18px 12px;border-bottom:1px solid rgba(255,255,255,0.08);">
                         <div style="font-size:0.9rem;font-weight:700;display:flex;align-items:center;gap:8px;color:#f8fafc;">
-                            <i class="fa-solid fa-map-location-dot" style="color:#ffcc00;"></i>
+                            <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">map</span>
                             <span>Threat Map Presets</span>
                         </div>
                         <button type="button" id="map-presets-close" style="width:28px;height:28px;border-radius:6px;border:none;background:transparent;color:#94a3b8;cursor:pointer;">
-                            <i class="fa-solid fa-xmark"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">close</span>
                         </button>
                     </div>
                     <div style="flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:8px;" class="dark-scroll">
@@ -746,13 +790,13 @@
                 
                 <!-- Custom Color Picker -->
                 <label class="map-color-input-btn ${state.activeBrushColor !== 'eraser' && !state.legendItems.some(i => i.color === state.activeBrushColor) ? 'active' : ''}" title="Custom Color Picker">
-                    <i class="fa-solid fa-eye-dropper" style="color:${state.activeBrushColor !== 'eraser' ? state.activeBrushColor : '#cbd5e1'};"></i>
+                    <span class="material-symbols-outlined" style="color:${state.activeBrushColor !== 'eraser' ? state.activeBrushColor : '#cbd5e1'};" aria-hidden="true">colorize</span>
                     <input type="color" id="map-custom-color-picker" value="${state.activeBrushColor !== 'eraser' ? state.activeBrushColor : '#38bdf8'}" />
                 </label>
 
                 <!-- Eraser -->
                 <button type="button" class="map-swatch-btn eraser ${state.activeBrushColor === 'eraser' ? 'active' : ''}" data-brush-color="eraser" title="Eraser Brush: click country to clear color">
-                    <i class="fa-solid fa-eraser"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">ink_eraser</span>
                 </button>
             </div>
         `;
@@ -800,24 +844,24 @@
                     <span class="dd-cat-dot" style="background:#ef4444;"></span>
                     <span class="dd-cat-name">Targeted Nations</span>
                     <span class="dd-cat-count">${targetedList.length}</span>
-                    <i class="fa-solid fa-chevron-${isCol1 ? 'right' : 'down'} dd-cat-caret"></i>
+                    <span class="material-symbols-outlined dd-cat-caret" aria-hidden="true">${isCol1 ? 'chevron_right' : 'keyboard_arrow_down'}</span>
                 </div>
                 ${!isCol1 ? `
                     <div class="dd-cat-items" style="display:flex;flex-direction:column;gap:3px;padding:4px 6px;">
                         ${targetedList.length === 0 ? `<div style="font-size:0.75rem;color:#64748b;padding:8px 10px;text-align:center;">No targeted nations match filter</div>` : ''}
                         ${targetedList.map(c => {
-                            const col = c.color || '#ef4444';
+                            const col = window.MantisStudio ? window.MantisStudio.safeColor(c.color, '#ef4444') : '#ef4444';
                             return `
-                                <div class="dd-asset-item ${state.selectedCountryId === c.id ? 'active' : ''}" data-map-pick-country="${c.id}" style="cursor:pointer;padding:6px 8px;">
+                                <div class="dd-asset-item ${state.selectedCountryId === c.id ? 'active' : ''}" data-map-pick-country="${esc(c.id)}" style="cursor:pointer;padding:6px 8px;">
                                     <div class="dd-asset-icon">
                                         <span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${col};box-shadow:0 0 6px ${col}88;"></span>
                                     </div>
                                     <div class="dd-asset-meta">
-                                        <div class="dd-asset-name">${esc(c.name)} <span style="font-size:0.65rem;color:#64748b;">(${c.id})</span></div>
-                                        <div class="dd-asset-sub"><span style="color:${col};font-weight:700;">${esc(c.label || 'Targeted')}</span> • ${c.region}</div>
+                                        <div class="dd-asset-name">${esc(c.name)} <span style="font-size:0.65rem;color:#64748b;">(${esc(c.id)})</span></div>
+                                        <div class="dd-asset-sub"><span style="color:${col};font-weight:700;">${esc(c.label || 'Targeted')}</span> • ${esc(c.region)}</div>
                                     </div>
-                                    <button type="button" class="dd-dock-btn-danger" data-map-remove-target="${c.id}" style="border:none;background:transparent;color:#f87171;padding:2px 6px;cursor:pointer;" title="Remove Country Targeting">
-                                        <i class="fa-solid fa-xmark"></i>
+                                    <button type="button" class="dd-dock-btn-danger" data-map-remove-target="${esc(c.id)}" style="border:none;background:transparent;color:#f87171;padding:2px 6px;cursor:pointer;" title="Remove Country Targeting">
+                                        <span class="material-symbols-outlined" aria-hidden="true">close</span>
                                     </button>
                                 </div>
                             `;
@@ -835,22 +879,22 @@
                     <span class="dd-cat-dot" style="background:#38bdf8;"></span>
                     <span class="dd-cat-name">Country Catalog</span>
                     <span class="dd-cat-count">${allList.length}</span>
-                    <i class="fa-solid fa-chevron-${isCol2 ? 'right' : 'down'} dd-cat-caret"></i>
+                    <span class="material-symbols-outlined dd-cat-caret" aria-hidden="true">${isCol2 ? 'chevron_right' : 'keyboard_arrow_down'}</span>
                 </div>
                 ${!isCol2 ? `
                     <div class="dd-cat-items" style="display:flex;flex-direction:column;gap:3px;padding:4px 6px;max-height:280px;overflow-y:auto;">
                         ${allList.map(c => {
                             const tData = state.targetingData[c.id];
                             const isTgt = !!tData;
-                            const col = isTgt ? (tData.color || '#ef4444') : '#475569';
+                            const col = isTgt ? (window.MantisStudio ? window.MantisStudio.safeColor(tData.color, '#ef4444') : '#ef4444') : '#475569';
                             return `
-                                <div class="dd-asset-item ${state.selectedCountryId === c.id ? 'active' : ''}" data-map-pick-country="${c.id}" style="cursor:pointer;padding:5px 8px;">
+                                <div class="dd-asset-item ${state.selectedCountryId === c.id ? 'active' : ''}" data-map-pick-country="${esc(c.id)}" style="cursor:pointer;padding:5px 8px;">
                                     <div class="dd-asset-icon" style="color:${col};">
-                                        <i class="fa-solid fa-earth-americas"></i>
+                                        <span class="material-symbols-outlined" aria-hidden="true">public</span>
                                     </div>
                                     <div class="dd-asset-meta">
-                                        <div class="dd-asset-name">${esc(c.name)} <span style="font-size:0.65rem;color:#64748b;">(${c.id})</span></div>
-                                        <div class="dd-asset-sub">${isTgt ? `<strong style="color:${col};">${esc(tData.label || 'Targeted')}</strong>` : `Region: ${c.region}`}</div>
+                                        <div class="dd-asset-name">${esc(c.name)} <span style="font-size:0.65rem;color:#64748b;">(${esc(c.id)})</span></div>
+                                        <div class="dd-asset-sub">${isTgt ? `<strong style="color:${col};">${esc(tData.label || 'Targeted')}</strong>` : `Region: ${esc(c.region)}`}</div>
                                     </div>
                                 </div>
                             `;
@@ -1250,13 +1294,13 @@
 
             <!-- SELECTED COUNTRY PROPERTIES -->
             <div class="dd-insp-section">
-                <div class="dd-insp-sec-title">Selected: ${esc(cObj.name)} (${cId})</div>
+                <div class="dd-insp-sec-title">Selected: ${esc(cObj.name)} (${esc(cId)})</div>
                 
                 <div class="dd-insp-row">
                     <span class="dd-insp-row-label">Country Color</span>
                     <div class="dd-insp-row-control" style="display:flex;align-items:center;gap:8px;">
-                        <input type="color" id="map-insp-color-picker" value="${tData.color || '#ef4444'}" style="width:32px;height:28px;padding:0;border:none;border-radius:4px;cursor:pointer;background:transparent;" />
-                        <span style="font-size:0.75rem;color:#94a3b8;font-family:monospace;">${tData.color || '#ef4444'}</span>
+                        <input type="color" id="map-insp-color-picker" value="${esc(window.MantisStudio ? window.MantisStudio.safeColor(tData.color, '#ef4444') : '#ef4444')}" style="width:32px;height:28px;padding:0;border:none;border-radius:4px;cursor:pointer;background:transparent;" />
+                        <span style="font-size:0.75rem;color:#94a3b8;font-family:monospace;">${esc(tData.color || '#ef4444')}</span>
                     </div>
                 </div>
 
@@ -1268,8 +1312,8 @@
                 <div class="dd-insp-row" style="margin-top:8px;">
                     <span class="dd-insp-row-label">Label Font Color</span>
                     <div class="dd-insp-row-control" style="display:flex;align-items:center;gap:8px;">
-                        <input type="color" id="map-insp-label-color" value="${activeLabelColor}" style="width:32px;height:28px;padding:0;border:none;border-radius:4px;cursor:pointer;background:transparent;" />
-                        <span style="font-size:0.75rem;color:#94a3b8;font-family:monospace;">${activeLabelColor}</span>
+                        <input type="color" id="map-insp-label-color" value="${esc(window.MantisStudio ? window.MantisStudio.safeColor(activeLabelColor, '#ffffff') : '#ffffff')}" style="width:32px;height:28px;padding:0;border:none;border-radius:4px;cursor:pointer;background:transparent;" />
+                        <span style="font-size:0.75rem;color:#94a3b8;font-family:monospace;">${esc(activeLabelColor)}</span>
                     </div>
                 </div>
 
@@ -1279,14 +1323,14 @@
                         <input type="number" id="map-insp-font-size" value="${tData.fontSize || ''}" placeholder="${state.labelFontSize || 11}" min="8" max="48" style="width:52px;height:26px;font-size:0.75rem;padding:2px 6px;background:#0f172a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#fff;" />
                         <span style="font-size:0.7rem;color:#64748b;">px</span>
                         <button type="button" id="map-insp-font-size-reset" style="background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:0.7rem;" title="Reset to Global Font Size">
-                            <i class="fa-solid fa-rotate-left"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">undo</span>
                         </button>
                     </div>
                 </div>
 
                 <div style="margin-top:10px;">
                     <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="map-insp-clear-country" style="width:100%;color:#fca5a5;border-color:rgba(239,68,68,0.25);">
-                        <i class="fa-solid fa-eraser"></i> Clear Country Color
+                        <span class="material-symbols-outlined" aria-hidden="true">ink_eraser</span> Clear Country Color
                     </button>
                 </div>
             </div>
@@ -1296,7 +1340,7 @@
                 <div class="dd-insp-sec-title" style="display:flex;justify-content:space-between;align-items:center;">
                     <span>EDITABLE MAP LEGEND</span>
                     <button type="button" id="map-insp-add-legend-item" style="background:transparent;border:none;color:#ffcc00;cursor:pointer;font-size:0.75rem;font-weight:700;">
-                        <i class="fa-solid fa-plus"></i> Add Item
+                        <span class="material-symbols-outlined" aria-hidden="true">add</span> Add Item
                     </button>
                 </div>
 
@@ -1308,10 +1352,10 @@
                 <div style="display:flex;flex-direction:column;gap:6px;" id="map-legend-items-list">
                     ${state.legendItems.map((item, idx) => `
                         <div style="display:flex;align-items:center;gap:6px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:6px;padding:5px 8px;">
-                            <input type="color" data-leg-color-idx="${idx}" value="${item.color}" style="width:26px;height:24px;border:none;border-radius:4px;cursor:pointer;background:transparent;padding:0;" title="Change legend color" />
+                            <input type="color" data-leg-color-idx="${idx}" value="${esc(window.MantisStudio ? window.MantisStudio.safeColor(item.color, '#ef4444') : '#ef4444')}" style="width:26px;height:24px;border:none;border-radius:4px;cursor:pointer;background:transparent;padding:0;" title="Change legend color" />
                             <input type="text" class="dd-input" data-leg-text-idx="${idx}" value="${esc(item.label)}" style="flex:1;height:26px;font-size:0.76rem;padding:2px 6px;" placeholder="Legend label" />
                             <button type="button" class="dd-btn dd-dock-btn-danger" data-leg-del-idx="${idx}" style="padding:2px 6px;height:24px;border-radius:4px;" title="Delete Legend Item">
-                                <i class="fa-solid fa-xmark"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">close</span>
                             </button>
                         </div>
                     `).join('')}
@@ -1741,10 +1785,10 @@
                         renderPalette();
                         renderCanvas();
                         renderInspector();
-                        alert('Map Chart Project imported successfully!');
+                        window.showNotification('Project imported');
                     }
                 } catch (err) {
-                    alert('Invalid map project file.');
+                    window.showNotification('This file is not a valid map project.');
                 }
             };
             reader.readAsText(file);

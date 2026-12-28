@@ -23,72 +23,151 @@
         return n >= 1024 * 1024 * 1024 ? `${(n / 1024 / 1024 / 1024).toFixed(2)} GB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
     };
 
-    const toolStatusLabel = (item) => {
-        if (item.installed && item.status !== 'downloading') return 'Installed';
+    const toolStatusInfo = (item) => {
+        if (item.installed && item.status !== 'downloading') {
+            return { label: 'Installed', cls: 'is-ready' };
+        }
         switch (item.status) {
-            case 'queued': return 'Queued';
-            case 'downloading': return item.total ? `Downloading ${fmtMb(item.downloaded)} of ${fmtMb(item.total)}` : `Downloading ${fmtMb(item.downloaded)}`;
-            case 'verifying': return 'Verifying checksum';
-            case 'extracting': return 'Extracting';
-            case 'done': return 'Installed';
-            case 'error': return `Failed: ${item.error}`;
-            default: return item.installed ? 'Installed' : 'Not installed';
+            case 'queued': return { label: 'Queued', cls: 'is-busy' };
+            case 'downloading': {
+                const txt = item.total ? `Downloading ${fmtMb(item.downloaded)} / ${fmtMb(item.total)}` : `Downloading ${fmtMb(item.downloaded)}`;
+                return { label: txt, cls: 'is-busy' };
+            }
+            case 'verifying': return { label: 'Verifying checksum…', cls: 'is-busy' };
+            case 'extracting': return { label: 'Extracting…', cls: 'is-busy' };
+            case 'done': return { label: 'Installed', cls: 'is-ready' };
+            case 'error': return { label: `Failed: ${item.error}`, cls: 'is-error' };
+            default: return item.installed ? { label: 'Installed', cls: 'is-ready' } : { label: 'Not installed', cls: 'is-missing' };
         }
     };
 
     const toolRowHtml = (item, locked) => {
-        const pct = item.total ? Math.min(100, Math.round((item.downloaded / item.total) * 100)) : 0;
         const busy = ['downloading', 'verifying', 'extracting', 'queued'].includes(item.status);
-        const width = item.status === 'done' || (item.installed && !busy) ? 100 : (busy && item.status !== 'downloading' ? 100 : pct);
-        const bar = busy || item.status === 'error' ? `<div class="bl-progress"><div class="bl-progress-bar ${item.status === 'error' ? 'is-error' : ''} ${item.status !== 'downloading' && item.status !== 'error' ? 'is-indeterminate' : ''}" style="width:${width}%"></div></div>` : '';
-        let action = '';
-        if (item.source === 'pinned') {
-            action = item.installed ? '' : `<button type="button" class="btn-secondary bl-tool-install" data-tool="${esc(item.id)}" ${locked ? 'disabled' : ''}><i class="fa-solid fa-download"></i> Install (${fmtMb(item.size)})</button>`;
-        }
-        return `<div class="bl-tool-row" data-tool-row="${esc(item.id)}">
-            <div class="bl-tool-head"><strong>${esc(item.label)}</strong><span class="bl-tool-status">${esc(toolStatusLabel(item))}</span></div>
-            <div class="bl-tool-meta">${esc(item.needed_by)}${item.source === 'pinned' ? ` · ${fmtMb(item.size)} download` : ''}</div>
-            ${bar}
-            ${action}
-        </div>`;
+        const st = toolStatusInfo(item);
+        const bar = busy || item.status === 'error'
+            ? MantisUtils.progressHtml({ percent: item.status === 'downloading' && item.total ? item.downloaded / item.total * 100 : null, state: item.status === 'error' ? 'failed' : 'running', label: st.label, detail: item.status === 'downloading' && item.total ? `${fmtMb(item.downloaded)} of ${fmtMb(item.total)}` : '' })
+            : '';
+        const action = (item.source === 'pinned' && !item.installed)
+            ? `<button type="button" class="ai-btn ai-btn-secondary bl-tool-install" data-tool="${esc(item.id)}" ${locked ? 'disabled' : ''}><span class="material-symbols-outlined" aria-hidden="true">download</span> Install (${fmtMb(item.size)})</button>`
+            : '';
+
+        return `
+            <div class="at-tool-row" data-tool-row="${esc(item.id)}">
+                <div class="at-tool-top">
+                    <div class="at-tool-info">
+                        <strong class="at-tool-name">${esc(item.label)}</strong>
+                        <span class="at-tool-meta">${esc(item.needed_by)}${item.source === 'pinned' ? ` · ${fmtMb(item.size)}` : ''}</span>
+                    </div>
+                    <div class="at-tool-right">
+                        <span class="at-tool-status ${st.cls}">${esc(st.label)}</span>
+                        ${action}
+                    </div>
+                </div>
+                ${bar}
+            </div>
+        `;
     };
 
     const renderToolsCard = (data) => {
         const locked = !!data.running;
-        const missing = data.tools.filter(t => t.source === 'pinned' && !t.installed).map(t => t.id);
-        const rows = data.tools.filter(t => t.source === 'pinned').map(t => toolRowHtml(t, locked)).join('');
+        const pinned = data.tools.filter(t => t.source === 'pinned');
+        const missing = pinned.filter(t => !t.installed).map(t => t.id);
+        const installedTotal = data.tools.filter(t => t.installed).length;
+        const rows = pinned.map(t => toolRowHtml(t, locked)).join('');
         const ida = data.tools.find(t => t.source === 'user_link' || t.source === 'local_locate');
-        const idaBusy = ['downloading', 'extracting', 'queued'].includes(ida.status);
+        const idaBusy = ida && ['downloading', 'extracting', 'queued'].includes(ida.status);
+        const idaSt = ida ? (ida.installed && !idaBusy ? { label: 'Installed', cls: 'is-ready' } : toolStatusInfo(ida)) : null;
         const isWin = data.platform === 'windows';
-        const idaBody = isWin ? `
-                <div class="bl-tool-meta">${ida.location ? `Located: <code>${esc(ida.location)}</code>` : 'Not located yet. Point MANTIS at your existing IDA Pro installation folder (the one containing idat64.exe). Nothing is copied.'}</div>
-                <div class="bl-tool-link"><button type="button" class="btn-secondary" id="bl-tools-ida-locate" ${locked ? 'disabled' : ''}><i class="fa-solid fa-folder-open"></i> ${ida.installed ? 'Change IDA folder' : 'Locate IDA Pro folder'}</button></div>`
+
+        const idaBody = ida ? (isWin ? `
+            <div class="at-ida-body">
+                <div class="at-tool-meta">${ida.location ? `Located: <code>${esc(ida.location)}</code>` : 'Point MANTIS at your existing IDA Pro installation folder containing idat64.exe. Nothing is copied.'}</div>
+                <button type="button" class="ai-btn ai-btn-secondary" id="bl-tools-ida-locate" ${locked ? 'disabled' : ''}>
+                    <span class="material-symbols-outlined" aria-hidden="true">folder_open</span> ${ida.installed ? 'Change IDA Folder' : 'Locate IDA Pro Folder'}
+                </button>
+            </div>`
             : `
-                <div class="bl-tool-meta">Needs your licensed IDA Pro for Linux. Paste your personal https download link, or upload your own zip. It is placed in the tools folder.</div>
-                ${idaBusy || ida.status === 'error' ? `<div class="bl-progress"><div class="bl-progress-bar ${ida.status === 'error' ? 'is-error' : ''} ${ida.status === 'downloading' ? '' : 'is-indeterminate'}" style="width:${ida.status === 'downloading' && ida.total ? Math.round(ida.downloaded / ida.total * 100) : 100}%"></div></div>` : ''}
-                <div class="bl-tool-link"><input id="bl-tools-ida-url" type="url" placeholder="https://.../ida-pro-linux.zip" ${locked ? 'disabled' : ''}>
-                <button type="button" class="btn-secondary" id="bl-tools-ida-install" ${locked ? 'disabled' : ''}><i class="fa-solid fa-download"></i> Download IDA</button></div>
-                <div class="bl-tool-link"><span class="bl-tool-meta">or</span><input id="bl-tools-ida-file" type="file" accept=".zip,application/zip" ${locked ? 'disabled' : ''}>
-                <button type="button" class="btn-secondary" id="bl-tools-ida-upload" ${locked ? 'disabled' : ''}><i class="fa-solid fa-upload"></i> Upload IDA zip</button></div>`;
-        return `<section class="bl-card bl-card-wide" id="bl-tools-card"><div class="bl-card-head"><div><h2>Analysis Tools</h2><p>Download the runtimes and engines Binary Lab needs. Admin only. Disk free: ${fmtMb(data.disk_free)}.</p></div><i class="fa-solid fa-download"></i></div>
-            <div class="bl-tools-list">${rows}</div>
-            <div class="bl-tool-row" data-tool-row="ida">
-                <div class="bl-tool-head"><strong>${esc(ida.label)}</strong><span class="bl-tool-status">${esc(ida.installed && !idaBusy ? 'Installed' : toolStatusLabel(ida))}</span></div>
-                ${idaBody}
+            <div class="at-ida-body at-ida-linux">
+                <div class="at-tool-meta">Requires your licensed IDA Pro for Linux. Paste a personal HTTPS download URL or upload your own .zip archive.</div>
+                ${idaBusy || ida.status === 'error' ? MantisUtils.progressHtml({ percent: ida.status === 'downloading' && ida.total ? ida.downloaded / ida.total * 100 : null, state: ida.status === 'error' ? 'failed' : 'running', label: idaSt.label }) : ''}
+                <div class="at-ida-input-row">
+                    <input id="bl-tools-ida-url" class="ak-input" type="url" placeholder="https://.../ida-pro-linux.zip" ${locked ? 'disabled' : ''}>
+                    <button type="button" class="ai-btn ai-btn-secondary" id="bl-tools-ida-install" ${locked ? 'disabled' : ''}><span class="material-symbols-outlined" aria-hidden="true">download</span> Download IDA</button>
+                </div>
+                <div class="at-ida-input-row">
+                    <input id="bl-tools-ida-file" class="at-file-input" type="file" accept=".zip,application/zip" ${locked ? 'disabled' : ''}>
+                    <button type="button" class="ai-btn ai-btn-secondary" id="bl-tools-ida-upload" ${locked ? 'disabled' : ''}><span class="material-symbols-outlined" aria-hidden="true">upload</span> Upload IDA Zip</button>
+                </div>
+            </div>`) : '';
+
+        return `
+            <div class="at-workbench" id="bl-tools-card">
+                <header class="at-header">
+                    <div class="at-header-title">
+                        ${window.MantisNavIcons ? window.MantisNavIcons.renderHeaderIcon(window.MantisNavIcons.forSettings('analysis-tools')) : '<span class="material-symbols-outlined page-header-icon" data-nav-icon-settings="analysis-tools" aria-hidden="true">build</span>'}
+                        <div>
+                            <h3>Analysis Tools</h3>
+                            <p>Manage local reverse-engineering runtimes and decompilers used by Binary Analysis Lab and Sample Similarity.</p>
+                        </div>
+                    </div>
+                    <button type="button" class="ai-btn ai-btn-primary" id="bl-tools-install-missing" ${locked || !missing.length ? 'disabled' : ''}>
+                        <span class="material-symbols-outlined ${locked ? "ms-spin" : ""}" aria-hidden="true">${locked ? 'progress_activity' : 'cloud_download'}</span>
+                        ${locked ? 'Installing…' : (missing.length ? `Install Missing (${missing.length})` : 'All Installed')}
+                    </button>
+                </header>
+
+                <div class="at-overview" aria-label="Analysis Tools Summary">
+                    <div class="at-ov-item">
+                        <span class="at-ov-label">Installed Tools</span>
+                        <span class="at-ov-value">${installedTotal} / ${data.tools.length}</span>
+                    </div>
+                    <div class="at-ov-item">
+                        <span class="at-ov-label">Pending Downloads</span>
+                        <span class="at-ov-value ${missing.length ? 'is-warn' : 'is-ready'}">${missing.length}</span>
+                    </div>
+                    <div class="at-ov-item">
+                        <span class="at-ov-label">Platform</span>
+                        <span class="at-ov-value">${esc(isWin ? 'Windows' : 'Linux')}</span>
+                    </div>
+                    <div class="at-ov-item">
+                        <span class="at-ov-label">Disk Free</span>
+                        <span class="at-ov-value">${fmtMb(data.disk_free)}</span>
+                    </div>
+                </div>
+
+                <div class="at-list-panel">
+                    ${rows}
+                    ${ida ? `
+                        <div class="at-tool-row" data-tool-row="ida">
+                            <div class="at-tool-top">
+                                <div class="at-tool-info">
+                                    <strong class="at-tool-name">${esc(ida.label)}</strong>
+                                    <span class="at-tool-meta">${esc(ida.needed_by || 'Headless IDA disassembly & decompilation')}</span>
+                                </div>
+                                <div class="at-tool-right">
+                                    <span class="at-tool-status ${idaSt.cls}">${esc(idaSt.label)}</span>
+                                </div>
+                            </div>
+                            ${idaBody}
+                        </div>
+                    ` : ''}
+                </div>
+
+                <div class="at-error" id="bl-tools-error" ${data.phase === 'error' ? '' : 'hidden'}>
+                    ${data.phase === 'error' ? 'Install stopped with an error; inspect the failed tool row above.' : ''}
+                </div>
             </div>
-            <div class="bl-tool-actions"><button type="button" class="btn-primary" id="bl-tools-install-missing" ${locked || !missing.length ? 'disabled' : ''}><i class="fa-solid fa-cloud-arrow-down"></i> Install all missing</button>
-            <span class="bl-tool-error" id="bl-tools-error">${data.phase === 'error' ? 'Install stopped with an error; see the failed row.' : ''}</span></div>
-        </section>`;
+        `;
     };
 
     async function startToolsInstall(payload) {
         const err = document.getElementById('bl-tools-error');
         try {
             await request('/api/binary-lab/tools/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-            if (err) err.textContent = '';
+            if (err) { err.textContent = ''; err.hidden = true; }
             await refreshToolsCard();
         } catch (e) {
-            if (err) err.textContent = e.message;
+            if (err) { err.textContent = e.message; err.hidden = false; }
         }
     }
 
@@ -100,12 +179,12 @@
             const picked = await request(`/api/binary-lab/tools/ida-browse?initial=${encodeURIComponent(current)}`);
             if (picked.cancelled || !picked.path) return;
             const st = await request('/api/binary-lab/tools/ida-locate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: picked.path }) });
-            if (err) err.textContent = '';
+            if (err) { err.textContent = ''; err.hidden = true; }
             const ida = (st.tools || []).find(t => t.id === 'ida');
             window.dispatchEvent(new CustomEvent('analysis-tools-changed', { detail: { ida_path: ida?.location || '' } }));
             await refreshToolsCard();
         } catch (e) {
-            if (err) err.textContent = e.message;
+            if (err) { err.textContent = e.message; err.hidden = false; }
         }
     }
 
@@ -119,10 +198,10 @@
             let data = {};
             try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { detail: text }; }
             if (!response.ok) throw new Error(data.detail || `Upload failed (${response.status})`);
-            if (err) err.textContent = '';
+            if (err) { err.textContent = ''; err.hidden = true; }
             await refreshToolsCard();
         } catch (e) {
-            if (err) err.textContent = e.message;
+            if (err) { err.textContent = e.message; err.hidden = false; }
         }
     }
 
@@ -132,7 +211,7 @@
         if (!mount) return;
         let data;
         try { data = await request('/api/binary-lab/tools'); } catch (e) {
-            mount.innerHTML = `<section class="bl-card bl-card-wide"><div class="bl-card-head"><div><h2>Analysis Tools</h2><p>${esc(e.message)}</p></div></div></section>`;
+            mount.innerHTML = `<div class="at-workbench"><div class="at-error">${esc(e.message)}</div></div>`;
             return;
         }
         lastData = data;
@@ -142,17 +221,24 @@
         document.getElementById('bl-tools-ida-locate')?.addEventListener('click', locateIdaFolder);
         document.getElementById('bl-tools-ida-upload')?.addEventListener('click', () => {
             const file = document.getElementById('bl-tools-ida-file')?.files?.[0];
-            if (!file) { document.getElementById('bl-tools-error').textContent = 'Choose your IDA Pro for Linux .zip first.'; return; }
+            if (!file) {
+                const err = document.getElementById('bl-tools-error');
+                if (err) { err.textContent = 'Choose your IDA Pro for Linux .zip first.'; err.hidden = false; }
+                return;
+            }
             uploadIdaZip(file);
         });
         document.getElementById('bl-tools-ida-install')?.addEventListener('click', () => {
             const url = document.getElementById('bl-tools-ida-url')?.value.trim();
-            if (!url) { document.getElementById('bl-tools-error').textContent = 'Paste your IDA download link first.'; return; }
+            if (!url) {
+                const err = document.getElementById('bl-tools-error');
+                if (err) { err.textContent = 'Paste your IDA download link first.'; err.hidden = false; }
+                return;
+            }
             startToolsInstall({ tools: [], ida_url: url });
         });
         if (data.running) toolsPollTimer = setTimeout(refreshToolsCard, 800);
     }
-
 
     window.refreshAnalysisTools = refreshToolsCard;
 })();

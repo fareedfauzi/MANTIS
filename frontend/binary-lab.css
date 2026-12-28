@@ -191,8 +191,8 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
     align-items: center;
     gap: 8px;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
-    padding: 9px 16px;
+    border-radius: var(--control-radius);
+    padding: var(--tab-padding);
     color: var(--text-muted, #94a3b8);
     background: rgba(255, 255, 255, 0.02);
     font: 600 .8rem inherit;
@@ -206,12 +206,7 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
     border-color: rgba(255, 255, 255, 0.15);
 }
 
-.bl-tabs button.active {
-    color: var(--accent, #ffb800);
-    border-color: rgba(255, 184, 0, 0.35);
-    background: rgba(255, 184, 0, 0.08);
-    box-shadow: 0 0 14px rgba(255, 184, 0, 0.1);
-}
+.bl-tabs button.active { border-color: transparent; color: var(--accent); background: var(--accent-tint); }
 
 .bl-tabs button span#bl-job-count {
     display: inline-flex;
@@ -384,7 +379,7 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
 .bl-start { min-width: 150px; justify-content: center; }
 
 .bl-jobs-layout { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 20px; align-items: start; }
-.bl-job-list { max-height: calc(100vh - 240px); overflow-y: auto; }
+.bl-job-list { overflow-x: auto; }
 .bl-job-cards-container { display: flex; flex-direction: column; gap: 8px; }
 .bl-job {
     padding: 12px 14px;
@@ -624,7 +619,7 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
 .bl-events div { display: grid; grid-template-columns: 145px 130px 1fr; gap: 8px; padding: 7px 9px; border-bottom: 1px solid rgba(255, 255, 255, .04); }
 .bl-events time { color: var(--text-muted); }
 .bl-events b { color: #8eb5ff; }
-.bl-artifacts { max-height: 350px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.bl-artifacts {  overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 .bl-artifacts a { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; padding: 8px 10px; color: var(--text-main); text-decoration: none; border-bottom: 1px solid rgba(255, 255, 255, .04); font-size: .75rem; }
 .bl-artifacts a:hover { background: rgba(127, 168, 255, .055); }
 .bl-artifacts small { color: var(--text-muted); }
@@ -920,8 +915,8 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
     .bl-status { justify-content: flex-start; max-width: none; }
     .bl-tabs { overflow-x: auto; }
     .bl-tabs button { white-space: nowrap; }
-    .bl-grid, .bl-jobs-layout, .bl-option-grid { grid-template-columns: 1fr; }
-    .bl-job-list { max-height: none; }
+    .bl-grid, .bl-jobs-layout, .bl-option-grid { grid-template-columns: minmax(0, 1fr); }
+
     .bl-events div { grid-template-columns: 1fr; gap: 3px; }
     .bl-sample { grid-template-columns: 1fr; }
     .bl-sample-actions { justify-content: flex-start; }
@@ -1075,37 +1070,6 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
     max-width: 440px;
 }
 
-.bl-progress-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: .72rem;
-    margin-bottom: 5px;
-    color: var(--text-muted);
-}
-
-.bl-progress-head strong {
-    color: var(--accent);
-    font-family: var(--font-mono);
-}
-
-.bl-progress-bar {
-    width: 100%;
-    height: 8px;
-    background: rgba(255, 255, 255, .08);
-    border-radius: 999px;
-    overflow: hidden;
-    position: relative;
-}
-
-.bl-progress-fill {
-    height: 100%;
-    background: linear-gradient(90deg, #eab308, #fbbf24);
-    border-radius: 999px;
-    transition: width .3s ease;
-    box-shadow: 0 0 10px rgba(250, 204, 21, .5);
-}
-
 /* Stage Stepper */
 .bl-stepper {
     display: flex;
@@ -1182,9 +1146,8 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    padding: 8px 14px;
+    padding: var(--tab-padding);
     border: none;
-    border-bottom: 2px solid transparent;
     background: transparent;
     color: var(--text-muted);
     font-size: .78rem;
@@ -1192,6 +1155,7 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
     cursor: pointer;
     white-space: nowrap;
     transition: all .16s ease;
+    border-radius: var(--control-radius);
 }
 
 .bl-job-tab-btn:hover {
@@ -1199,11 +1163,7 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
     background: rgba(255, 255, 255, .03);
 }
 
-.bl-job-tab-btn.active {
-    color: var(--accent);
-    border-bottom-color: var(--accent);
-    background: rgba(255, 204, 0, .05);
-}
+.bl-job-tab-btn.active { color: var(--accent); background: var(--accent-tint); }
 
 .bl-tab-pill {
     padding: 1px 6px;
@@ -1268,7 +1228,7 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
     border: 1px solid rgba(255, 255, 255, .08);
     border-radius: 8px;
     overflow: auto;
-    max-height: 480px;
+    
     background: #080c14;
 }
 
@@ -1535,22 +1495,18 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
 .bl-switch-btn {
     background: transparent;
     border: none;
-    padding: 5px 12px;
+    padding: var(--tab-padding);
     font-size: 0.75rem;
     color: var(--text-muted);
     cursor: pointer;
-    border-radius: 4px;
+    border-radius: var(--control-radius);
     display: flex;
     align-items: center;
     gap: 6px;
     transition: all 0.15s ease;
 }
 
-.bl-switch-btn.active {
-    background: var(--accent);
-    color: #000;
-    font-weight: 600;
-}
+.bl-switch-btn.active { color: var(--accent); background: var(--accent-tint); }
 
 .bl-analysis-iframe-container {
     width: 100%;
@@ -1574,7 +1530,7 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 8px;
     padding: 24px;
-    max-height: 800px;
+    
     overflow-y: auto;
     font-family: var(--font-mono, monospace);
     font-size: 0.85rem;
@@ -2997,12 +2953,71 @@ button.bl-pill[disabled] { cursor: default; opacity: 1; }
 .bl-tool-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
 .bl-tool-status { font-size: 12px; opacity: .85; white-space: nowrap; }
 .bl-tool-meta { font-size: 12px; opacity: .7; }
-.bl-progress { height: 8px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
-.bl-progress-bar { height: 100%; width: 0; background: var(--accent, #3b82f6); border-radius: inherit; transition: width .4s ease; }
-.bl-progress-bar.is-indeterminate { background: linear-gradient(90deg, transparent, var(--accent, #3b82f6), transparent); background-size: 200% 100%; animation: bl-tool-sweep 1.2s linear infinite; }
-.bl-progress-bar.is-error { background: #ef4444; }
 @keyframes bl-tool-sweep { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 .bl-tool-link { display: flex; gap: 8px; }
 .bl-tool-link input { flex: 1; min-width: 0; }
 .bl-tool-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .bl-tool-error { color: #f87171; font-size: 12px; }
+
+/* Static triage dialog, also used by the Malware Repository */
+.st-title { margin: 0 0 8px; color: #f1f5f9; font-weight: 600; overflow-wrap: anywhere; }
+.st-notes, .st-lines { margin: 8px 0; padding: 0; list-style: none; font-size: 0.8rem; color: #cbd5e1; }
+.st-notes li { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; }
+.st-notes .sigma-badge { flex: none; }
+.st-lines { max-height: 320px; overflow: auto; font-family: var(--font-mono, monospace); font-size: 0.75rem; }
+.st-lines li { padding: 3px 0; overflow-wrap: anywhere; }
+.st-more { border-bottom: 1px solid #1e293b; }
+.st-more summary { padding: 8px 0; cursor: pointer; font-size: 0.82rem; color: #e2e8f0; }
+.st-library { margin: 10px 0 2px; font-size: 0.8rem; color: #e2e8f0; }
+.st-sections td, .st-sections th { white-space: nowrap; }
+
+.bl-rejected { margin: 12px 0; padding: 10px 14px; border: 1px solid #334155; border-radius: 6px; font-size: 0.82rem; color: #cbd5e1; }
+.bl-rejected summary { cursor: pointer; }
+.bl-rejected ul { margin: 8px 0 0; padding-left: 18px; }
+.bl-rejected li { padding: 2px 0; overflow-wrap: anywhere; }
+.bl-sample-picker { max-width: 420px; margin-bottom: 14px; }
+.bl-archive-password { grid-column: 1 / -1; max-width: 420px; }
+
+/* Malware Analysis Standardized Workflow Progressive Disclosure */
+.bl-config-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+.bl-cfg-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border: 1px solid rgba(157, 177, 202, .18);
+    border-radius: 99px;
+    background: #0d1420;
+    color: #cbd5e1;
+    font-size: .75rem;
+}
+.bl-cfg-pill .material-symbols-outlined { font-size: 15px; color: #93a4bc; }
+.bl-disclosure {
+    border: 1px solid rgba(157, 177, 202, .16);
+    border-radius: 9px;
+    background: #0d1420;
+    margin-bottom: 8px;
+}
+.bl-disclosure summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 13px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: .82rem;
+    color: #e6edf7;
+    user-select: none;
+}
+.bl-disclosure summary .material-symbols-outlined { font-size: 17px; color: #93a4bc; }
+.bl-disclosure summary small { font-weight: 400; color: #93a4bc; font-size: .74rem; }
+.bl-disclosure-body {
+    padding: 12px 14px 14px;
+    border-top: 1px solid rgba(157, 177, 202, .14);
+}
+.bl-disclosure .bl-card { border: 0; background: transparent; padding: 0; box-shadow: none; }

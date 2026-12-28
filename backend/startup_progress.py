@@ -4,7 +4,7 @@ Background download jobs (YARA rules, MISP galaxies, PoC index, ...) report
 here so the UI can show a progress bar per dataset while the server is up.
 
 Each task is a dict:
-    key, label, state ("waiting" | "running" | "done" | "skipped" | "error"),
+    key, label, state ("waiting" | "running" | "done" | "skipped" | "error" | "timed_out"),
     done, total (None when unknown), unit, message, updated_at (epoch seconds)
 """
 import threading
@@ -106,6 +106,16 @@ def skip(key: str, message: str = "Already up to date") -> None:
 
 def fail(key: str, message: str) -> None:
     _update(key, state="error", message=message)
+
+
+def timeout(key: str, message: str = "Timed out") -> None:
+    _update(key, state="timed_out", message=message)
+
+
+def get_task(key: str) -> Optional[dict]:
+    with _lock:
+        t = _tasks.get(key)
+        return dict(t) if t is not None else None
 
 
 def snapshot() -> dict:

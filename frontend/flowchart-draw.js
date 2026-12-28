@@ -3,7 +3,7 @@
    Under Sidebar: Drawer -> Flow Chart
    Features:
    - 36+ Draw.io Geometric Flowchart, General, Swimlane & SOC Playbook Shapes
-   - Draw.io Signature Quick-Add Direction Arrows (▲ ▶ ▼ ◀) on selected shapes
+   - Draw.io Signature Quick-Add Direction Arrows on selected shapes
    - Double-Click Inline On-Canvas Text Editing
    - Swimlane Containers (Horizontal & Vertical Header Bands)
    - Orthogonal (90° Elbow), Curved & Straight Connectors
@@ -439,7 +439,6 @@
                 ctx.lineTo(x + w, y + h / 2);
                 ctx.lineTo(x + w - inset, y + h);
                 ctx.lineTo(x + inset, y + h);
-                ctx.closePath();
                 ctx.lineTo(x, y + h / 2);
                 ctx.closePath();
                 return;
@@ -634,7 +633,13 @@
 
     const saveToLocalStorage = () => {
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeDiagram()));
+            const snap = serializeDiagram();
+            if (window.MantisStudio && typeof window.MantisStudio.writeLocalDraft === 'function') {
+                window.MantisStudio.writeLocalDraft(STORAGE_KEY, snap);
+            } else {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(snap));
+            }
+            if (window.MantisStudio) window.MantisStudio.scheduleAutosave('flowchart');
         } catch (_) {}
     };
 
@@ -691,7 +696,7 @@
     const showToast = (msg, isError = false) => {
         const el = document.getElementById('fc-toast');
         if (!el) return;
-        el.innerHTML = `<i class="fa-solid ${isError ? 'fa-circle-exclamation' : 'fa-circle-check'}"></i> <span>${esc(msg)}</span>`;
+        el.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">${isError ? 'error' : 'check_circle'}</span> <span>${esc(msg)}</span>`;
         el.style.display = 'inline-flex';
         el.style.borderColor = isError ? 'rgba(239,68,68,0.5)' : 'rgba(16,185,129,0.5)';
         el.style.color = isError ? '#fca5a5' : '#6ee7b7';
@@ -707,7 +712,7 @@
     });
 
     // =========================================================================
-    // Ports, Draw.io Quick-Add Arrows (▲ ▶ ▼ ◀), & Hit Testing
+    // Ports, Draw.io Quick-Add Arrows, & Hit Testing
     // =========================================================================
     const getNodePorts = (n) => {
         const { w, h } = getNodeSize(n);
@@ -1534,7 +1539,7 @@
                 ctx.fillStyle = '#ffcc00';
                 ctx.fillRect(x + w - 5, y + h - 5, 10, 10);
 
-                // Draw.io Quick-Add Directional Arrows (▲ ▶ ▼ ◀) when single node is selected
+                // Draw.io Quick-Add Directional Arrows when single node is selected
                 if (state.selectedIds.size === 1) {
                     const arrows = getQuickAddArrows(n);
                     arrows.forEach((a) => {
@@ -1866,20 +1871,8 @@
         if (zoomEl) zoomEl.textContent = `${Math.round(state.zoom * 100)}%`;
     };
 
-    const startAnimationLoop = () => {
-        if (state.animFrameId) cancelAnimationFrame(state.animFrameId);
-        const step = () => {
-            const pane = document.getElementById('flowchart-draw-pane');
-            if (pane && pane.style.display !== 'none' && state.animateFlows) {
-                if (state.edges.some((e) => e.style === 'animated')) {
-                    state.animTick = (state.animTick + 1) % 1000;
-                    drawInteractiveCanvas();
-                }
-            }
-            state.animFrameId = requestAnimationFrame(step);
-        };
-        state.animFrameId = requestAnimationFrame(step);
-    };
+    const _animCtrl = window.MantisCanvasCore ? window.MantisCanvasCore.createAnimationController('flowchart-draw-pane', () => state.animateFlows && state.edges.some((e) => e.style === 'animated'), () => { state.animTick = (state.animTick + 1) % 1000; drawInteractiveCanvas(); }) : null;
+    const startAnimationLoop = () => { if (_animCtrl) _animCtrl.start(); };
 
     const fitToScreen = () => {
         const canvas = document.getElementById('fc-canvas');
@@ -1978,7 +1971,7 @@
         pane.innerHTML = `
             <header class="dd-topbar">
                 <div class="dd-topbar-left">
-                    <div class="dd-brand-icon" style="color:#ffcc00; border-color:rgba(255,204,0,0.4);"><i class="fa-solid fa-sitemap"></i></div>
+                    <div class="dd-brand-icon" style="color:#ffcc00; border-color:rgba(255,204,0,0.4);"><span class="material-symbols-outlined" aria-hidden="true">account_tree</span></div>
                     <div class="dd-brand-title-wrap">
                         <input type="text" id="fc-diagram-title-input" class="dd-brand-title-input" value="${esc(state.title)}" title="Click to rename flowchart">
                     </div>
@@ -1987,31 +1980,31 @@
                 <div class="dd-topbar-center">
                     <div class="dd-dropdown" id="fc-templates-dropdown">
                         <button type="button" class="dd-btn dd-btn-surface" id="fc-btn-templates">
-                            <i class="fa-solid fa-wand-magic-sparkles" style="color:var(--dd-accent);"></i>
+                            <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">auto_awesome</span>
                             <span>Flowchart Templates</span>
-                            <i class="fa-solid fa-chevron-down" style="font-size:0.6rem; opacity:0.65;"></i>
+                            <span class="material-symbols-outlined" style="font-size:14px; opacity:0.65;" aria-hidden="true">keyboard_arrow_down</span>
                         </button>
                         <div class="dd-dropdown-menu dark-scroll">
                             <div class="dd-dropdown-sec">Cyber &amp; SOC Playbooks</div>
                             <button type="button" class="dd-dropdown-item" data-fc-template="soc_playbook">
-                                <i class="fa-solid fa-sitemap" style="color:#ffcc00;"></i> SOC Alert Triage Swimlane Flow
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">account_tree</span> SOC Alert Triage Swimlane Flow
                             </button>
                             <button type="button" class="dd-dropdown-item" data-fc-template="ir_lifecycle">
-                                <i class="fa-solid fa-rotate" style="color:#10b981;"></i> NIST Incident Response Lifecycle
+                                <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">refresh</span> NIST Incident Response Lifecycle
                             </button>
                             <button type="button" class="dd-dropdown-item" data-fc-template="vuln_mgmt">
-                                <i class="fa-solid fa-shield-halved" style="color:#eab308;"></i> Vulnerability &amp; Patching Workflow
+                                <span class="material-symbols-outlined" style="color:#eab308;" aria-hidden="true">security</span> Vulnerability &amp; Patching Workflow
                             </button>
                             <div class="dd-dropdown-sec">Auto-Layout</div>
                             <button type="button" class="dd-dropdown-item" id="fc-menu-layout-tb">
-                                <i class="fa-solid fa-arrow-down-short-wide" style="color:#ffcc00;"></i> Auto-Layout Top-to-Bottom (↓)
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">sort</span> Auto-Layout Top-to-Bottom
                             </button>
                             <button type="button" class="dd-dropdown-item" id="fc-menu-layout-lr">
-                                <i class="fa-solid fa-arrow-right-arrow-left" style="color:#a855f7;"></i> Auto-Layout Left-to-Right (→)
+                                <span class="material-symbols-outlined" style="color:#a855f7;" aria-hidden="true">swap_horiz</span> Auto-Layout Left-to-Right
                             </button>
                             <div class="dd-dropdown-sec">Canvas</div>
                             <button type="button" class="dd-dropdown-item" id="fc-btn-clear-all" style="color:#fca5a5;">
-                                <i class="fa-solid fa-broom" style="color:#ef4444;"></i> New Blank Flowchart
+                                <span class="material-symbols-outlined" style="color:#ef4444;" aria-hidden="true">cleaning_services</span> New Blank Flowchart
                             </button>
                         </div>
                     </div>
@@ -2022,17 +2015,17 @@
                         </select>
                         <span class="dd-divider"></span>
                         <button type="button" class="dd-btn icon-only" id="fc-btn-undo" title="Undo (Ctrl+Z)" disabled>
-                            <i class="fa-solid fa-rotate-left"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">undo</span>
                         </button>
                         <button type="button" class="dd-btn icon-only" id="fc-btn-redo" title="Redo (Ctrl+Y)" disabled>
-                            <i class="fa-solid fa-rotate-right"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">redo</span>
                         </button>
                     </div>
                 </div>
 
                 <div class="dd-topbar-right">
                     <div class="dd-pill-group" role="group" aria-label="Download PNG">
-                        <span class="dd-export-label"><i class="fa-solid fa-download"></i> PNG</span>
+                        <span class="dd-export-label"><span class="material-symbols-outlined" aria-hidden="true">download</span> PNG</span>
                         <button type="button" class="dd-export-btn" id="fc-dl-png-transparent" title="Download PNG (Transparent Background)">
                             <span class="dd-dot-swatch dd-dot-transparent"></span> Transparent
                         </button>
@@ -2046,27 +2039,27 @@
 
                     <div class="dd-dropdown" id="fc-svg-dropdown">
                         <button type="button" class="dd-btn dd-btn-surface" id="fc-btn-svg-menu">
-                            <i class="fa-solid fa-file-shield" style="color:var(--dd-emerald);"></i>
+                            <span class="material-symbols-outlined" style="color:var(--dd-emerald);" aria-hidden="true">verified_user</span>
                             <span>Project / SVG</span>
-                            <i class="fa-solid fa-chevron-down" style="font-size:0.6rem; opacity:0.65;"></i>
+                            <span class="material-symbols-outlined" style="font-size:14px; opacity:0.65;" aria-hidden="true">keyboard_arrow_down</span>
                         </button>
                         <div class="dd-dropdown-menu">
                             <div class="dd-dropdown-sec">Editable Project Format (.mantis-flow)</div>
                             <button type="button" class="dd-dropdown-item" id="fc-menu-export-flow">
-                                <i class="fa-solid fa-file-arrow-down" style="color:#10b981;"></i> Export .mantis-flow File (Ctrl+S)
+                                <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">download</span> Export .mantis-flow File (Ctrl+S)
                             </button>
                             <button type="button" class="dd-dropdown-item" id="fc-menu-import-file">
-                                <i class="fa-solid fa-file-arrow-up" style="color:#ffcc00;"></i> Import .mantis-flow / .json File
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">upload_file</span> Import .mantis-flow / .json File
                             </button>
                             <div class="dd-dropdown-sec">Vector SVG Download</div>
                             <button type="button" class="dd-dropdown-item" data-fc-svg="transparent">
-                                <i class="fa-solid fa-chess-board" style="color:#ffcc00;"></i> SVG — Transparent BG
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">grid_on</span> SVG — Transparent BG
                             </button>
                             <button type="button" class="dd-dropdown-item" data-fc-svg="dark">
-                                <i class="fa-solid fa-moon" style="color:#94a3b8;"></i> SVG — Dark BG
+                                <span class="material-symbols-outlined" style="color:#94a3b8;" aria-hidden="true">dark_mode</span> SVG — Dark BG
                             </button>
                             <button type="button" class="dd-dropdown-item" data-fc-svg="white">
-                                <i class="fa-solid fa-sun" style="color:#ffcc00;"></i> SVG — White BG
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">light_mode</span> SVG — White BG
                             </button>
                         </div>
                     </div>
@@ -2075,7 +2068,7 @@
                     <input type="file" id="fc-img-file-input" accept="image/*" multiple style="display:none;">
 
                     <button type="button" class="dd-btn dd-btn-surface icon-only" id="fc-btn-toggle-inspector" title="Toggle Right Properties Bar" style="width:34px;">
-                        <i class="fa-solid fa-table-columns"></i>
+                        <span class="material-symbols-outlined" aria-hidden="true">view_column</span>
                     </button>
                 </div>
             </header>
@@ -2086,11 +2079,11 @@
                         <div class="dd-palette-top-row">
                             <span>Draw.io Shapes</span>
                             <button type="button" class="dd-inspector-collapse-btn" id="fc-btn-collapse-palette" title="Collapse Shapes Sidebar">
-                                <i class="fa-solid fa-angles-left"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_left</span>
                             </button>
                         </div>
                         <div class="dd-palette-search">
-                            <i class="fa-solid fa-magnifying-glass"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">search</span>
                             <input type="text" id="fc-asset-search" placeholder="Search flowchart shapes...">
                         </div>
                         <div class="dd-cat-pills" id="fc-cat-pills">
@@ -2107,44 +2100,44 @@
                         <div style="display:flex; justify-content:flex-start; min-width:110px;">
                             <button type="button" class="dd-expand-palette-pill" id="fc-btn-expand-palette" title="Expand Shapes Sidebar">
                                 <span>Shapes</span>
-                                <i class="fa-solid fa-angles-right" style="color:var(--dd-accent);"></i>
+                                <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">keyboard_double_arrow_right</span>
                             </button>
                         </div>
 
                         <div class="dd-floating-dock" role="toolbar" aria-label="Flowchart tools">
                             <button type="button" class="dd-dock-btn active" data-fc-mode="select" title="Select & Move (V)">
-                                <i class="fa-solid fa-arrow-pointer"></i> <span>Select</span> <kbd>V</kbd>
+                                <span class="material-symbols-outlined" aria-hidden="true">near_me</span> <span>Select</span> <kbd>V</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" data-fc-mode="connect" title="Connect Shapes (C)">
-                                <i class="fa-solid fa-share-nodes"></i> <span>Connect</span> <kbd>C</kbd>
+                                <span class="material-symbols-outlined" aria-hidden="true">share</span> <span>Connect</span> <kbd>C</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" data-fc-mode="zone" title="Draw Swimlane / Pool (Z)">
-                                <i class="fa-solid fa-table-columns"></i> <span>Swimlane</span> <kbd>Z</kbd>
+                                <span class="material-symbols-outlined" aria-hidden="true">view_column</span> <span>Swimlane</span> <kbd>Z</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" data-fc-mode="text" title="Add Note (T)">
-                                <i class="fa-solid fa-font"></i> <span>Note</span> <kbd>T</kbd>
+                                <span class="material-symbols-outlined" aria-hidden="true">text_fields</span> <span>Note</span> <kbd>T</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" id="fc-btn-insert-img" title="Insert Image (I)">
-                                <i class="fa-regular fa-image" style="color:var(--dd-cyan);"></i> <span>Image</span> <kbd>I</kbd>
+                                <span class="material-symbols-outlined" style="color:var(--dd-cyan);" aria-hidden="true">image</span> <span>Image</span> <kbd>I</kbd>
                             </button>
                             <button type="button" class="dd-dock-btn" data-fc-mode="pan" title="Pan Canvas (H or Space+Drag)">
-                                <i class="fa-solid fa-hand"></i> <span>Pan</span> <kbd>H</kbd>
+                                <span class="material-symbols-outlined" aria-hidden="true">pan_tool</span> <span>Pan</span> <kbd>H</kbd>
                             </button>
                             <span class="dd-divider"></span>
                             <button type="button" class="dd-dock-btn icon-only" id="fc-btn-layout-tb" title="Auto-Layout Top-to-Bottom">
-                                <i class="fa-solid fa-arrow-down-short-wide" style="color:#ffcc00;"></i>
+                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">sort</span>
                             </button>
                             <button type="button" class="dd-dock-btn icon-only" id="fc-btn-layout-lr" title="Auto-Layout Left-to-Right">
-                                <i class="fa-solid fa-arrow-right-arrow-left" style="color:#a855f7;"></i>
+                                <span class="material-symbols-outlined" style="color:#a855f7;" aria-hidden="true">swap_horiz</span>
                             </button>
                             <button type="button" class="dd-dock-btn icon-only dd-dock-btn-danger" id="fc-btn-delete" title="Delete Selected (Del)">
-                                <i class="fa-regular fa-trash-can"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">delete</span>
                             </button>
                         </div>
 
                         <div style="display:flex; justify-content:flex-end; min-width:110px;">
                             <button type="button" class="dd-expand-inspector-pill" id="fc-btn-expand-inspector" title="Expand Properties Bar">
-                                <i class="fa-solid fa-angles-left" style="color:var(--dd-accent);"></i>
+                                <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">keyboard_double_arrow_left</span>
                                 <span>Properties</span>
                             </button>
                         </div>
@@ -2170,10 +2163,10 @@
                         </div>
 
                         <div class="dd-zoom-controls">
-                            <button type="button" class="dd-zoom-btn" id="fc-zoom-out" title="Zoom Out"><i class="fa-solid fa-minus"></i></button>
+                            <button type="button" class="dd-zoom-btn" id="fc-zoom-out" title="Zoom Out"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
                             <span class="dd-zoom-readout" id="fc-zoom-readout">100%</span>
-                            <button type="button" class="dd-zoom-btn" id="fc-zoom-in" title="Zoom In"><i class="fa-solid fa-plus"></i></button>
-                            <button type="button" class="dd-zoom-btn" id="fc-zoom-fit" title="Fit to Screen"><i class="fa-solid fa-expand"></i></button>
+                            <button type="button" class="dd-zoom-btn" id="fc-zoom-in" title="Zoom In"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
+                            <button type="button" class="dd-zoom-btn" id="fc-zoom-fit" title="Fit to Screen"><span class="material-symbols-outlined" aria-hidden="true">open_in_full</span></button>
                         </div>
                     </div>
                 </section>
@@ -2185,7 +2178,7 @@
                             <span id="fc-inspector-type-badge" class="dd-inspector-badge">Flowchart</span>
                         </span>
                         <button type="button" class="dd-inspector-collapse-btn" id="fc-btn-collapse-inspector" title="Collapse Properties Bar">
-                            <i class="fa-solid fa-angles-right"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_right</span>
                         </button>
                     </div>
                     <div class="dd-inspector-body dark-scroll" id="fc-inspector-body"></div>
@@ -2223,7 +2216,7 @@
                             <span>${esc(cat.name)}</span>
                         </span>
                         <span class="dd-cat-count">${items.length}</span>
-                        <i class="fa-solid fa-chevron-down dd-cat-caret" style="font-size:0.64rem; color:#64748b;"></i>
+                        <span class="material-symbols-outlined dd-cat-caret" style="font-size:14px; color:#64748b;" aria-hidden="true">keyboard_arrow_down</span>
                     </button>
                     <div class="dd-flow-grid">
                         ${items.map((it) => `
@@ -2310,7 +2303,7 @@
                     </div>
 
                     <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="fc-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <i class="fa-regular fa-trash-can"></i> Delete Shape
+                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Shape
                     </button>
                 `;
                 bindInspectorInputs();
@@ -2368,8 +2361,8 @@
                             <label>Arrows</label>
                             <div class="dd-insp-row-control">
                                 <select id="fc-insp-edge-dir">
-                                    <option value="forward" ${(e.dir || 'forward') === 'forward' ? 'selected' : ''}>Forward (→)</option>
-                                    <option value="both" ${e.dir === 'both' ? 'selected' : ''}>Bidirectional (↔)</option>
+                                    <option value="forward" ${(e.dir || 'forward') === 'forward' ? 'selected' : ''}>Forward</option>
+                                    <option value="both" ${e.dir === 'both' ? 'selected' : ''}>Bidirectional</option>
                                     <option value="none" ${e.dir === 'none' ? 'selected' : ''}>None (—)</option>
                                 </select>
                             </div>
@@ -2380,7 +2373,7 @@
                         ${renderSwatches(e.color || '#38bdf8', 'edge-color')}
                     </div>
                     <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="fc-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <i class="fa-regular fa-trash-can"></i> Delete Connector
+                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Connector
                     </button>
                 `;
                 bindInspectorInputs();
@@ -2409,7 +2402,7 @@
                         ${renderSwatches(z.color || '#38bdf8', 'zone-color')}
                     </div>
                     <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="fc-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <i class="fa-regular fa-trash-can"></i> Delete Swimlane
+                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Swimlane
                     </button>
                 `;
                 bindInspectorInputs();
@@ -2431,10 +2424,10 @@
                 <div class="dd-insp-sec-title">Auto-Arrange Flowchart</div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
                     <button type="button" class="dd-image-upload-btn" id="fc-insp-layout-tb">
-                        <i class="fa-solid fa-arrow-down-short-wide" style="color:#ffcc00;"></i> Top-to-Bottom
+                        <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">sort</span> Top-to-Bottom
                     </button>
                     <button type="button" class="dd-image-upload-btn" id="fc-insp-layout-lr">
-                        <i class="fa-solid fa-arrow-right-arrow-left" style="color:#a855f7;"></i> Left-to-Right
+                        <span class="material-symbols-outlined" style="color:#a855f7;" aria-hidden="true">swap_horiz</span> Left-to-Right
                     </button>
                 </div>
             </div>
@@ -2443,17 +2436,17 @@
                 <div class="dd-insp-sec-title">Project File (.mantis-flow)</div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
                     <button type="button" class="dd-image-upload-btn" id="fc-insp-save-btn">
-                        <i class="fa-solid fa-download" style="color:#10b981;"></i> Save Flow
+                        <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">download</span> Save Flow
                     </button>
                     <button type="button" class="dd-image-upload-btn" id="fc-insp-open-btn">
-                        <i class="fa-solid fa-upload" style="color:#ffcc00;"></i> Open Flow
+                        <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">upload</span> Open Flow
                     </button>
                 </div>
             </div>
 
             <div class="dd-insp-section" style="font-size:0.72rem; color:#8b9bb4; line-height:1.5;">
                 <div class="dd-insp-sec-title">Draw.io Tips</div>
-                <div>• Select any shape and click its <strong>▲ ▶ ▼ ◀</strong> arrows to quick-add the next connected step.</div>
+                <div>• Select any shape and click its <strong>direction arrows</strong> to quick-add the next connected step.</div>
                 <div>• <strong>Double-click</strong> any shape to edit text directly on the canvas.</div>
             </div>
         `;
@@ -3249,6 +3242,55 @@
             });
             ro.observe(wrap);
         }
+        if (!state.globalEventsBound) {
+            state.globalEventsBound = true;
+            document.addEventListener('click', (e) => {
+                if (!e.target.closest('.dd-dropdown')) closeDropdowns();
+            });
+            window.addEventListener('keydown', (e) => {
+                const pane = document.getElementById('flowchart-draw-pane');
+                if (!pane || pane.style.display === 'none') return;
+                const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+                if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+
+                if (e.code === 'Space') {
+                    state.spacePressed = true;
+                    return;
+                }
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+                    e.preventDefault();
+                    if (e.shiftKey) redo(); else undo();
+                    return;
+                }
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+                    e.preventDefault();
+                    redo();
+                    return;
+                }
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                    e.preventDefault();
+                    saveToLocalStorage();
+                    showToast('Flow chart saved');
+                    return;
+                }
+                if (e.key === 'Delete' || e.key === 'Backspace') {
+                    if (state.selectedId) {
+                        e.preventDefault();
+                        deleteSelection();
+                    }
+                    return;
+                }
+                const toolKeys = { v: 'select', c: 'connect', z: 'zone', t: 'text', h: 'pan' };
+                const k = e.key.toLowerCase();
+                if (!e.ctrlKey && !e.metaKey && !e.altKey && toolKeys[k]) {
+                    e.preventDefault();
+                    setMode(toolKeys[k]);
+                }
+            });
+            window.addEventListener('keyup', (e) => {
+                if (e.code === 'Space') state.spacePressed = false;
+            });
+        }
     };
 
     window.openFlowchartDraw = () => {
@@ -3256,8 +3298,9 @@
             state.initialized = true;
             let loaded = null;
             try {
-                const raw = localStorage.getItem(STORAGE_KEY);
-                if (raw) loaded = JSON.parse(raw);
+                loaded = (window.MantisStudio && typeof window.MantisStudio.readLocalDraft === 'function')
+                    ? window.MantisStudio.readLocalDraft(STORAGE_KEY)
+                    : JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
             } catch (_) {}
 
             if (loaded && (loaded.nodes?.length || loaded.zones?.length)) {
@@ -3266,9 +3309,32 @@
                 applySnapshot(TEMPLATES.soc_playbook());
             }
             renderStudioShell();
+            if (window.MantisStudio) {
+                const barHost = document.querySelector('#flowchart-draw-pane .dd-topbar-right');
+                window.MantisStudio.attachWorkspaceControls({
+                    toolType: 'flowchart',
+                    getFigure: () => renderOffscreenCanvas('white'),
+                    container: barHost,
+                    localStorageKey: STORAGE_KEY,
+                    getTitle: () => state.title || 'Untitled Flow Chart',
+                    getPayload: () => serializeDiagram(),
+                    applyDocument: (doc) => {
+                        if (doc && doc.payload) {
+                            applySnapshot(doc.payload);
+                            if (doc.title) state.title = doc.title;
+                            const ti = document.getElementById('fc-title-input');
+                            if (ti) ti.value = state.title;
+                            saveToLocalStorage();
+                            requestRender();
+                            setTimeout(fitToScreen, 40);
+                        }
+                    },
+                });
+            }
             startAnimationLoop();
             setTimeout(fitToScreen, 60);
         } else {
+            startAnimationLoop();
             setTimeout(requestRender, 20);
         }
     };

@@ -34,6 +34,7 @@ env/
 *.session
 *.session-journal
 backend/data/credential_stealer.key
+backend/data/phish_feeds.state.json
 
 # ==========================================
 # Databases
@@ -42,6 +43,9 @@ backend/data/credential_stealer.key
 *.db
 *.db-shm
 *.db-wal
+# New copies that MANTIS builds before it replaces a database
+*.db.new
+*.db.new-*
 backend/data/*.db
 backend/data/*.sqlite3
 
@@ -61,6 +65,7 @@ backend/data/agent_audit.jsonl
 backend/data/offensive_agency_state.json
 backend/data/*.zip
 backend/data/ransomware_snapshots/
+backend/data/evidence/
 backend/data/intelligence_snapshots/
 
 # YARA Rules (External/Downloaded)
@@ -69,6 +74,7 @@ backend/data/yara-rules/yara-forge/
 backend/data/yara-rules/yaraify/
 backend/data/yara-rules/malpedia/
 !backend/data/yara-rules/.gitkeep
+backend/data/yara_index_cache/
 
 # SIGMA Rules (External/Downloaded from Upstream Repositories)
 backend/data/sigma-rules/sigma-hq/
@@ -133,18 +139,56 @@ release-work/
 .DS_Store
 Thumbs.db
 /tests
-docs/kaspersky_tip_backlog.md
 *.yara
 /backend/tests
 /backend/data/sigma-rules
 backend/data/staging/README.txt
 /backend/data/malware_db/samples
 /backend/data/staging
-/backend/scripts/*
 /backend/data/yara-rules
-!/backend/scripts/test_tg_harvester_limits.py
 
 # Locally downloaded reverse-engineering tools (Ghidra, GoReSym, ILSpy, .NET runtime) - large binaries, not for git
 backend/data/tools/
 /backend/scripts
-backend/scripts/test_opendir_hunt.py
+
+# ==========================================
+# Local Development Artifacts (not part of a release)
+# ==========================================
+# Audit reports, code reviews, and work checkpoints
+/MANTIS-*
+/*-REVIEW.md
+/*-REPORT.md
+/*-CHECKPOINT.md
+
+# Backend tests. Files that Git already tracks stay tracked.
+/backend/test_*
+
+# Test and lint caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Downloaded repository archives and local runtime files
+backend/data/repo_archive_cache/
+# State that MANTIS writes, and automatic backups. The tracked copies in data/ are only starting values:
+# removing those from Git would delete them from existing installations on the next pull.
+backend/data/state/
+backend/data/backups/
+backend/data/archive/
+backend/data/cti_images/
+backend/data/*.bak
+backend/data/workspace/
+
+# Internal project documents: plans, reports, test screenshots, handovers and agent notes. User documentation in docs/ stays public.
+/docs/planning/
+/docs/evidence/
+/docs/handovers/
+/docs/ROADMAP.md
+/docs/DEVELOPMENT-STATUS.md
+/docs/AGENT-WORKFLOW.md
+/docs/DESIGN-SYSTEM.md
+/docs/ioc-search-final-audit.md
+
+AGENTS.md

@@ -6,6 +6,7 @@ from ai_providers.adapters import (
     check_config_ready,
     discover_models,
     parse_structured_json,
+    public_error_text,
     sanitize_error_text,
     strip_special_tokens,
     test_provider_connection,
@@ -21,6 +22,7 @@ from ai_providers.cli_exec import (
 from ai_providers.errors import (
     AIAuthError,
     AICancelledError,
+    AIConnectionError,
     AIError,
     AIProviderError,
     AIRateLimitError,
@@ -100,6 +102,7 @@ __all__ = [
     "oauth",
     "oauth_interactive_signin_reason",
     "parse_structured_json",
+    "public_error_text",
     "provider_category",
     "provider_host_capability",
     "providers_for_category",

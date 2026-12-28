@@ -1,2017 +1,1083 @@
+/**
+ * Stealer Intelligence: exposure explorer, watchlist, evidence sources, parsers, and jobs.
+ * Uses the SIGMA layout classes and the shared hd-* classes (sigma-rules.css).
+ */
 (() => {
-    const defaultSearch = { q: '', family: 'all', source_type: 'all', watchlist_only: false };
+    const pane = document.getElementById('credential-stealer-pane');
+    if (!pane) return;
+
+    const PAGE_SIZE = 50;
+    const FILE_TYPES = ['.txt', '.log', '.csv', '.zip', '.rar', '.7z'];
+    const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const ORIGINS = { local: 'Local path', upload: 'Upload', telegram: 'Telegram' };
+    const TARGET_TYPES = { domain: 'Domain', email_domain: 'Email domain', keyword: 'Keyword' };
+    const JOB_TYPES = { upload: 'Evidence import', local_folder: 'Local source scan', tg_sync: 'Telegram sync', manual_all: 'Full synchronization', weekly_auto: 'Scheduled synchronization' };
+    const JOB_STATES = { queued: 'Queued', running: 'Running', completed: 'Completed', partial: 'Partial', paused: 'Paused', failed: 'Failed', cancelled: 'Cancelled', skipped: 'Skipped' };
+    const TG_MODES = { all: 'All supported attachments', archives: 'Archives only', txt: 'Text logs only' };
+    const SORTS = { last_seen_desc: 'Last observed', first_seen_desc: 'First observed', sightings_desc: 'Most sightings', domain_asc: 'Domain (A–Z)', family_asc: 'Stealer family (A–Z)' };
+    const EMPTY_FILTERS = { q: '', family: '', source_name: '', source_type: '', date_from: '', date_to: '', watchlist_only: false, sort: 'last_seen_desc' };
+    pane.setAttribute('data-ai-withheld', '');
+
     const state = {
-        initialized: false,
-        activeTab: 'overview',
-        sourcesSub: 'local',
-        selectedParser: '',
-        revealAll: false,
-        revealedIds: new Set(),
-        deletingCredentials: false,
-        loadingVaultResults: false,
-        localPickerOpen: false,
-        searchDraft: { ...defaultSearch },
-        filters: { ...defaultSearch, limit: 60, offset: 0 },
-        overview: null,
-        credsData: { total: 0, items: [] },
-        sourcesData: { local: [], telegram: [], settings: {} },
-        parsersData: { parsers: [], unparsed_queue: [] },
-        watchlistData: { items: [] },
-        jobsData: { jobs: [] },
-        studioDraft: {
-            sample_snippet: '',
-            hint_family: '',
-            name: '',
-            stealer_family: '',
-            mode: 'block_regex',
-            pattern: '',
-            explanation: '',
-            test_matches: [],
-            model: '',
-            warning: '',
-        },
-        pollTimer: null,
-        selectedUploadFiles: [],
-        lastUploadResult: null,
-        toast: { msg: '', isError: false, expiresAt: 0 },
-        deleteMgmt: {
-            isOpen: false,
-            loading: false,
-            deleting: false,
-            sources: [],
-            selectedKeys: new Set(),
-            searchQuery: '',
-        },
+        tab: 'overview', filters: { ...EMPTY_FILTERS }, page: 1, records: [],
+        watchlist: [], sources: { local: [], telegram: [], settings: {}, schedule: {} },
+        parsers: [], queue: [], jobs: [], openJob: '',
+        files: [], upload: null, uploadResult: null, importParser: '',
     };
 
-    const esc = (v) => String(v ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-
-    const maskPassword = (pw) => {
-        const s = String(pw ?? '');
-        if (!s) return '—';
-        if (s.length <= 2) return '••••';
-        return `${s[0]}${'•'.repeat(Math.min(8, Math.max(3, s.length - 2)))}${s[s.length - 1]}`;
+    // ---------------------------------------------------------------- helpers
+    const $ = id => document.getElementById(id);
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const icon = name => `<span class="material-symbols-outlined" aria-hidden="true">${name}</span>`;
+    const SPINNER = '<span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span>';
+    const num = v => Number(v || 0).toLocaleString();
+    const plural = (n, word) => `${num(n)} ${word}${Number(n) === 1 ? '' : 's'}`;
+    const isUpload = s => String(s.folder_path || '').startsWith('upload://');
+    const when = v => {
+        const d = v ? new Date(v) : null;
+        return d && !Number.isNaN(d.getTime()) ? d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
     };
+    const duration = (from, to) => {
+        const s = Math.max(0, Math.round((new Date(to || Date.now()) - new Date(from)) / 1000));
+        if (!Number.isFinite(s)) return '';
+        return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+    };
+    const badge = (kind, label) => `<span class="sigma-badge ${kind}">${esc(label)}</span>`;
+    const empty = (glyph, title, text, action = '') => `<div class="hd-empty">${icon(glyph)}<h3>${esc(title)}</h3><p>${esc(text)}</p>${action ? `<p>${action}</p>` : ''}</div>`;
+    const loading = text => `<div class="hd-empty">${SPINNER}<p>${esc(text)}</p></div>`;
+    const failed = (err, action) => empty('error', 'Request failed', err.message, `<button type="button" class="sigma-btn-secondary" data-cs="${action}">${icon('refresh')} Try again</button>`);
+    const button = (action, glyph, label, { id = '', cls = 'sigma-btn-secondary', disabled = false, title = '' } = {}) =>
+        `<button type="button" class="${cls}" data-cs="${action}" ${id !== '' ? `data-id="${esc(id)}"` : ''} ${disabled ? 'disabled' : ''} ${title ? `title="${esc(title)}"` : ''}>${icon(glyph)} ${esc(label)}</button>`;
+    const iconButton = (action, glyph, label, id, { danger = false, disabled = false } = {}) =>
+        `<button type="button" class="sgm-icon-btn ${danger ? 'danger' : ''}" data-cs="${action}" data-id="${esc(id)}" title="${esc(label)}" aria-label="${esc(label)}" ${disabled ? 'disabled' : ''}>${icon(glyph)}</button>`;
+    const facts = rows => `<dl class="hd-meta-list">${rows.filter(r => r[1] !== '' && r[1] !== null && r[1] !== undefined).map(([k, v, raw]) => `<dt>${esc(k)}</dt><dd>${raw ? v : esc(v)}</dd>`).join('')}</dl>`;
+    const table = (heads, rows) => `<div class="hd-table-wrap dark-scroll"><table class="hd-table"><thead><tr>${heads.map(h => `<th scope="col">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+    const options = (map, value, all) => `${all ? `<option value="">${esc(all)}</option>` : ''}${Object.entries(map).map(([k, v]) => `<option value="${esc(k)}" ${k === String(value) ? 'selected' : ''}>${esc(v)}</option>`).join('')}`;
+    const field = (label, html, hint = '') => `<label class="cs-field"><span>${esc(label)}</span>${html}${hint ? `<small>${esc(hint)}</small>` : ''}</label>`;
+    const check = (name, label, on) => `<label class="hd-check"><input type="checkbox" name="${name}" ${on ? 'checked' : ''}> ${esc(label)}</label>`;
 
-    const api = async (path, opts = {}) => {
-        const res = await fetch(path, opts);
+    async function api(path, method = 'GET', body) {
+        const opts = { method };
+        if (body instanceof FormData) opts.body = body;
+        else if (body !== undefined) { opts.headers = { 'Content-Type': 'application/json' }; opts.body = JSON.stringify(body); }
+        let res;
+        try { res = await fetch(`/api/credential-stealer${path}`, opts); }
+        catch { throw new Error('MANTIS could not be reached. Check that the server is running.'); }
         if (!res.ok) {
-            let detail = `${res.status} ${res.statusText}`;
-            try {
-                const j = await res.json();
-                detail = j.detail || j.error || detail;
-            } catch (_) {}
-            throw new Error(detail);
+            const detail = (await res.json().catch(() => ({}))).detail;
+            throw new Error(typeof detail === 'string' ? detail : `The request failed (HTTP ${res.status}).`);
         }
-        const ctype = res.headers.get('content-type') || '';
-        if (ctype.includes('application/json')) return res.json();
-        return res.text();
-    };
+        return res;
+    }
+    const getJson = async (path, method, body) => (await api(path, method, body)).json();
 
-    const supportedFileTypes = ['.txt', '.log', '.csv', '.zip', '.rar', '.7z'];
+    // Only the newest request of each kind may update the page.
+    const seq = {};
+    const latest = key => { const n = seq[key] = (seq[key] || 0) + 1; return () => seq[key] === n; };
 
-    const getUploadLabelText = () => {
-        const files = state.selectedUploadFiles || [];
-        if (!files.length) return supportedFileTypes.join(', ');
-        if (files.length === 1) return files[0].name;
-        return `${files.length} files selected (${files[0].name}, ...)`;
-    };
+    let statusTimer = null;
+    function say(message, kind = 'ok') {
+        const box = $('cs-status');
+        clearTimeout(statusTimer);
+        box.className = `hd-alert ${kind}`;
+        box.textContent = message;
+        box.hidden = !message;
+        if (message && kind !== 'error') statusTimer = setTimeout(() => { box.hidden = true; }, 7000);
+        if (message) pane.scrollTop = 0;
+    }
+    const confirmAction = (title, message, confirmText) => window.mantisConfirm({ title, message, confirmText, danger: true });
 
-    const getAiStatus = () => (
-        state.parsersData?.ai_status
-        || state.overview?.ai_status
-        || state.sourcesData?.ai_status
-        || {
-            available: false,
-            provider: '',
-            provider_label: '',
-            model: '',
-            reason: 'No AI provider is configured in MANTIS AI.',
-        }
-    );
+    // ---------------------------------------------------------------- shell
+    const TABS = [['overview', 'pie_chart', 'Overview'], ['explorer', 'manage_search', 'Exposure Explorer'], ['watchlist', 'track_changes', 'Watchlist'],
+        ['sources', 'database', 'Sources'], ['parsers', 'code', 'Parsers'], ['jobs', 'checklist', 'Jobs']];
+    const panel = (title, id, action = '') => `<section class="sigma-panel hd-panel"><div class="sigma-panel-header"><h3>${title}</h3>${action}</div><div id="${id}"></div></section>`;
 
-    const renderToastEl = () => {
-        const t = state.toast || {};
-        const active = Boolean(t.msg && Date.now() < (t.expiresAt || 0));
-        if (!active) {
-            return '<div id="cs-status-toast" class="cs-toast"></div>';
-        }
-        const border = t.isError ? 'rgba(239,68,68,0.45)' : 'rgba(16,185,129,0.42)';
-        const color = t.isError ? '#fca5a5' : '#6ee7b7';
-        const icon = t.isError ? 'fa-circle-exclamation' : 'fa-circle-check';
-        return `<div id="cs-status-toast" class="cs-toast" style="display:flex; border-color:${border}; color:${color};"><i class="fa-solid ${icon}"></i> <span>${esc(t.msg)}</span></div>`;
-    };
+    pane.innerHTML = `
+        <header class="page-header"><div class="page-header-main">
+            <div class="page-header-title-row"><span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="credential-stealer" aria-hidden="true">key</span><h1 class="page-header-title">Stealer Intelligence</h1></div>
+            <p class="page-header-description">Investigate credential exposure, analyze authorized stealer log evidence, and monitor affected assets.</p>
+        </div></header>
+        <div class="sigma-header-nav"><div class="sigma-nav-tabs">${TABS.map(([id, glyph, label]) => `<button type="button" class="sigma-nav-tab ${id === 'overview' ? 'active' : ''}" data-cs-tab="${id}">${icon(glyph)} <span>${label}</span></button>`).join('')}</div></div>
+        <div class="sigma-content-area">
+            <div id="cs-status" class="hd-alert" role="status" hidden></div>
+            <div class="sigma-view active" id="cs-view-overview"></div>
 
-    const showToast = (msg, isError = false) => {
-        const expiresAt = msg ? Date.now() + 7000 : 0;
-        state.toast = { msg: msg || '', isError: !!isError, expiresAt };
-        const bar = document.getElementById('cs-status-toast');
-        if (!bar) return;
-        bar.innerHTML = msg
-            ? `<i class="fa-solid ${isError ? 'fa-circle-exclamation' : 'fa-circle-check'}"></i> <span>${esc(msg)}</span>`
-            : '';
-        bar.style.display = msg ? 'flex' : 'none';
-        bar.style.borderColor = isError ? 'rgba(239,68,68,0.45)' : 'rgba(16,185,129,0.42)';
-        bar.style.color = isError ? '#fca5a5' : '#6ee7b7';
-        if (msg) {
-            setTimeout(() => {
-                if (state.toast.msg === msg && Date.now() >= state.toast.expiresAt) {
-                    state.toast = { msg: '', isError: false, expiresAt: 0 };
-                    const b = document.getElementById('cs-status-toast');
-                    if (b) b.style.display = 'none';
-                }
-            }, 7100);
-        }
-    };
-
-    const copyText = async (text, label = 'Copied') => {
-        try {
-            await navigator.clipboard.writeText(String(text ?? ''));
-            showToast(`${label} copied to clipboard.`);
-        } catch (err) {
-            showToast(`Copy failed: ${err.message}`, true);
-        }
-    };
-
-    // -----------------------------------------------------------------------
-    // Data Loaders
-    // -----------------------------------------------------------------------
-    const fetchVaultResults = (filters) => {
-        const qs = new URLSearchParams({
-            ...filters,
-            include_plaintext: state.revealAll ? 'true' : 'false',
-        });
-        return api(`/api/credential-stealer/credentials?${qs.toString()}`);
-    };
-
-    let vaultLoadId = 0;
-    const loadOverviewAndVault = async () => {
-        const loadId = ++vaultLoadId;
-        const filters = state.filters;
-        const [ov, creds, wl] = await Promise.all([
-            api('/api/credential-stealer/overview'),
-            fetchVaultResults(filters),
-            api('/api/credential-stealer/watchlist'),
-        ]);
-        if (loadId !== vaultLoadId) return;
-        state.overview = ov;
-        if (filters === state.filters) state.credsData = creds;
-        state.watchlistData = wl;
-    };
-
-    const applyVaultFilters = async (filters) => {
-        if (state.loadingVaultResults || state.deletingCredentials) return;
-        state.loadingVaultResults = true;
-        renderActiveSection();
-        try {
-            const creds = await fetchVaultResults(filters);
-            state.filters = filters;
-            state.credsData = creds;
-        } catch (err) {
-            showToast(err.message || 'Could not load credentials.', true);
-        } finally {
-            state.loadingVaultResults = false;
-            if (state.activeTab === 'vault') renderActiveSection();
-        }
-    };
-
-    const loadSources = async () => {
-        state.sourcesData = await api('/api/credential-stealer/sources');
-    };
-
-    const loadParsers = async () => {
-        state.parsersData = await api('/api/credential-stealer/parsers');
-    };
-
-    const loadJobs = async () => {
-        state.jobsData = await api('/api/credential-stealer/jobs?limit=30');
-        const hasRunning = (state.jobsData.jobs || []).some(j => j.status === 'running');
-        if (hasRunning && !state.pollTimer) {
-            state.pollTimer = setInterval(async () => {
-                try {
-                    await loadJobs();
-                    const stillRunning = (state.jobsData.jobs || []).some(j => j.status === 'running');
-                    if (state.activeTab === 'jobs') renderActiveSection();
-                    if (!stillRunning) {
-                        clearInterval(state.pollTimer);
-                        state.pollTimer = null;
-                        await refreshAllData();
-                    }
-                } catch (_) {}
-            }, 2500);
-        } else if (!hasRunning && state.pollTimer) {
-            clearInterval(state.pollTimer);
-            state.pollTimer = null;
-        }
-    };
-
-    const refreshAllData = async () => {
-        await Promise.all([loadOverviewAndVault(), loadSources(), loadParsers(), loadJobs()]);
-        renderShell();
-    };
-
-    // -----------------------------------------------------------------------
-    // Section Renderers
-    // -----------------------------------------------------------------------
-    const renderVaultSection = () => {
-        const families = state.overview?.families || [];
-        const creds = state.credsData?.items || [];
-        const total = state.credsData?.total || 0;
-        const draft = state.searchDraft;
-        const busy = state.loadingVaultResults || state.deletingCredentials;
-        const hasFilters = state.filters.q || state.filters.family !== 'all'
-            || state.filters.source_type !== 'all' || state.filters.watchlist_only;
-        const familyOpts = [`<option value="all">All Stealer Families</option>`]
-            .concat(families.map(f => `<option value="${esc(f.family)}" ${draft.family === f.family ? 'selected' : ''}>${esc(f.family)} (${f.count})</option>`))
-            .join('');
-
-        return `
-            <form id="cs-vault-search" class="cs-vault-search" role="search" aria-label="Credential vault">
-                <label class="cs-search-label" for="cs-search-input">Search credentials</label>
-                <div class="cs-search-row">
-                    <div class="cs-search-box">
-                        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-                        <input id="cs-search-input" name="q" type="search" autocomplete="off" spellcheck="false"
-                            value="${esc(draft.q)}" placeholder="Domain, URL, username, email, victim IP, or source">
+            <div class="sigma-view" id="cs-view-explorer">
+                <form class="sigma-explorer-toolbar" id="cs-filters" role="search" aria-label="Exposure records">
+                    <div class="sigma-filters-inputs-row">
+                        <div class="sigma-search-wrap">${icon('search')}<input name="q" type="text" class="sigma-search-input" autocomplete="off" spellcheck="false" placeholder="Search domain, URL, account, IP address, or source..." aria-label="Search exposure records"></div>
+                        <select name="family" class="sigma-filter-select" aria-label="Stealer family"><option value="">All Families</option></select>
+                        <select name="source_name" class="sigma-filter-select" aria-label="Evidence source"><option value="">All Sources</option></select>
+                        <select name="sort" class="sigma-filter-select" aria-label="Sort records">${options(SORTS, 'last_seen_desc')}</select>
+                        <button type="button" class="sigma-btn-secondary hd-tool" data-cs="more-filters" aria-expanded="false" aria-controls="cs-more-filters">${icon('tune')} More Filters</button>
+                        <button type="button" class="sigma-btn-secondary hd-tool" data-cs="reset-filters">Reset</button>
                     </div>
-                    <button type="submit" class="cs-btn cs-search-submit" id="cs-search-submit" aria-disabled="${busy}">
-                        ${state.loadingVaultResults ? 'Loading&hellip;' : 'Search'}
-                    </button>
-                </div>
-                <div class="cs-search-filters">
-                    <label class="cs-filter-field">
-                        <span>Stealer Family</span>
-                        <select id="cs-filter-family" name="family" class="cs-select">${familyOpts}</select>
-                    </label>
-                    <label class="cs-filter-field">
-                        <span>Source</span>
-                        <select id="cs-filter-source" name="source_type" class="cs-select">
-                            <option value="all" ${draft.source_type === 'all' ? 'selected' : ''}>All Sources</option>
-                            <option value="local" ${draft.source_type === 'local' ? 'selected' : ''}>Local Folder</option>
-                            <option value="telegram" ${draft.source_type === 'telegram' ? 'selected' : ''}>Telegram</option>
-                            <option value="upload" ${draft.source_type === 'upload' ? 'selected' : ''}>Direct Upload</option>
-                        </select>
-                    </label>
-                    <label class="cs-switch cs-watchlist-filter" title="Filter results to only credentials matching your watchlist targets">
-                        <input id="cs-filter-watchlist" name="watchlist_only" type="checkbox" role="switch" ${draft.watchlist_only ? 'checked' : ''}>
-                        <span class="cs-switch-track" aria-hidden="true"></span>
-                        <span>Watchlist Hits Only</span>
-                    </label>
-                </div>
-            </form>
-
-            <div class="cs-results-bar">
-                <div class="cs-results-title" role="status">
-                    <strong>${total.toLocaleString()} ${hasFilters ? 'matching' : 'indexed'} ${total === 1 ? 'credential' : 'credentials'}</strong>
-                    ${state.filters.q ? `<span title="${esc(state.filters.q)}">Results for &ldquo;${esc(state.filters.q)}&rdquo;</span>` : ''}
-                </div>
-                <div class="cs-results-actions">
-                    <button type="button" id="cs-toggle-reveal-all" class="cs-btn cs-btn-sm ${state.revealAll ? 'cs-btn-primary' : ''}">
-                        <i class="fa-solid ${state.revealAll ? 'fa-eye' : 'fa-eye-slash'}"></i> ${state.revealAll ? 'Hide Passwords' : 'Reveal All'}
-                    </button>
-                    <button type="button" id="cs-btn-export-csv" class="cs-btn cs-btn-sm">
-                        <i class="fa-solid fa-file-csv"></i> Export CSV
-                    </button>
-                    <button type="button" id="cs-btn-delete-mgmt" class="cs-btn cs-btn-sm cs-btn-danger"
-                        ${busy || !state.overview?.metrics?.total_credentials ? 'disabled' : ''}
-                        title="Manage and selectively delete indexed credentials by source">
-                        <i class="fa-solid fa-trash-can"></i> Delete Management
-                    </button>
-                </div>
-            </div>
-
-            <div class="cs-table-wrap">
-                <table class="cs-table">
-                    <thead>
-                        <tr>
-                            <th>Target Domain / URL</th>
-                            <th>Username / Email</th>
-                            <th>Password (Plaintext)</th>
-                            <th>Stealer Family</th>
-                            <th>Source &amp; Parser</th>
-                            <th style="text-align:right;">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${creds.length ? creds.map(c => {
-                            const isRevealed = state.revealAll || state.revealedIds.has(c.id);
-                            const pwShown = isRevealed ? c.password_plain : maskPassword(c.password_plain);
-                            return `
-                                <tr>
-                                    <td>
-                                        <div class="cs-domain-cell">
-                                            <div class="cs-domain-title">
-                                                <span>${esc(c.domain || '—')}</span>
-                                            </div>
-                                            <div class="cs-url-sub" title="${esc(c.url)}">${esc(c.url)}</div>
-                                        </div>
-                                    </td>
-                                    <td>
-                                        <div class="cs-mono-cell">
-                                            <span class="cs-mono-text" title="${esc(c.username)}">${esc(c.username || '—')}</span>
-                                            ${c.username ? `<button type="button" class="cs-icon-mini" data-cs-action="copy-text" data-val="${esc(c.username)}" title="Copy Username"><i class="fa-regular fa-copy"></i></button>` : ''}
-                                        </div>
-                                    </td>
-                                    <td>
-                                        <div class="cs-pw-pill">
-                                            <span class="cs-mono-text" style="color:${isRevealed ? '#fde047' : '#94a3b8'};">${esc(pwShown)}</span>
-                                            <button type="button" class="cs-icon-mini" data-cs-action="toggle-pw" data-id="${c.id}" title="${isRevealed ? 'Hide Password' : 'Reveal Plaintext Password'}">
-                                                <i class="fa-solid ${isRevealed ? 'fa-eye-slash' : 'fa-eye'}"></i>
-                                            </button>
-                                            <button type="button" class="cs-icon-mini" data-cs-action="copy-text" data-val="${esc(c.password_plain)}" title="Copy Plaintext Password">
-                                                <i class="fa-regular fa-copy"></i>
-                                            </button>
-                                        </div>
-                                    </td>
-                                    <td>
-                                        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                            <span class="cs-badge family">${esc(c.stealer_family || 'Unknown')}</span>
-                                        </div>
-                                    </td>
-                                    <td>
-                                        <div style="display:flex; flex-direction:column; gap:3px;">
-                                            <span class="cs-badge">${esc(c.source_type)}: ${esc(c.source_name || '—')}</span>
-                                            <span style="font:400 0.69rem var(--font-mono); color:#64748b;">${esc(c.parser_name || c.file_name)} ${c.sightings > 1 ? `(&times;${c.sightings})` : ''}</span>
-                                        </div>
-                                    </td>
-                                    <td style="text-align:right;">
-                                        <button type="button" class="cs-icon-mini" data-cs-action="del-cred" data-id="${c.id}" title="Delete Record">
-                                            <i class="fa-solid fa-trash" style="color:#f87171;"></i>
-                                        </button>
-                                    </td>
-                                </tr>
-                            `;
-                        }).join('') : `
-                            <tr>
-                                <td colspan="6">
-                                    <div class="cs-empty">
-                                        <i class="fa-solid fa-key" style="font-size:1.8rem; margin-bottom:10px; display:block; color:#334155;"></i>
-                                        <strong style="color:#cbd5e1;">${hasFilters ? 'No matching credentials' : 'No credentials indexed yet'}</strong><br>
-                                        ${hasFilters
-                                            ? 'Adjust the query or filters and press Search.'
-                                            : 'Add a log source from Sources &amp; Weekly Harvester.'}
-                                    </div>
-                                </td>
-                            </tr>
-                        `}
-                    </tbody>
-                </table>
-            </div>
-
-            <div class="cs-pagination">
-                <span>Showing ${creds.length ? state.filters.offset + 1 : 0}&ndash;${state.filters.offset + creds.length} of <strong>${total}</strong> indexed credentials</span>
-                <div style="display:flex; gap:8px;">
-                    <button type="button" id="cs-page-prev" class="cs-btn cs-btn-sm" ${busy || state.filters.offset <= 0 ? 'disabled' : ''}>Prev</button>
-                    <button type="button" id="cs-page-next" class="cs-btn cs-btn-sm" ${busy || state.filters.offset + creds.length >= total ? 'disabled' : ''}>Next</button>
-                </div>
-            </div>
-        `;
-    };
-
-    const renderWatchlistSection = () => {
-        const items = state.watchlistData?.items || [];
-        const targetTypes = { domain: 'Domain', email_domain: 'Email Domain', keyword: 'Keyword' };
-        return `
-            <div class="cs-card cs-watchlist">
-                <div class="cs-card-head">
-                    <div class="cs-card-title">
-                        <div class="cs-card-icon danger"><i class="fa-solid fa-bullseye" aria-hidden="true"></i></div>
-                        <div>
-                            <h3>Corporate Asset Watchlist</h3>
-                            <p>Matching credentials are flagged in the Credential Vault.</p>
-                        </div>
+                    <div id="cs-more-filters" class="sigma-filters-inputs-row cs-more" hidden>
+                        <select name="source_type" class="sigma-filter-select" aria-label="Import method">${options(ORIGINS, '', 'All Import Methods')}</select>
+                        <label class="hd-check">Imported from <input type="date" name="date_from" class="hd-input"></label>
+                        <label class="hd-check">to <input type="date" name="date_to" class="hd-input"></label>
+                        ${check('watchlist_only', 'Watchlist matches only', false)}
                     </div>
-                </div>
-                <form id="cs-watchlist-form" class="cs-watchlist-form">
-                    <label class="cs-filter-field">
-                        <span>Target Type</span>
-                        <select name="target_type" class="cs-select">
-                            ${Object.entries(targetTypes).map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}
-                        </select>
-                    </label>
-                    <label class="cs-filter-field">
-                        <span>Target</span>
-                        <input name="value" class="cs-input" placeholder="e.g. acme.com" required>
-                    </label>
-                    <label class="cs-filter-field">
-                        <span>Description (optional)</span>
-                        <input name="description" class="cs-input">
-                    </label>
-                    <button type="submit" class="cs-btn cs-btn-primary"><i class="fa-solid fa-plus"></i> Add &amp; Match</button>
                 </form>
-                <div class="cs-source-list">
-                    ${items.length ? items.map(item => `
-                        <div class="cs-source-item">
-                            <div class="cs-watchlist-target">
-                                <strong>${esc(item.value)}</strong>
-                                <span class="cs-badge">${esc(targetTypes[item.target_type] || item.target_type)}</span>
-                                <span class="cs-badge ${item.hits_count > 0 ? 'hit' : ''}">${item.hits_count} ${item.hits_count === 1 ? 'hit' : 'hits'}</span>
-                                ${item.description ? `<div class="cs-source-meta">${esc(item.description)}</div>` : ''}
-                            </div>
-                            <button type="button" class="cs-btn cs-btn-sm cs-btn-danger" data-cs-action="del-watchlist"
-                                data-id="${item.id}" aria-label="Remove ${esc(item.value)}">
-                                <i class="fa-solid fa-trash" aria-hidden="true"></i>
-                            </button>
-                        </div>
-                    `).join('') : `
-                        <div class="cs-empty-box">
-                            <div class="cs-empty-icon"><i class="fa-solid fa-bullseye" aria-hidden="true"></i></div>
-                            <span>No watchlist targets configured yet.</span>
-                        </div>
-                    `}
-                </div>
-            </div>
-        `;
-    };
-
-    // ---- Overview tab: charts from /api/credential-stealer/overview (already loaded as state.overview) ----
-    const renderOverviewSection = () => {
-        const ov = state.overview || {};
-        const m = ov.metrics || {};
-        const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-        return `
-            <div class="dc-grid">
-                <section class="dc-panel"><h4><i class="fa-solid fa-user-secret"></i> Credentials by stealer family</h4><div class="dc-chart dc-tall" id="cs-chart-families"></div></section>
-                <section class="dc-panel"><h4><i class="fa-solid fa-globe"></i> Top domains</h4><div class="dc-chart dc-tall" id="cs-chart-domains"></div></section>
-            </div>
-            <div class="dc-note">Totals: ${esc(m.total_credentials ?? 0)} credentials · ${esc(m.unique_domains ?? 0)} unique domains · ${esc(m.watchlist_hits ?? 0)} watchlist hits. Charts are drawn from the current vault contents.</div>`;
-    };
-
-    const mountOverviewCharts = () => {
-        if (!window.MantisCharts) return;
-        const ov = state.overview || {};
-        const fam = ov.families || [];
-        const dom = ov.top_domains || [];
-        const famEl = document.getElementById('cs-chart-families');
-        if (famEl) window.MantisCharts.doughnut(famEl, {
-            labels: fam.map(f => f.family), values: fam.map(f => Number(f.count || 0)),
-            emptyText: 'No stealer families recorded yet.',
-        });
-        const domEl = document.getElementById('cs-chart-domains');
-        if (domEl) window.MantisCharts.bar(domEl, {
-            labels: dom.map(d => d.domain),
-            datasets: [{ label: 'Credentials', data: dom.map(d => Number(d.count || 0)) }],
-            horizontal: true, emptyText: 'No domains recorded yet.',
-        });
-    };
-
-    // ---- Sources tab: three focused sub-tabs (Local Scan / Telegram / Automation) ----
-    const renderSourcesTabs = () => {
-        const sub = state.sourcesSub || 'local';
-        const tabs = [
-            ['local', 'fa-solid fa-folder-open', 'Local Scan'],
-            ['telegram', 'fa-brands fa-telegram', 'Telegram'],
-            ['automation', 'fa-solid fa-calendar-check', 'Automation'],
-        ];
-        return `<div class="cs-subtabs" role="tablist" aria-label="Sources sections">${tabs.map(([id, icon, label]) => `
-            <button type="button" class="cs-subtab${sub === id ? ' active' : ''}" data-cs-subtab="${id}" role="tab" aria-selected="${sub === id}">
-                <i class="${icon}" aria-hidden="true"></i><span>${label}</span>
-            </button>`).join('')}</div>`;
-    };
-
-    const renderParserSelect = () => {
-        const parsers = (state.parsersData?.parsers || []).filter(p => Number(p.enabled ?? 1) !== 0);
-        const current = state.selectedParser || '';
-        return `
-            <div class="cs-field" style="margin-bottom:0; flex:1; min-width:220px;">
-                <label class="cs-field-label" for="cs-parser-select">Parser</label>
-                <select id="cs-parser-select" class="cs-select" style="width:100%;">
-                    <option value="">Auto-detect (recommended)</option>
-                    ${parsers.map(p => `<option value="${esc(p.name)}" ${current === p.name ? 'selected' : ''}>${esc(p.name)}${Number(p.is_builtin ?? 0) ? '' : ' (custom)'}</option>`).join('')}
-                </select>
-            </div>`;
-    };
-
-    const renderUploadResult = () => {
-        const ur = state.lastUploadResult;
-        if (!ur) return '';
-        const summaries = ur.file_summaries || [];
-        const errors = summaries.flatMap(f => f.archive_errors || []);
-        const names = summaries.filter(f => !f.archive_errors?.length || f.creds_found || f.unparsed)
-            .map(f => f.file_name).join(', ') || 'uploaded files';
-        const archiveWarning = errors.length ? `
-            <div class="cs-upload-result is-error" role="alert">
-                <div class="cs-upload-result-msg">
-                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-                    <span>${errors.map(esc).join('<br>')}</span>
-                </div>
-                <button type="button" class="cs-icon-mini" data-cs-action="clear-upload-result" title="Dismiss"><i class="fa-solid fa-xmark"></i></button>
-            </div>` : '';
-        if ((ur.creds_found || 0) > 0) {
-            return `${archiveWarning}
-                <div class="cs-upload-result">
-                    <div class="cs-upload-result-msg">
-                        <i class="fa-solid fa-circle-check"></i>
-                        <span>Extracted <strong>${ur.creds_found}</strong> credentials (<strong>${ur.creds_new}</strong> new) from <code>${esc(names)}</code>.</span>
-                    </div>
-                    <div style="display:flex; gap:6px; align-items:center;">
-                        <button type="button" class="cs-btn cs-btn-sm cs-btn-primary" data-cs-action="goto-vault"><i class="fa-solid fa-database"></i> View Vault</button>
-                        <button type="button" class="cs-icon-mini" data-cs-action="clear-upload-result" title="Dismiss"><i class="fa-solid fa-xmark"></i></button>
-                    </div>
-                </div>
-            `;
-        }
-        if ((ur.unparsed_files || 0) > 0) {
-            return `${archiveWarning}
-                <div class="cs-upload-result is-warn">
-                    <div class="cs-upload-result-msg">
-                        <i class="fa-solid fa-triangle-exclamation"></i>
-                        <span><code>${esc(names)}</code> did not match the selected parser or any built-in rule and was queued for <strong>AI Parser Studio</strong>.</span>
-                    </div>
-                    <div style="display:flex; gap:6px; align-items:center;">
-                        <button type="button" class="cs-btn cs-btn-sm cs-btn-ai" data-cs-action="goto-studio-unparsed"><i class="fa-solid fa-wand-magic-sparkles"></i> Open in AI Studio</button>
-                        <button type="button" class="cs-icon-mini" data-cs-action="clear-upload-result" title="Dismiss"><i class="fa-solid fa-xmark"></i></button>
-                    </div>
-                </div>
-            `;
-        }
-        if (archiveWarning) return archiveWarning;
-        return `
-            <div class="cs-upload-result is-error">
-                <div class="cs-upload-result-msg">
-                    <i class="fa-solid fa-circle-info"></i>
-                    <span>Processed <code>${esc(names)}</code>: 0 credentials found (file empty or no text entries detected).</span>
-                </div>
-                <button type="button" class="cs-icon-mini" data-cs-action="clear-upload-result" title="Dismiss"><i class="fa-solid fa-xmark"></i></button>
-            </div>
-        `;
-    };
-
-    const renderLocalSourcesList = () => {
-        const localSources = state.sourcesData?.local || [];
-        return `
-            <div class="cs-source-list">
-                ${localSources.length ? localSources.map(src => `
-                    <div class="cs-source-item">
-                        <div>
-                            <strong>${esc(src.label)} <span class="cs-badge ${src.status === 'scanning' ? 'syncing' : (src.status === 'error' || src.status === 'unparsed') ? 'error' : 'ready'}">${esc(src.status)}</span>${src.delete_after_parse ? ' <span class="cs-badge" style="color:#f87171; border-color:rgba(239,68,68,0.3); font-size:10px;"><i class="fa-solid fa-trash-can"></i> Auto-Delete</span>' : ''}</strong>
-                            <div class="cs-source-meta">${esc(src.folder_path)}</div>
-                            <div class="cs-source-meta">${src.files_scanned} files &bull; ${src.total_creds} creds &bull; ${src.last_scanned_at ? 'Last: ' + esc(src.last_scanned_at) : 'Never scanned'}</div>
-                        </div>
-                        <div style="display:flex; gap:6px; flex-shrink:0;">
-                            ${String(src.folder_path || '').startsWith('upload://') ? '' : `<button type="button" class="cs-btn cs-btn-sm" data-cs-action="scan-local" data-id="${src.id}" title="Re-scan folder"><i class="fa-solid fa-rotate"></i></button>`}
-                            <button type="button" class="cs-btn cs-btn-sm cs-btn-danger" data-cs-action="del-local" data-id="${src.id}" title="Remove source"><i class="fa-solid fa-trash"></i></button>
-                        </div>
-                    </div>
-                `).join('') : `
-                    <div class="cs-empty-box">
-                        <div class="cs-empty-icon"><i class="fa-regular fa-folder-open"></i></div>
-                        <span>Nothing scanned yet. Upload files above, or scan a folder under <strong>Advanced</strong>.</span>
-                    </div>
-                `}
-            </div>`;
-    };
-
-    const renderLocalPane = () => `
-        <div class="cs-card">
-            <div class="cs-card-head">
-                <div class="cs-card-title">
-                    <div class="cs-card-icon"><i class="fa-solid fa-file-arrow-up"></i></div>
-                    <div>
-                        <h3>Upload &amp; Parse</h3>
-                        <p>Drop credential logs or archives (${supportedFileTypes.map(ext => `<code>${ext}</code>`).join(', ')}).</p>
-                    </div>
-                </div>
+                <div class="cs-bar"><span id="cs-count" class="hd-muted" role="status"></span>
+                    <div class="hd-pane-actions">${button('export', 'download', 'Export CSV', { title: 'Accounts, victim IPs and passwords are masked in this export' })}
+                        <details class="hd-menu"><summary class="sgm-icon-btn" title="More actions" aria-label="More actions">${icon('more_vert')}</summary><div class="hd-menu-items">
+                            <button type="button" data-cs="export-plain">${icon('visibility')} Export with passwords</button>
+                            <button type="button" class="danger" data-cs="delete-by-source">${icon('delete')} Delete records by source</button></div></details></div></div>
+                <div id="cs-records"></div>
+                <div class="sigma-pagination-bar" id="cs-pager" style="display:none"><span class="sigma-pagination-info"></span><div class="sigma-pagination-controls"></div></div>
             </div>
 
-            <label class="cs-dropzone" id="cs-dropzone" for="cs-upload-files-input">
-                <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
-                <strong>Drop files here or click to browse</strong>
-                <span class="cs-dropzone-hint">Multiple files allowed</span>
-                <span id="cs-upload-file-label" class="cs-file-status">${esc(getUploadLabelText())}</span>
-            </label>
-            <input id="cs-upload-files-input" type="file" multiple accept="${supportedFileTypes.join(',')}" style="display:none;">
-
-            <div class="cs-form-row" style="align-items:flex-end; gap:10px; flex-wrap:wrap;">
-                ${renderParserSelect()}
-                <div class="cs-field" style="margin-bottom:0; flex:1; min-width:180px;">
-                    <label class="cs-field-label" for="cs-local-label-input">Source label (optional)</label>
-                    <input id="cs-local-label-input" class="cs-input" placeholder="e.g. Weekly Dump Oct">
-                </div>
-                <button type="button" id="cs-upload-files-btn" class="cs-btn cs-btn-primary"><i class="fa-solid fa-bolt"></i> Upload &amp; Parse</button>
+            <div class="sigma-view" id="cs-view-watchlist">
+                <div class="sigma-explorer-toolbar"><div class="sigma-filters-inputs-row">
+                    <div class="sigma-search-wrap">${icon('search')}<input id="cs-wl-q" type="text" class="sigma-search-input" placeholder="Search assets or descriptions..." aria-label="Search monitored assets"></div>
+                    <select id="cs-wl-type" class="sigma-filter-select" aria-label="Target type">${options(TARGET_TYPES, '', 'All Types')}</select>
+                    <button type="button" class="sigma-btn-primary hd-tool" data-cs="add-asset">${icon('add')} Add Asset</button></div></div>
+                <div class="cs-bar"><span id="cs-wl-count" class="hd-muted"></span><span class="hd-muted">Monitor only assets your organization owns or is authorized to monitor.</span></div>
+                <div id="cs-watchlist"></div>
             </div>
 
-            ${renderUploadResult()}
+            <div class="sigma-view" id="cs-view-sources">
+                ${panel('Evidence Import', 'cs-import')}
+                ${panel('Configured Sources', 'cs-sources', `<button type="button" class="sigma-btn-secondary" data-cs="add-source">${icon('add')} Add Source</button>`)}
+                ${panel('Scheduling', 'cs-schedule')}
+            </div>
 
-            <details class="cs-advanced">
-                <summary><i class="fa-solid fa-sliders" aria-hidden="true"></i> Advanced: scan a folder or selected files on disk<i class="fa-solid fa-chevron-down cs-advanced-chevron" aria-hidden="true"></i></summary>
-                <div class="cs-advanced-body">
-                    <div class="cs-field">
-                        <label class="cs-field-label" for="cs-local-path-input">Directory or File Path</label>
-                        <div class="cs-input-group">
-                            <input id="cs-local-path-input" type="text" placeholder="C:\\Users\\hp\\Downloads\\stealer_logs">
-                            <button type="button" id="cs-browse-file-btn" class="cs-group-btn" title="Select a local log or archive"${state.localPickerOpen ? ' disabled' : ''}>
-                                <i class="fa-solid fa-file-lines"></i> File...
-                            </button>
-                            <button type="button" id="cs-browse-folder-btn" class="cs-group-btn" title="Select a local folder"${state.localPickerOpen ? ' disabled' : ''}>
-                                <i class="fa-solid fa-folder-tree"></i> Folder...
-                            </button>
-                        </div>
-                    </div>
-                    <div class="cs-form-row" style="flex-wrap:wrap; gap:8px;">
-                        <label class="cs-switch" title="Scan subdirectories recursively">
-                            <input id="cs-local-recursive" type="checkbox" role="switch" checked>
-                            <span class="cs-switch-track" aria-hidden="true"></span>
-                            <span>Recursive</span>
-                        </label>
-                        <label class="cs-switch" title="Re-scan automatically during weekly automated harvester runs">
-                            <input id="cs-local-weekly" type="checkbox" role="switch" checked>
-                            <span class="cs-switch-track" aria-hidden="true"></span>
-                            <span>Weekly Sync</span>
-                        </label>
-                        <label class="cs-switch" title="Automatically delete parsed RAR, ZIP, and .txt files after successful ingestion to save disk space">
-                            <input id="cs-local-delete-after" type="checkbox" role="switch">
-                            <span class="cs-switch-track" aria-hidden="true"></span>
-                            <span style="color:#f87171;"><i class="fa-solid fa-trash-can" style="font-size:10px; margin-right:2px;"></i> Delete After Parse</span>
-                        </label>
-                        <button type="button" id="cs-local-scan-btn" class="cs-btn cs-btn-primary">
-                            <i class="fa-solid fa-play"></i> Scan Path
-                        </button>
-                    </div>
-                </div>
-            </details>
+            <div class="sigma-view" id="cs-view-parsers">
+                <details class="sigma-panel hd-panel cs-queue" id="cs-queue-panel"><summary>Unrecognized evidence <span id="cs-queue-count" class="sigma-badge status">0 pending</span></summary><div id="cs-queue"></div></details>
+                <div class="sigma-explorer-toolbar"><div class="sigma-filters-inputs-row">
+                    <div class="sigma-search-wrap">${icon('search')}<input id="cs-pr-q" type="text" class="sigma-search-input" placeholder="Search parsers or formats..." aria-label="Search parsers"></div>
+                    <select id="cs-pr-type" class="sigma-filter-select" aria-label="Parser type">${options({ builtin: 'Built-in', custom: 'Custom' }, '', 'All Types')}</select>
+                    <button type="button" class="sigma-btn-primary hd-tool" data-cs="new-parser">${icon('add')} New Parser</button></div></div>
+                <div id="cs-parsers"></div>
+            </div>
 
-            ${renderLocalSourcesList()}
+            <div class="sigma-view" id="cs-view-jobs">
+                <div class="sigma-explorer-toolbar"><div class="sigma-filters-inputs-row">
+                    <div class="sigma-search-wrap">${icon('search')}<input id="cs-job-q" type="text" class="sigma-search-input" placeholder="Search job names or results..." aria-label="Search jobs"></div>
+                    <select id="cs-job-status" class="sigma-filter-select" aria-label="Job status">${options(JOB_STATES, '', 'All Statuses')}</select>
+                    <select id="cs-job-type" class="sigma-filter-select" aria-label="Job type">${options(JOB_TYPES, '', 'All Job Types')}</select>
+                    <button type="button" class="sigma-btn-secondary hd-tool" data-cs="reload-jobs">${icon('refresh')} Refresh</button>
+                    <button type="button" class="sigma-btn-secondary hd-tool" data-cs="clear-jobs">${icon('delete')} Clear Logs</button></div></div>
+                <div id="cs-jobs"></div>
+            </div>
         </div>
-    `;
+        <div id="cs-modal" data-ai-withheld></div>`;
 
-    const renderTelegramPane = () => {
-        const tgSources = state.sourcesData?.telegram || [];
-        return `
-            <div class="cs-card">
-                <div class="cs-card-head">
-                    <div class="cs-card-title">
-                        <div class="cs-card-icon cyan"><i class="fa-brands fa-telegram"></i></div>
-                        <div>
-                            <h3>Telegram Channels</h3>
-                            <p>Reads channel history from the saved cursor and downloads allowed attachments and cloud links.</p>
-                        </div>
-                    </div>
-                </div>
+    function showTab(id) {
+        state.tab = id;
+        pane.querySelectorAll('[data-cs-tab]').forEach(b => {
+            b.classList.toggle('active', b.dataset.csTab === id);
+            b.toggleAttribute('aria-current', b.dataset.csTab === id);
+            if (b.dataset.csTab === id) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        });
+        pane.querySelectorAll('.sigma-content-area > .sigma-view').forEach(v => v.classList.toggle('active', v.id === `cs-view-${id}`));
+        window.dispatchEvent(new Event('mantis:subtab'));
+        return LOADERS[id]();
+    }
 
-                <div class="cs-field">
-                    <label class="cs-field-label" for="cs-tg-username">Channel &amp; Harvest Mode</label>
-                    <div class="cs-form-row" style="margin-bottom:0; flex-wrap:wrap; align-items:center;">
-                        <input id="cs-tg-username" class="cs-input" style="flex:1; min-width:170px;" placeholder="@channel_username or t.me/channel">
-                        <select id="cs-tg-mode" class="cs-select">
-                            <option value="all">All (Attachments + Cloud Links)</option>
-                            <option value="archives">Archives Only (.zip/.rar/.7z)</option>
-                            <option value="links">Cloud Links Only</option>
-                            <option value="txt">.txt Logs Only</option>
-                        </select>
-                        <select id="cs-tg-limit-mode" class="cs-select" title="Choose how many messages to read per sync">
-                            <option value="all" selected>All messages (drains the whole backlog)</option>
-                            <option value="number">Last N messages</option>
-                        </select>
-                        <input id="cs-tg-limit" type="number" class="cs-input" style="width:90px;" value="50" min="5" hidden title="Messages per sync">
-                        <button type="button" id="cs-tg-add-btn" class="cs-btn cs-btn-primary">
-                            <i class="fa-solid fa-plus"></i> Add Channel
-                        </button>
-                    </div>
-                    <p class="cs-field-help">Unlimited means one sync reads until it catches up. The cursor is saved, so a stopped run continues next time.</p>
-                </div>
-
-                <div class="cs-field" style="margin-bottom:12px;">
-                    <span class="cs-field-label">Cloud resolvers</span>
-                    <div class="cs-resolver-strip" style="margin-bottom:0;">
-                        <span class="cs-resolver-chip"><span class="cs-dot"></span> Pixeldrain API</span>
-                        <span class="cs-resolver-chip"><span class="cs-dot"></span> GoFile</span>
-                        <span class="cs-resolver-chip"><span class="cs-dot"></span> MediaFire</span>
-                        <span class="cs-resolver-chip"><span class="cs-dot amber"></span> Mega (megadl)</span>
-                        <span class="cs-resolver-chip"><span class="cs-dot"></span> Auto-Pass Caption</span>
-                    </div>
-                </div>
-
-                <div class="cs-source-list">
-                    ${tgSources.length ? tgSources.map(ch => `
-                        <div class="cs-source-item">
-                            <div>
-                                <strong>@${esc(ch.username)} <span class="cs-badge" title="Download mode: ${esc(ch.download_mode)}">${esc(ch.download_mode)}</span> <span class="cs-badge ${['syncing', 'stopping'].includes(ch.status) ? 'syncing' : ch.status === 'error' ? 'error' : 'ready'}" title="${esc(ch.status === 'stopping' ? 'Stopping the current download and saving completed progress.' : ch.status === 'paused' ? 'The next sync resumes from the saved cursor.' : ch.status === 'syncing' ? 'This channel is being read now.' : ch.status === 'error' ? 'The previous sync failed.' : 'This channel is ready to sync.')}">${esc(ch.status)}</span></strong>
-                                <div class="cs-source-meta">${esc(ch.title)} &bull; ${Number(ch.messages_read || 0).toLocaleString()} messages read &bull; ${Number(ch.files_downloaded || 0).toLocaleString()} files downloaded &bull; ${ch.total_creds} creds</div>
-                                <div class="cs-source-meta">${ch.last_synced_at ? `Last sync: ${esc(ch.last_synced_at)} (message #${ch.last_message_id})` : 'Never synced'}${ch.status === 'paused' ? ` &bull; ${Number(ch.messages_remaining || 0).toLocaleString()} messages waiting` : ''}</div>
-                                ${ch.last_error ? `<div class="cs-source-meta" style="color:#fca5a5;">${esc(ch.last_error)}</div>` : ''}
-                            </div>
-                            <div style="display:flex; gap:6px; flex-shrink:0;">
-                                ${['syncing', 'stopping'].includes(ch.status)
-                                    ? `<button type="button" class="cs-btn cs-btn-sm cs-btn-danger" data-cs-action="stop-tg" data-id="${ch.id}" ${ch.status === 'stopping' ? 'disabled' : ''} title="Stop this channel sync and resume from the saved cursor next time"><i class="fa-solid fa-stop"></i> ${ch.status === 'stopping' ? 'Stopping…' : 'Stop'}</button>`
-                                    : `<button type="button" class="cs-btn cs-btn-sm cs-btn-primary" data-cs-action="sync-tg" data-id="${ch.id}" title="Sync Channel Now"><i class="fa-solid fa-cloud-arrow-down"></i> Sync</button>`}
-                                <button type="button" class="cs-btn cs-btn-sm cs-btn-danger" data-cs-action="del-tg" data-id="${ch.id}" title="Remove Channel"><i class="fa-solid fa-trash"></i></button>
-                            </div>
-                        </div>
-                    `).join('') : `
-                        <div class="cs-empty-box">
-                            <div class="cs-empty-icon"><i class="fa-brands fa-telegram"></i></div>
-                            <span>No Telegram channels monitored yet. Enter a <code>@channel</code> username above to begin.</span>
-                        </div>
-                    `}
-                </div>
-            </div>
-        `;
+    // ---------------------------------------------------------------- modal
+    let modalReturn = null;
+    let modalGuard = null;
+    function openModal({ title, tag = '', body, footer = '', wide = false, guard = null }) {
+        if (!$('cs-modal').classList.contains('active')) modalReturn = document.activeElement;
+        modalGuard = guard;
+        $('cs-modal').innerHTML = `<div class="sigma-modal-box ${wide ? '' : 'cs-dialog'}" role="dialog" aria-modal="true" aria-labelledby="cs-modal-title">
+            <div class="sigma-modal-topbar"><div class="sigma-modal-topbar-left"><h3 id="cs-modal-title">${esc(title)}</h3>${tag}</div>
+                <button type="button" class="sigma-btn-close-modal" id="cs-modal-close" data-cs="close-modal" title="Close" aria-label="Close">${icon('close')}</button></div>
+            ${wide ? body : `<div class="cs-dialog-body dark-scroll">${body}</div>`}
+            ${footer ? `<div class="sigma-modal-footer">${footer}</div>` : ''}</div>`;
+        $('cs-modal').classList.add('active');
+        ($('cs-modal').querySelector('[autofocus]') || $('cs-modal-close')).focus();
+    }
+    async function closeModal(force = false) {
+        if (!force && modalGuard && !await modalGuard()) return;
+        modalGuard = null;
+        $('cs-modal').classList.remove('active');
+        $('cs-modal').innerHTML = ''; // drops any revealed secret from the page
+        state.openJob = '';
+        if (modalReturn?.isConnected) modalReturn.focus();
+    }
+    const modalError = (form, err) => {
+        const box = form.querySelector('.hd-alert');
+        box.className = 'hd-alert error';
+        box.textContent = err.message;
+        box.hidden = false;
     };
 
-    const renderAutomationPane = () => {
-        const s = state.sourcesData?.settings || {};
-        const aiStatus = getAiStatus();
-        const aiAvailable = Boolean(aiStatus.available);
-        const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-        return `
-            <div class="cs-card">
-                <div class="cs-card-head">
-                    <div class="cs-card-title">
-                        <div class="cs-card-icon cyan"><i class="fa-solid fa-calendar-check"></i></div>
-                        <div>
-                            <h3>Weekly Automated Harvester</h3>
-                            <p>Downloads Telegram drops and re-scans watched folders on a schedule.
-                            ${s.last_weekly_run ? `<span style="color:#64748b; font-family:var(--font-mono);">Last run: ${esc(s.last_weekly_run)}</span>` : ''}</p>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="cs-field">
-                    <span class="cs-field-label">Schedule</span>
-                    <div class="cs-form-row" style="margin-bottom:0; flex-wrap:wrap; align-items:center;">
-                        <label class="cs-switch" title="Enable automatic weekly harvesting">
-                            <input id="cs-sched-enabled" type="checkbox" role="switch" ${s.weekly_enabled ? 'checked' : ''}>
-                            <span class="cs-switch-track" aria-hidden="true"></span>
-                            <span>Auto-Sync</span>
-                        </label>
-                        <select id="cs-sched-day" class="cs-select">
-                            ${days.map(d => `<option value="${d}" ${s.weekly_day === d ? 'selected' : ''}>Every ${d}</option>`).join('')}
-                        </select>
-                        <select id="cs-sched-hour" class="cs-select">
-                            ${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${Number(s.weekly_hour_utc) === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00 UTC</option>`).join('')}
-                        </select>
-                        <button type="button" id="cs-sched-save" class="cs-btn cs-btn-primary cs-btn-sm">
-                            <i class="fa-solid fa-floppy-disk"></i> Save settings
-                        </button>
-                    </div>
-                </div>
-
-                <div class="cs-field" style="margin-bottom:0;">
-                    <span class="cs-field-label">Options</span>
-                    <div class="cs-form-row" style="margin-bottom:0; flex-wrap:wrap; gap:14px;">
-                        <label class="cs-switch" title="${aiAvailable ? 'Automatically invoke AI Parser Generator when an unrecognized .txt format is encountered' : esc(aiStatus.reason || 'Disabled: No AI provider configured in MANTIS AI')}">
-                            <input id="cs-sched-auto-ai" type="checkbox" role="switch" ${aiAvailable && s.auto_ai_parse ? 'checked' : ''} ${aiAvailable ? '' : 'disabled'}>
-                            <span class="cs-switch-track" aria-hidden="true"></span>
-                            <span>Auto-AI Parse</span>
-                        </label>
-                        <label class="cs-switch" title="Delete downloaded temporary archives immediately after extraction">
-                            <input id="cs-sched-ephemeral" type="checkbox" role="switch" ${s.ephemeral_delete_archives ? 'checked' : ''}>
-                            <span class="cs-switch-track" aria-hidden="true"></span>
-                            <span>Ephemeral Cleanup</span>
-                        </label>
-                        <label class="cs-switch" title="Automatically delete parsed RAR, ZIP, and .txt files after scan completes to save disk space">
-                            <input id="cs-sched-delete-after" type="checkbox" role="switch" ${s.delete_after_parse ? 'checked' : ''}>
-                            <span class="cs-switch-track" aria-hidden="true"></span>
-                            <span style="color:#fca5a5;"><i class="fa-solid fa-trash-can" style="font-size:10px; margin-right:2px;"></i> Delete Parsed Files</span>
-                        </label>
-                        <label class="cs-field">Largest single archive to download
-                            <input id="cs-max-archive-mb" type="number" class="cs-input" min="10" max="2048" value="${Number(s.max_archive_mb || 250)}"> MB
-                            <small>Largest single archive to download</small>
-                        </label>
-                        <label class="cs-field">Files per sync before pausing
-                            <input id="cs-max-files-sync" type="number" class="cs-input" min="10" max="5000" value="${Number(s.max_files_per_sync || 200)}">
-                            <small>Files per sync before pausing</small>
-                        </label>
-                        <label class="cs-field">Additional file extensions
-                            <input id="cs-extra-extensions" class="cs-input" value="${esc((s.extra_extensions || []).join(','))}" placeholder=".json,.sql,.db">
-                            <small>Comma separated; included in All mode</small>
-                        </label>
-                    </div>
-                </div>
-            </div>
-        `;
-    };
-
-    const renderSourcesSection = () => {
-        const sub = state.sourcesSub || 'local';
-        const body = sub === 'telegram' ? renderTelegramPane()
-            : sub === 'automation' ? renderAutomationPane()
-            : renderLocalPane();
-        return renderSourcesTabs() + body;
-    };
-
-    const renderStudioSection = () => {
-        const unparsed = state.parsersData?.unparsed_queue || [];
-        const parsers = state.parsersData?.parsers || [];
-        const d = state.studioDraft;
-        const aiStatus = getAiStatus();
-        const aiAvailable = Boolean(aiStatus.available);
-
-        return `
-            <div class="cs-studio-grid">
-                <div class="cs-card cs-studio-queue">
-                    <div class="cs-card-head">
-                        <div class="cs-card-title">
-                            <div class="cs-card-icon danger"><i class="fa-solid fa-inbox"></i></div>
-                            <div>
-                                <h3 id="cs-studio-queue-title">Unrecognized File Queue (${unparsed.length})</h3>
-                                <p>Files that didn't match built-in signatures. Load any sample into AI Studio.</p>
-                            </div>
-                        </div>
-                        ${unparsed.length ? `
-                            <button type="button" id="cs-unparsed-dismiss-all" class="cs-btn cs-btn-sm" title="Dismiss all unrecognized files from queue">
-                                <i class="fa-solid fa-check-double"></i> Dismiss All
-                            </button>
-                        ` : ''}
-                    </div>
-                    <div class="cs-source-list cs-studio-queue-list" ${unparsed.length ? 'tabindex="0" role="region" aria-labelledby="cs-studio-queue-title"' : ''}>
-                        ${unparsed.length ? unparsed.map(u => `
-                            <div class="cs-queue-item">
-                                <div class="cs-studio-queue-header">
-                                    <div class="cs-studio-queue-meta">
-                                        <strong title="${esc(u.file_name)}">${esc(u.file_name)}</strong>
-                                        ${u.source_name ? `<div class="cs-studio-queue-path" title="${esc(u.source_name)}">${esc(u.source_name)}</div>` : ''}
-                                    </div>
-                                    <div class="cs-studio-queue-actions">
-                                        <button type="button" class="cs-btn cs-btn-sm cs-btn-ai" data-cs-action="load-unparsed" data-id="${u.id}"><i class="fa-solid fa-wand-magic-sparkles"></i> Load in Studio</button>
-                                        <button type="button" class="cs-btn cs-btn-sm" data-cs-action="dismiss-unparsed" data-id="${u.id}" title="Dismiss" aria-label="Dismiss ${esc(u.file_name)}"><i class="fa-solid fa-xmark"></i></button>
-                                    </div>
-                                </div>
-                                <pre class="cs-queue-snippet">${esc(u.sample_snippet)}</pre>
-                            </div>
-                        `).join('') : `<div class="cs-empty-box"><div class="cs-empty-icon"><i class="fa-solid fa-check"></i></div><span>No unrecognized files waiting in queue.</span></div>`}
-                    </div>
-                </div>
-
-                <div class="cs-card cs-studio-workbench">
-                    <div class="cs-card-head">
-                        <div class="cs-card-title">
-                            <div class="cs-card-icon purple"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
-                            <div>
-                                <h3>AI Agent Parser Generator &amp; Test Bench</h3>
-                                <p>Synthesizes named-group regexes <code>(?P&lt;url&gt;)</code>, <code>(?P&lt;username&gt;)</code>, <code>(?P&lt;password&gt;)</code> from any raw log sample.</p>
-                            </div>
-                        </div>
-                        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                            ${aiAvailable
-                                ? `<span class="cs-badge ready" title="MANTIS AI Provider Active"><i class="fa-solid fa-robot"></i> ${esc(aiStatus.provider_label || aiStatus.provider)} &bull; ${esc(aiStatus.model)}</span>`
-                                : `<span class="cs-badge error" title="${esc(aiStatus.reason || 'No AI configured in MANTIS AI')}"><i class="fa-solid fa-ban"></i> AI Disabled (No MANTIS AI)</span>`
-                            }
-                            <button type="button" id="cs-studio-load-demo" class="cs-btn cs-btn-sm"><i class="fa-solid fa-flask"></i> Load Sample</button>
-                        </div>
-                    </div>
-
-                    <div style="display:flex; flex-direction:column; gap:12px;">
-                        <div class="cs-field" style="margin-bottom:0;">
-                            <label class="cs-field-label" for="cs-studio-sample">Raw Log Sample (5&ndash;30 lines)</label>
-                            <textarea id="cs-studio-sample" class="cs-textarea" rows="6" placeholder="Paste lines of any unrecognized stealer .txt format here...">${esc(d.sample_snippet)}</textarea>
-                        </div>
-
-                        ${!aiAvailable ? `
-                            <div class="cs-ai-disabled-banner">
-                                <i class="fa-solid fa-triangle-exclamation"></i>
-                                <div><strong>AI Agent Parser Disabled</strong> &mdash; ${esc(aiStatus.reason || 'No AI provider is configured in MANTIS AI.')} Configure a provider in <strong>MANTIS AI &rarr; Settings</strong> to enable AI regex synthesis, or write and test a regex pattern manually in the Test Bench below.</div>
-                            </div>
-                        ` : ''}
-
-                        <div class="cs-form-row cs-studio-controls">
-                            <input id="cs-studio-hint" class="cs-input" value="${esc(d.hint_family)}" placeholder="Optional stealer family hint (e.g. CustomPanel, Lumma)" ${aiAvailable ? '' : 'disabled'}>
-                            <button type="button" id="cs-studio-ai-btn" class="cs-btn cs-btn-ai" ${aiAvailable ? '' : 'disabled'} title="${aiAvailable ? 'Synthesize regex with MANTIS AI' : esc(aiStatus.reason || 'Disabled: No AI configured in MANTIS AI')}">
-                                <i class="fa-solid fa-robot"></i> Generate Parser with AI Agent
-                            </button>
-                        </div>
-
-                        ${d.warning ? `<div style="padding:9px 12px; border-radius:8px; background:rgba(255,204,0,0.08); border:1px solid rgba(255,204,0,0.28); color:#fde047; font-size:0.77rem;">${esc(d.warning)}</div>` : ''}
-                        ${d.explanation ? `<div style="padding:9px 12px; border-radius:8px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.26); color:#bae6fd; font-size:0.77rem;"><strong>${esc(d.model || 'Agent')}:</strong> ${esc(d.explanation)}</div>` : ''}
-
-                        <div class="cs-form-row cs-studio-controls">
-                            <input id="cs-studio-name" class="cs-input" value="${esc(d.name)}" placeholder="Rule Name (e.g. Custom Logs Format v1)">
-                            <input id="cs-studio-family" class="cs-input" value="${esc(d.stealer_family)}" placeholder="Stealer Family Tag">
-                            <select id="cs-studio-mode" class="cs-select">
-                                <option value="block_regex" ${d.mode === 'block_regex' ? 'selected' : ''}>Multi-line Block (block_regex)</option>
-                                <option value="line_regex" ${d.mode === 'line_regex' ? 'selected' : ''}>Single-line (line_regex)</option>
-                            </select>
-                        </div>
-
-                        <div class="cs-field" style="margin-bottom:0;">
-                            <label class="cs-field-label" for="cs-studio-pattern">Generated Python Regex Pattern</label>
-                            <textarea id="cs-studio-pattern" class="cs-textarea" rows="3" placeholder="Python regex with (?P<url>...), (?P<username>...), (?P<password>...) named groups...">${esc(d.pattern)}</textarea>
-                        </div>
-
-                        <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                            <button type="button" id="cs-studio-test-btn" class="cs-btn"><i class="fa-solid fa-vial"></i> Test Pattern</button>
-                            <button type="button" id="cs-studio-save-btn" class="cs-btn cs-btn-primary"><i class="fa-solid fa-check-double"></i> Save Parser &amp; Re-parse Queue</button>
-                        </div>
-
-                        <div style="margin-top:4px;">
-                            <div class="cs-field-label" style="margin-bottom:6px;">
-                                Live Extraction Preview (${(d.test_matches || []).length} rows matched)
-                            </div>
-                            <div class="cs-table-wrap">
-                                <table class="cs-table">
-                                    <thead>
-                                        <tr>
-                                            <th>Domain</th>
-                                            <th>URL</th>
-                                            <th>Username</th>
-                                            <th>Plaintext Password</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        ${(d.test_matches || []).length ? d.test_matches.slice(0, 20).map(m => `
-                                            <tr>
-                                                <td><strong>${esc(m.domain)}</strong></td>
-                                                <td style="font-family:var(--font-mono); font-size:0.74rem; color:#94a3b8;">${esc(m.url)}</td>
-                                                <td style="font-family:var(--font-mono);">${esc(m.username)}</td>
-                                                <td style="font-family:var(--font-mono); color:#fde047;">${esc(m.password_plain)}</td>
-                                            </tr>
-                                        `).join('') : `<tr><td colspan="4" class="cs-empty" style="padding:18px;">${aiAvailable ? 'Click <strong>Generate Parser with AI Agent</strong> or <strong>Test Pattern</strong> to preview extracted rows.' : 'Enter a regex pattern above and click <strong>Test Pattern</strong> to preview extracted rows (AI Agent is disabled until MANTIS AI is configured).'}</td></tr>`}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="cs-card cs-studio-catalog">
-                    <div class="cs-card-head">
-                        <div class="cs-card-title">
-                            <div class="cs-card-icon cyan"><i class="fa-solid fa-code"></i></div>
-                            <div>
-                                <h3>Active Parser Catalog (${parsers.length})</h3>
-                                <p>Built-in stealer/combo signatures &amp; AI-synthesized custom rules.</p>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="cs-source-list" style="margin-top:0;">
-                        ${parsers.map(p => `
-                            <div class="cs-source-item">
-                                <div style="min-width:0; flex:1;">
-                                    <strong>
-                                        ${esc(p.name)}
-                                        <span class="cs-badge family">${esc(p.stealer_family)}</span>
-                                        <span class="cs-badge">${p.is_builtin ? 'built-in' : 'AI/custom'}</span>
-                                        <span class="cs-badge ready">${p.matches_count || 0} matches</span>
-                                    </strong>
-                                    <div class="cs-source-meta" style="color:#64748b;">${esc(p.pattern)}</div>
-                                </div>
-                                ${!p.is_builtin ? `<button type="button" class="cs-btn cs-btn-sm cs-btn-danger" data-cs-action="del-parser" data-id="${p.id}"><i class="fa-solid fa-trash"></i></button>` : ''}
-                            </div>
-                        `).join('')}
-                    </div>
-                </div>
-            </div>
-        `;
-    };
-
-    const jobWords = { tg_sync: 'Telegram sync', manual_all: 'Full sync (all sources)', weekly_auto: 'Scheduled sync', local_folder: 'Local folder', upload: 'Manual upload' };
-    const durationText = (start, end) => {
-        const seconds = Math.max(0, Math.floor((Date.parse(end || new Date().toISOString()) - Date.parse(start)) / 1000));
-        return Number.isFinite(seconds) ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : 'unknown time';
-    };
-    const friendlyJobError = text => /MTProto not configured|Telegram.*session|not signed in/i.test(text || '')
-        ? 'Telegram is not signed in. Sign in under Settings > Telegram, then sync again.' : text || 'The sync failed. Check the job log.';
-    const renderJobsSection = () => {
-        const jobs = state.jobsData?.jobs || [];
-        return `
-            <div class="cs-card">
-                <div class="cs-card-head">
-                    <div class="cs-card-title">
-                        <div class="cs-card-icon emerald"><i class="fa-solid fa-list-check"></i></div>
-                        <div>
-                            <h3>Ingestion &amp; Harvester Jobs</h3>
-                            <p>Live progress and historical execution logs for local folder scans, Telegram downloads, and weekly schedules.</p>
-                        </div>
-                    </div>
-                    <div style="display:flex; align-items:center; gap:8px;">
-                        <button type="button" id="cs-jobs-clear" class="cs-btn cs-btn-sm cs-btn-danger" ${!jobs.length ? 'disabled' : ''} title="Clear all job execution logs">
-                            <i class="fa-solid fa-trash-can"></i> Clear Logs
-                        </button>
-                        <button type="button" id="cs-jobs-refresh" class="cs-btn cs-btn-sm"><i class="fa-solid fa-rotate"></i> Refresh</button>
-                    </div>
-                </div>
-
-                <div class="cs-source-list" style="margin-top:0;">
-                    ${jobs.length ? jobs.map(j => {
-                        const tgJob = ['tg_sync', 'manual_all', 'weekly_auto'].includes(j.job_type);
-                        const done = Number(j.files_processed || 0), total = Number(j.files_total || 0);
-                        const files = Number(j.files_downloaded ?? (tgJob ? 0 : j.files_processed) ?? 0);
-                        const skipped = Number(j.files_skipped || 0), remaining = Number(j.messages_remaining || 0);
-                        const pct = j.status !== 'failed' && total > 0 ? Math.min(100, Math.round(done / total * 100)) : null;
-                        const elapsed = durationText(j.started_at, j.status === 'running' ? null : j.finished_at || j.started_at);
-                        const neverStarted = j.status === 'failed' && !done && !files;
-                        const counters = neverStarted ? 'Messages - · Files -' : `${tgJob ? 'Messages' : 'Items'} ${done} of ${total || '?'} · Files downloaded ${files} · Skipped ${skipped}`;
-                        const statusText = j.status === 'running'
-                            ? `Reading ${j.source_label || 'source'} — message ${done} of ${total || '?'}, ${files} files downloaded${j.current_file && !/^https?:\/\//i.test(j.current_file) ? ` · Downloading ${j.current_file}` : ''}`
-                            : j.status === 'paused' ? `${/Stopped by analyst/i.test(j.error_msg || '') ? 'Stopped by analyst.' : /disk/i.test(j.error_msg || '') ? 'Paused because free disk space is low.' : `Paused after ${files} files.`} ${remaining} messages queued - the next sync continues here.`
-                            : j.status === 'completed' ? `Finished in ${elapsed}. ${files} files, ${Number(j.creds_found || 0).toLocaleString()} credentials (${Number(j.creds_new || 0).toLocaleString()} new).`
-                            : j.status === 'failed' ? friendlyJobError(j.error_msg) : `Stopped after ${elapsed}.`;
-                        return `
-                            <div class="cs-queue-item">
-                                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-                                    <div style="display:flex; align-items:center; gap:8px;">
-                                        <strong>${esc(j.source_label || j.id)}</strong>
-                                        <span class="cs-badge" title="${esc(jobWords[j.job_type] || 'Ingestion job')}">${esc(jobWords[j.job_type] || j.job_type)}</span>
-                                        <span class="cs-badge ${j.status === 'running' ? 'syncing' : j.status === 'failed' ? 'error' : 'ready'}" title="${esc(statusText)}">${esc(j.status)}</span>
-                                    </div>
-                                    <div style="font:600 0.74rem var(--font-mono); color:#94a3b8;">
-                                        ${esc(counters)} &bull; ${j.status === 'running' ? `${elapsed} elapsed` : j.status === 'failed' ? `Failed ${j.finished_at ? esc(new Date(j.finished_at).toLocaleString()) : 'before starting'}` : `${elapsed} total`}
-                                    </div>
-                                </div>
-                                ${['running', 'paused', 'failed'].includes(j.status) ? `
-                                    <div class="cs-progress-track" role="progressbar" ${pct === null ? 'aria-label="Progress unknown"' : `aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"`}><div class="cs-progress-fill ${pct === null ? 'is-indeterminate' : ''}" ${pct === null ? '' : `style="width:${pct}%;"`}></div></div>
-                                    <div class="cs-job-status" aria-live="polite">${esc(statusText)}</div>
-                                ` : ''}
-                                ${j.status === 'completed' ? `<div class="cs-job-status" aria-live="polite">${esc(statusText)}</div>` : ''}
-                                <details class="cs-job-details"><summary>Job log</summary><div class="cs-job-log">${esc((j.log_lines || []).slice(-12).join('\n'))}</div></details>
-                            </div>
-                        `;
-                    }).join('') : `<div class="cs-empty-box"><div class="cs-empty-icon"><i class="fa-solid fa-clock-rotate-left"></i></div><span>Add a local folder or Telegram channel, then sync. Progress and files captured appear here.</span></div>`}
-                </div>
-            </div>
-        `;
-    };
-
-    const openDeleteMgmtModal = async () => {
-        state.deleteMgmt.isOpen = true;
-        state.deleteMgmt.loading = true;
-        state.deleteMgmt.deleting = false;
-        state.deleteMgmt.sources = [];
-        state.deleteMgmt.selectedKeys = new Set();
-        state.deleteMgmt.searchQuery = '';
-        renderDeleteMgmtModal();
-
+    // ---------------------------------------------------------------- overview
+    async function loadOverview() {
+        const view = $('cs-view-overview');
+        const current = latest('overview');
+        if (!view.children.length) view.innerHTML = loading('Loading overview...');
+        let ov, watch, jobs;
         try {
-            const res = await api('/api/credential-stealer/credentials/sources');
-            state.deleteMgmt.sources = res.sources || [];
+            [ov, watch, jobs] = await Promise.all([getJson('/overview'), getJson('/watchlist'), getJson('/jobs?limit=8')]);
         } catch (err) {
-            showToast(`Failed to load sources: ${err.message}`, true);
-        } finally {
-            state.deleteMgmt.loading = false;
-            renderDeleteMgmtModal();
-        }
-    };
-
-    const closeDeleteMgmtModal = () => {
-        if (state.deleteMgmt.deleting) return;
-        state.deleteMgmt.isOpen = false;
-        state.deleteMgmt.selectedKeys.clear();
-        state.deleteMgmt.searchQuery = '';
-        renderDeleteMgmtModal();
-    };
-
-    const handleConfirmDelete = async () => {
-        if (state.deleteMgmt.deleting || state.deleteMgmt.selectedKeys.size === 0) return;
-        const selectedSources = state.deleteMgmt.sources.filter(s => state.deleteMgmt.selectedKeys.has(s.group_key));
-        const selectedCredCount = selectedSources.reduce((sum, s) => sum + (s.count || 0), 0);
-        const isAllTotalSelected = state.deleteMgmt.sources.length > 0 && selectedSources.length === state.deleteMgmt.sources.length;
-
-        const confirmMsg = isAllTotalSelected
-            ? `Permanently delete ALL ${selectedCredCount.toLocaleString()} indexed credentials across all sources?\n\nThis cannot be undone.`
-            : `Permanently delete ${selectedCredCount.toLocaleString()} credentials from ${selectedSources.length} selected source(s)?\n\nThis cannot be undone.`;
-
-        let confirmed = false;
-        if (window.mantisConfirm) {
-            confirmed = await window.mantisConfirm({
-                title: 'Batch Delete Credentials',
-                message: isAllTotalSelected
-                    ? `Permanently delete ALL ${selectedCredCount.toLocaleString()} indexed credentials across all sources?`
-                    : `Permanently delete ${selectedCredCount.toLocaleString()} credentials from ${selectedSources.length} selected source(s)?`,
-                details: 'This action cannot be undone.',
-                confirmText: 'Permanently Delete',
-                danger: true,
-                icon: 'fa-trash-can'
-            });
-        } else {
-            confirmed = window.confirm(confirmMsg);
-        }
-        if (!confirmed) return;
-
-        state.deleteMgmt.deleting = true;
-        renderDeleteMgmtModal();
-
-        try {
-            const rawSources = [];
-            selectedSources.forEach(s => {
-                if (s.raw_sources && s.raw_sources.length) {
-                    rawSources.push(...s.raw_sources);
-                }
-            });
-
-            const res = await api('/api/credential-stealer/credentials/delete-batch', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    sources: Array.from(state.deleteMgmt.selectedKeys),
-                    raw_sources: rawSources,
-                    delete_all: isAllTotalSelected,
-                }),
-            });
-
-            const deleted = res.deleted_count ?? 0;
-            state.deleteMgmt.isOpen = false;
-            state.deleteMgmt.selectedKeys.clear();
-            state.deleteMgmt.sources = [];
-
-            await loadOverviewAndVault();
-            renderShell();
-            showToast(`Deleted ${deleted.toLocaleString()} credentials.`);
-        } catch (err) {
-            showToast(`Failed to delete credentials: ${err.message}`, true);
-            state.deleteMgmt.deleting = false;
-            renderDeleteMgmtModal();
-        }
-    };
-
-    const renderDeleteMgmtModal = () => {
-        const container = document.getElementById('cs-modal-container');
-        if (!container) return;
-        if (!state.deleteMgmt.isOpen) {
-            container.innerHTML = '';
+            if (current()) view.innerHTML = failed(err, 'reload-overview');
             return;
         }
-
-        const q = (state.deleteMgmt.searchQuery || '').trim().toLowerCase();
-        const visibleSources = (state.deleteMgmt.sources || []).filter(s => {
-            if (!q) return true;
-            return (s.display_name || '').toLowerCase().includes(q) ||
-                   (s.group_key || '').toLowerCase().includes(q) ||
-                   (s.source_type || '').toLowerCase().includes(q);
-        });
-
-        const totalSourcesCount = state.deleteMgmt.sources.length;
-        const selectedKeys = state.deleteMgmt.selectedKeys;
-        const selectedSources = state.deleteMgmt.sources.filter(s => selectedKeys.has(s.group_key));
-        const selectedCredCount = selectedSources.reduce((sum, s) => sum + (s.count || 0), 0);
-        const isAllVisibleSelected = visibleSources.length > 0 && visibleSources.every(s => selectedKeys.has(s.group_key));
-
-        const getBadgeInfo = (type) => {
-            const t = (type || '').toLowerCase();
-            if (t === 'upload') return { label: 'UPLOAD', icon: 'fa-file-arrow-up', badgeClass: 'cs-del-badge-upload' };
-            if (t === 'telegram') return { label: 'TELEGRAM', icon: 'fa-brands fa-telegram', badgeClass: 'cs-del-badge-tg' };
-            return { label: 'LOCAL', icon: 'fa-folder', badgeClass: 'cs-del-badge-local' };
-        };
-
-        let bodyHtml = '';
-        if (state.deleteMgmt.loading) {
-            bodyHtml = `
-                <div class="cs-del-loading">
-                    <i class="fa-solid fa-circle-notch fa-spin"></i>
-                    <span>Analyzing indexed credential sources...</span>
-                </div>
-            `;
-        } else if (visibleSources.length === 0) {
-            bodyHtml = `
-                <div class="cs-del-empty">
-                    <i class="fa-solid fa-folder-open"></i>
-                    <p>${q ? 'No sources match your filter.' : 'No indexed sources found in credentials.'}</p>
-                </div>
-            `;
-        } else {
-            bodyHtml = `
-                <div class="cs-del-source-list">
-                    ${visibleSources.map(s => {
-                        const isSelected = selectedKeys.has(s.group_key);
-                        const b = getBadgeInfo(s.source_type);
-                        return `
-                            <div class="cs-del-source-item ${isSelected ? 'selected' : ''}" data-group-key="${esc(s.group_key)}">
-                                <label class="cs-del-source-label">
-                                    <input type="checkbox" class="cs-del-source-cb" data-group-key="${esc(s.group_key)}" ${isSelected ? 'checked' : ''} ${state.deleteMgmt.deleting ? 'disabled' : ''} />
-                                    <span class="cs-del-source-badge ${b.badgeClass}">
-                                        <i class="${b.icon}"></i> ${b.label}
-                                    </span>
-                                    <div class="cs-del-source-info">
-                                        <span class="cs-del-source-name" title="${esc(s.display_name)}">${esc(s.display_name)}</span>
-                                        ${s.group_key !== s.display_name ? `<span class="cs-del-source-sub" title="${esc(s.group_key)}">${esc(s.group_key)}</span>` : ''}
-                                    </div>
-                                    <div class="cs-del-source-count">
-                                        <strong>${s.count.toLocaleString()}</strong> <small>creds</small>
-                                    </div>
-                                </label>
-                            </div>
-                        `;
-                    }).join('')}
-                </div>
-            `;
-        }
-
-        container.innerHTML = `
-            <div class="cs-modal-backdrop" id="cs-del-backdrop">
-                <div class="cs-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="cs-del-modal-title">
-                    <div class="cs-modal-header">
-                        <div class="cs-modal-header-text">
-                            <h2 id="cs-del-modal-title">
-                                <i class="fa-solid fa-trash-can" style="color: var(--cs-danger);"></i> Delete Management
-                            </h2>
-                            <p>Select specific sources to permanently delete their indexed credentials, or select all.</p>
-                        </div>
-                        <button type="button" class="cs-modal-close" id="cs-del-close-btn" aria-label="Close" ${state.deleteMgmt.deleting ? 'disabled' : ''}>&times;</button>
-                    </div>
-
-                    <div class="cs-del-toolbar">
-                        <label class="cs-del-select-all-label">
-                            <input type="checkbox" id="cs-del-select-all" ${isAllVisibleSelected ? 'checked' : ''} ${visibleSources.length === 0 || state.deleteMgmt.deleting ? 'disabled' : ''} />
-                            <span>Select All ${visibleSources.length ? `(${visibleSources.length})` : ''}</span>
-                        </label>
-                        <div class="cs-del-search-wrap">
-                            <i class="fa-solid fa-magnifying-glass"></i>
-                            <input type="text" id="cs-del-search-input" placeholder="Filter sources by name or type..." value="${esc(state.deleteMgmt.searchQuery)}" ${state.deleteMgmt.deleting ? 'disabled' : ''} />
-                            ${state.deleteMgmt.searchQuery ? `<button type="button" id="cs-del-search-clear" title="Clear search">&times;</button>` : ''}
-                        </div>
-                        <div class="cs-del-summary-pill">
-                            Selected: <strong>${selectedSources.length}</strong> of <strong>${totalSourcesCount}</strong> (${selectedCredCount.toLocaleString()} creds)
-                        </div>
-                    </div>
-
-                    <div class="cs-modal-body">
-                        ${bodyHtml}
-                    </div>
-
-                    <div class="cs-modal-footer">
-                        <div class="cs-del-footer-left">
-                            ${selectedKeys.size > 0 && !state.deleteMgmt.deleting ? `
-                                <button type="button" id="cs-del-btn-clear-sel" class="cs-btn cs-btn-sm">
-                                    <i class="fa-solid fa-xmark"></i> Deselect All
-                                </button>
-                            ` : ''}
-                        </div>
-                        <div class="cs-del-footer-actions">
-                            <button type="button" id="cs-del-btn-cancel" class="cs-btn cs-btn-sm" ${state.deleteMgmt.deleting ? 'disabled' : ''}>
-                                Cancel
-                            </button>
-                            <button type="button" id="cs-del-btn-confirm" class="cs-btn cs-btn-sm cs-btn-danger"
-                                ${selectedKeys.size === 0 || state.deleteMgmt.deleting ? 'disabled' : ''}>
-                                ${state.deleteMgmt.deleting
-                                    ? '<i class="fa-solid fa-circle-notch fa-spin"></i> Deleting...'
-                                    : `<i class="fa-solid fa-trash"></i> Delete Selected (${selectedCredCount.toLocaleString()} creds)`}
-                            </button>
-                        </div>
-                    </div>
-                </div>
+        if (!current()) return;
+        const m = ov.metrics;
+        const card = (label, value, note) => `<div class="sigma-stat-card"><div class="info"><h4>${label}</h4><p class="number">${num(value)}</p><span class="hd-muted">${esc(note)}</span></div></div>`;
+        const assets = watch.items.filter(w => w.hits_count).sort((a, b) => b.hits_count - a.hits_count).slice(0, 8);
+        const none = text => `<p class="hd-muted cs-none">${text}</p>`;
+        const chart = id => `<div class="dc-chart" id="${id}"></div>`;
+        const identified = ov.families.filter(f => f.identified);
+        const unidentified = ov.families.filter(f => !f.identified).reduce((sum, f) => sum + f.count, 0);
+        const box = (title, html) => `<section class="sigma-panel"><div class="sigma-panel-header"><h3>${title}</h3></div>${html}</section>`;
+        const events = [
+            ...ov.recent_watchlist_hits.map(h => ({ at: h.first_seen, glyph: 'track_changes', text: `Watchlist exposure identified: ${h.domain || 'unknown domain'}`, act: 'record', id: h.id })),
+            ...jobs.jobs.filter(j => j.status !== 'running').map(j => ({ at: j.finished_at || j.started_at, glyph: j.status === 'failed' ? 'error' : j.status === 'completed' ? 'check_circle' : 'info', text: `${JOB_TYPES[j.job_type] || j.job_type} ${jobLabel(j).toLowerCase()}: ${j.source_label}`, act: 'job', id: j.id })),
+        ].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 8);
+        view.innerHTML = `
+            <div class="sigma-stats-grid cs-stats">
+                ${card('Exposure records', m.total_credentials, 'From imported evidence')}
+                ${card('Unique domains', m.unique_domains, 'Affected services')}
+                ${card('Watchlist hits', m.watchlist_hits, `${plural(m.watchlist_assets, 'monitored asset')}`)}
+                ${card('Active sources', m.active_sources, 'Included in scheduled sync')}
+                ${card('Active parsers', m.active_parsers, `${plural(m.pending_unparsed, 'unrecognized file')}`)}
             </div>
-        `;
-    };
-
-    const renderActiveSection = () => {
-        const body = document.getElementById('cs-section-body');
-        if (!body) return;
-        if (state.activeTab === 'vault') {
-            const active = document.activeElement;
-            const searchFocus = active?.closest('#cs-vault-search') ? active.id : '';
-            const selection = searchFocus === 'cs-search-input' ? [active.selectionStart, active.selectionEnd] : null;
-            body.innerHTML = renderVaultSection();
-            const field = searchFocus && document.getElementById(searchFocus);
-            if (field) {
-                field.focus({ preventScroll: true });
-                if (selection) field.setSelectionRange(...selection);
-            }
-        }
-        else if (state.activeTab === 'overview') {
-            body.innerHTML = renderOverviewSection();
-            mountOverviewCharts();
-        }
-        else if (state.activeTab === 'watchlist') body.innerHTML = renderWatchlistSection();
-        else if (state.activeTab === 'sources') body.innerHTML = renderSourcesSection();
-        else if (state.activeTab === 'studio') body.innerHTML = renderStudioSection();
-        else if (state.activeTab === 'jobs') body.innerHTML = renderJobsSection();
-    };
-
-    const renderShell = () => {
-        const pane = document.getElementById('credential-stealer-pane');
-        if (!pane) return;
-        const m = state.overview?.metrics || {};
-        const s = state.overview?.settings || {};
-        const runningJobs = (state.jobsData?.jobs || []).filter(j => j.status === 'running').length;
-
-        pane.innerHTML = `
-            <div class="cs-wrap">
-                <header class="cs-hero">
-                    <div>
-                        <div class="cs-eyebrow"><i class="fa-solid fa-key"></i> Credential Intelligence &bull; Harvester &amp; AI Parser</div>
-                        <h1>Credential Stealer</h1>
-                        <p>Ingest local <code>.txt</code> folders, automate weekly Telegram &amp; cloud-link drops (Pixeldrain, GoFile, MediaFire, Mega), search plaintext credentials, and synthesize custom regex parsers with AI.</p>
-                    </div>
-                    <div class="cs-hero-actions">
-                        <span class="cs-schedule-pill ${s.weekly_enabled ? '' : 'is-paused'}">
-                            <span class="cs-dot ${s.weekly_enabled ? '' : 'amber'}"></span>
-                            ${s.weekly_enabled ? `Weekly: ${esc(s.weekly_day || 'Sunday')} ${String(s.weekly_hour_utc ?? 2).padStart(2, '0')}:00 UTC` : 'Weekly Schedule Paused'}
-                        </span>
-                        <button type="button" id="cs-hero-sync-btn" class="cs-btn cs-btn-primary">
-                            <i class="fa-solid fa-rotate"></i> Sync All Sources
-                        </button>
-                    </div>
-                </header>
-
-                ${renderToastEl()}
-
-                <section class="cs-kpis">
-                    <div class="cs-kpi">
-                        <div class="cs-kpi-body">
-                            <span class="cs-kpi-label">Indexed Credentials</span>
-                            <strong>${(m.total_credentials ?? 0).toLocaleString()}</strong>
-                            <span class="cs-kpi-sub">Plaintext vault records</span>
-                        </div>
-                        <div class="cs-kpi-icon"><i class="fa-solid fa-key"></i></div>
-                    </div>
-                    <div class="cs-kpi cyan">
-                        <div class="cs-kpi-body">
-                            <span class="cs-kpi-label">Unique Domains</span>
-                            <strong>${(m.unique_domains ?? 0).toLocaleString()}</strong>
-                            <span class="cs-kpi-sub">Normalized target hosts</span>
-                        </div>
-                        <div class="cs-kpi-icon"><i class="fa-solid fa-globe"></i></div>
-                    </div>
-                    <div class="cs-kpi danger">
-                        <div class="cs-kpi-body">
-                            <span class="cs-kpi-label">Watchlist Asset Hits</span>
-                            <strong>${(m.watchlist_hits ?? 0).toLocaleString()}</strong>
-                            <span class="cs-kpi-sub">Monitored domain alerts</span>
-                        </div>
-                        <div class="cs-kpi-icon"><i class="fa-solid fa-bullseye"></i></div>
-                    </div>
-                    <div class="cs-kpi purple">
-                        <div class="cs-kpi-body">
-                            <span class="cs-kpi-label">Active Parsers</span>
-                            <strong>${m.active_parsers ?? 0}</strong>
-                            <span class="cs-kpi-sub">${m.pending_unparsed ?? 0} unrecognized queued</span>
-                        </div>
-                        <div class="cs-kpi-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
-                    </div>
-                    <div class="cs-kpi emerald">
-                        <div class="cs-kpi-body">
-                            <span class="cs-kpi-label">Active Sources</span>
-                            <strong>${(m.local_sources ?? 0) + (m.tg_sources ?? 0)}</strong>
-                            <span class="cs-kpi-sub">${m.local_sources ?? 0} local &bull; ${m.tg_sources ?? 0} Telegram</span>
-                        </div>
-                        <div class="cs-kpi-icon"><i class="fa-solid fa-tower-broadcast"></i></div>
-                    </div>
-                </section>
-
-                <div class="cs-tabs-wrap">
-                    <nav class="cs-tabs" aria-label="Credential Stealer sections">
-                        <button type="button" class="cs-tab-btn ${state.activeTab === 'overview' ? 'active' : ''}" data-cs-tab="overview" aria-current="${state.activeTab === 'overview'}">
-                            <i class="fa-solid fa-chart-pie"></i> Overview
-                        </button>
-                        <button type="button" class="cs-tab-btn ${state.activeTab === 'vault' ? 'active' : ''}" data-cs-tab="vault" aria-current="${state.activeTab === 'vault'}">
-                            <i class="fa-solid fa-database"></i> Credential Vault
-                            <span class="cs-tab-badge">${m.total_credentials ?? 0}</span>
-                        </button>
-                        <button type="button" class="cs-tab-btn ${state.activeTab === 'watchlist' ? 'active' : ''}" data-cs-tab="watchlist" aria-current="${state.activeTab === 'watchlist'}">
-                            <i class="fa-solid fa-bullseye"></i> Watchlist
-                            <span class="cs-tab-badge">${state.watchlistData.items.length}</span>
-                        </button>
-                        <button type="button" class="cs-tab-btn ${state.activeTab === 'sources' ? 'active' : ''}" data-cs-tab="sources" aria-current="${state.activeTab === 'sources'}">
-                            <i class="fa-solid fa-tower-broadcast"></i> Sources &amp; Weekly Harvester
-                            <span class="cs-tab-badge">${(m.local_sources ?? 0) + (m.tg_sources ?? 0)}</span>
-                        </button>
-                        <button type="button" class="cs-tab-btn ${state.activeTab === 'studio' ? 'active' : ''}" data-cs-tab="studio" aria-current="${state.activeTab === 'studio'}">
-                            <i class="fa-solid fa-robot"></i> AI Parser Studio
-                            ${(m.pending_unparsed ?? 0) > 0 ? `<span class="cs-tab-badge alert">${m.pending_unparsed} queued</span>` : `<span class="cs-tab-badge">${m.active_parsers ?? 0}</span>`}
-                        </button>
-                        <button type="button" class="cs-tab-btn ${state.activeTab === 'jobs' ? 'active' : ''}" data-cs-tab="jobs" aria-current="${state.activeTab === 'jobs'}">
-                            <i class="fa-solid fa-list-check"></i> Ingestion Jobs
-                            ${runningJobs > 0 ? `<span class="cs-tab-badge alert">${runningJobs} running</span>` : ''}
-                        </button>
-                    </nav>
-                </div>
-
-                <div id="cs-section-body"></div>
+            <div class="sigma-stats-charts-row cs-charts">
+                ${box('Records by stealer family', chart('cs-chart-family'))}
+                ${box('Most affected domains', chart('cs-chart-domain'))}
+                ${box('Records imported, last 30 days', chart('cs-chart-trend'))}
+                ${box('Watchlist exposure', chart('cs-chart-watch'))}
             </div>
-            <div id="cs-modal-container"></div>
-        `;
-        renderActiveSection();
-        renderDeleteMgmtModal();
-    };
-
-    // -----------------------------------------------------------------------
-    // Delegated Event Handlers (CSP-safe)
-    // -----------------------------------------------------------------------
-    const bindPaneEvents = () => {
-        const pane = document.getElementById('credential-stealer-pane');
-        if (!pane || pane.dataset.csBound === '1') return;
-        pane.dataset.csBound = '1';
-
-        pane.addEventListener('click', async (e) => {
-            const subTabBtn = e.target.closest('[data-cs-subtab]');
-            if (subTabBtn) {
-                state.sourcesSub = subTabBtn.dataset.csSubtab;
-                renderActiveSection();
-                return;
-            }
-
-            const tabBtn = e.target.closest('[data-cs-tab]');
-            if (tabBtn) {
-                state.activeTab = tabBtn.dataset.csTab;
-                if (state.activeTab === 'studio') await loadParsers().catch(() => {});
-                else if (state.activeTab === 'sources') {
-                    await Promise.all([loadSources().catch(() => {}), loadParsers().catch(() => {})]);
-                }
-                renderShell();
-                pane.querySelector('.cs-tab-btn.active')?.focus({ preventScroll: true });
-                return;
-            }
-
-            const actionEl = e.target.closest('[data-cs-action]');
-            if (actionEl) {
-                const act = actionEl.dataset.csAction;
-                const id = Number(actionEl.dataset.id || 0);
-                if (act === 'copy-text') {
-                    await copyText(actionEl.dataset.val || '', 'Credential value');
-                } else if (act === 'toggle-pw') {
-                    if (state.revealedIds.has(id)) state.revealedIds.delete(id);
-                    else state.revealedIds.add(id);
-                    renderActiveSection();
-                } else if (act === 'del-cred') {
-                    await api(`/api/credential-stealer/credentials/${id}`, { method: 'DELETE' });
-                    await refreshAllData();
-                } else if (act === 'del-watchlist') {
-                    try {
-                        await api(`/api/credential-stealer/watchlist/${id}`, { method: 'DELETE' });
-                        await refreshAllData();
-                    } catch (err) {
-                        showToast(err.message || 'Could not remove the watchlist target.', true);
-                    }
-                } else if (act === 'scan-local') {
-                    const out = await api(`/api/credential-stealer/sources/local/${id}/scan`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ parser_name: state.selectedParser || null }),
-                    });
-                    showToast(`Started local folder scan (Job ${out.job_id})`);
-                    state.activeTab = 'jobs';
-                    await loadJobs();
-                    renderShell();
-                } else if (act === 'del-local') {
-                    await api(`/api/credential-stealer/sources/local/${id}`, { method: 'DELETE' });
-                    await refreshAllData();
-                } else if (act === 'sync-tg') {
-                    const out = await api(`/api/credential-stealer/sources/telegram/${id}/sync`, { method: 'POST' });
-                    showToast(`Started Telegram channel sync for @${out.channel}`);
-                    state.activeTab = 'jobs';
-                    await loadJobs();
-                    renderShell();
-                } else if (act === 'stop-tg') {
-                    await api(`/api/credential-stealer/sources/telegram/${id}/stop`, { method: 'POST' });
-                    showToast('Stopping this channel. Completed files are parsed and the saved cursor will resume next time.');
-                    await refreshAllData();
-                } else if (act === 'del-tg') {
-                    await api(`/api/credential-stealer/sources/telegram/${id}`, { method: 'DELETE' });
-                    await refreshAllData();
-                } else if (act === 'load-unparsed') {
-                    const qitem = (state.parsersData.unparsed_queue || []).find(u => u.id === id);
-                    if (qitem) {
-                        state.studioDraft.sample_snippet = qitem.sample_snippet || '';
-                        state.studioDraft.hint_family = qitem.file_name || '';
-                        const sample = document.getElementById('cs-studio-sample');
-                        const hint = document.getElementById('cs-studio-hint');
-                        if (hint) hint.value = state.studioDraft.hint_family;
-                        if (sample) {
-                            sample.value = state.studioDraft.sample_snippet;
-                            sample.focus();
-                            sample.setSelectionRange(0, 0);
-                        }
-                        const aiReady = Boolean(getAiStatus().available);
-                        showToast(`Loaded snippet from ${qitem.file_name}. ${aiReady ? 'Click "Generate Parser with AI Agent".' : 'MANTIS AI is not configured — test a manual regex below or configure MANTIS AI.'}`);
-                    }
-                } else if (act === 'dismiss-unparsed') {
-                    await api(`/api/credential-stealer/unparsed/${id}`, { method: 'DELETE' });
-                    await refreshAllData();
-                } else if (act === 'del-parser') {
-                    await api(`/api/credential-stealer/parsers/${id}`, { method: 'DELETE' });
-                    await refreshAllData();
-                } else if (act === 'goto-vault') {
-                    state.activeTab = 'vault';
-                    renderShell();
-                } else if (act === 'goto-studio-unparsed') {
-                    const qitem = (state.parsersData?.unparsed_queue || [])[0];
-                    if (qitem) {
-                        state.studioDraft.sample_snippet = qitem.sample_snippet || '';
-                        state.studioDraft.hint_family = qitem.file_name || '';
-                    }
-                    state.activeTab = 'studio';
-                    renderShell();
-                } else if (act === 'clear-upload-result') {
-                    state.lastUploadResult = null;
-                    renderActiveSection();
-                }
-                return;
-            }
-
-            const button = e.target.closest('button');
-            const btnId = button?.id;
-
-            if (e.target.id === 'cs-del-backdrop' || e.target.id === 'cs-del-close-btn' || btnId === 'cs-del-btn-cancel') {
-                closeDeleteMgmtModal();
-                return;
-            }
-            if (btnId === 'cs-del-btn-clear-sel') {
-                state.deleteMgmt.selectedKeys.clear();
-                renderDeleteMgmtModal();
-                return;
-            }
-            if (btnId === 'cs-del-search-clear') {
-                state.deleteMgmt.searchQuery = '';
-                renderDeleteMgmtModal();
-                document.getElementById('cs-del-search-input')?.focus();
-                return;
-            }
-            if (btnId === 'cs-del-btn-confirm') {
-                await handleConfirmDelete();
-                return;
-            }
-
-            if (!btnId) return;
-
-            try {
-                if (btnId === 'cs-hero-sync-btn') {
-                    const out = await api('/api/credential-stealer/sync-all', { method: 'POST' });
-                    showToast(`Started Full Sync across ${out.local_count} local & ${out.tg_count} Telegram sources.`);
-                    state.activeTab = 'jobs';
-                    await loadJobs();
-                    renderShell();
-                } else if (btnId === 'cs-toggle-reveal-all') {
-                    const nextReveal = !state.revealAll;
-                    state.revealAll = nextReveal;
-                    try {
-                        state.credsData = await fetchVaultResults(state.filters);
-                        renderActiveSection();
-                    } catch (err) {
-                        state.revealAll = !nextReveal;
-                        showToast(err.message || 'Unable to reveal plaintext credentials.', true);
-                    }
-                } else if (btnId === 'cs-btn-delete-mgmt') {
-                    if (button.disabled) return;
-                    await openDeleteMgmtModal();
-                } else if (btnId === 'cs-btn-export-csv') {
-                    const res = await fetch('/api/credential-stealer/credentials/export', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ ...state.filters, include_plaintext: !!state.revealAll }),
-                    });
-                    const blob = await res.blob();
-                    const a = document.createElement('a');
-                    a.href = URL.createObjectURL(blob);
-                    a.download = 'mantis_stealer_credentials.csv';
-                    a.click();
-                    URL.revokeObjectURL(a.href);
-                } else if (btnId === 'cs-page-prev' || btnId === 'cs-page-next') {
-                    const direction = btnId === 'cs-page-prev' ? -1 : 1;
-                    const offset = Math.max(0, state.filters.offset + direction * state.filters.limit);
-                    await applyVaultFilters({ ...state.filters, offset });
-                } else if (btnId === 'cs-browse-file-btn' || btnId === 'cs-browse-folder-btn') {
-                    if (state.localPickerOpen) return;
-                    const kind = btnId === 'cs-browse-file-btn' ? 'file' : 'folder';
-                    const setPickerDisabled = (disabled) => {
-                        pane.querySelectorAll('#cs-browse-file-btn, #cs-browse-folder-btn').forEach((picker) => {
-                            picker.disabled = disabled;
-                        });
-                    };
-                    state.localPickerOpen = true;
-                    setPickerDisabled(true);
-                    try {
-                        const out = await api(`/api/credential-stealer/browse-${kind}`, { method: 'POST' });
-                        if (out.error) {
-                            showToast(out.error, true);
-                        } else if (out.selected && out.path) {
-                            const pathInput = document.getElementById('cs-local-path-input');
-                            if (pathInput) pathInput.value = out.path;
-                            const labelInput = document.getElementById('cs-local-label-input');
-                            if (labelInput && !labelInput.value) {
-                                labelInput.value = out.path.split(/[\\/]/).filter(Boolean).pop() || '';
-                            }
-                        }
-                    } finally {
-                        state.localPickerOpen = false;
-                        setPickerDisabled(false);
-                    }
-                } else if (btnId === 'cs-local-scan-btn') {
-                    const folderPath = document.getElementById('cs-local-path-input')?.value || '';
-                    const label = document.getElementById('cs-local-label-input')?.value || '';
-                    const recursive = !!document.getElementById('cs-local-recursive')?.checked;
-                    const autoWeekly = !!document.getElementById('cs-local-weekly')?.checked;
-                    const deleteAfterParse = !!document.getElementById('cs-local-delete-after')?.checked;
-                    const out = await api('/api/credential-stealer/sources/local', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            folder_path: folderPath,
-                            label,
-                            recursive,
-                            auto_weekly: autoWeekly,
-                            delete_after_parse: deleteAfterParse,
-                            parser_name: state.selectedParser || null,
-                            background: true,
-                        }),
-                    });
-                    showToast(`Scanning '${out.source?.label}' (Job ${out.job_id})${deleteAfterParse ? ' [Auto-Delete enabled]' : ''}`);
-                    state.activeTab = 'jobs';
-                    await loadJobs();
-                    renderShell();
-                } else if (btnId === 'cs-upload-files-btn') {
-                    const input = document.getElementById('cs-upload-files-input');
-                    const files = input?.files?.length ? Array.from(input.files) : (state.selectedUploadFiles || []);
-                    if (!files.length) {
-                        showToast('Select one or more log or archive files first.', true);
-                        return;
-                    }
-                    const btn = document.getElementById('cs-upload-files-btn');
-                    if (btn) {
-                        btn.disabled = true;
-                        btn.innerHTML = `<i class="fa-solid fa-circle-notch mantis-spin"></i> Parsing ${esc(files[0].name)}...`;
-                    }
-                    const uploadLock = csLockDuringUpload(files[0].name, files.reduce((n, f) => n + (f.size || 0), 0));
-                    try {
-                        const fd = new FormData();
-                        for (const f of files) fd.append('files', f);
-                        if (state.selectedParser) fd.append('parser_name', state.selectedParser);
-                        const out = await api('/api/credential-stealer/sources/upload', { method: 'POST', body: fd });
-                        state.selectedUploadFiles = [];
-                        state.lastUploadResult = out;
-                        await refreshAllData();
-                        const hasArchiveErrors = (out.file_summaries || []).some(f => f.archive_errors?.length);
-                        if (hasArchiveErrors) {
-                            showToast(`Parsed ${out.creds_found || 0} credentials. See the upload results for archive errors.`, true);
-                        } else if ((out.creds_found || 0) > 0) {
-                            showToast(`Parsed ${out.creds_found} credentials (${out.creds_new} new) from uploaded file(s). Click "View Vault" to inspect.`);
-                        } else if ((out.unparsed_files || 0) > 0) {
-                            const qitem = (state.parsersData?.unparsed_queue || [])[0];
-                            if (qitem) {
-                                state.studioDraft.sample_snippet = qitem.sample_snippet || '';
-                                state.studioDraft.hint_family = qitem.file_name || '';
-                            }
-                            showToast(`Uploaded file(s) queued for AI Parser Studio (${out.unparsed_files} unrecognized).`, true);
-                        } else {
-                            showToast('Upload finished, but 0 credential entries were detected (empty or unsupported file).', true);
-                        }
-                    } finally {
-                        uploadLock.release();
-                        const b2 = document.getElementById('cs-upload-files-btn');
-                        if (b2) {
-                            b2.disabled = false;
-                            b2.innerHTML = '<i class="fa-solid fa-bolt"></i> Upload &amp; Parse';
-                        }
-                    }
-                } else if (btnId === 'cs-tg-add-btn') {
-                    const username = document.getElementById('cs-tg-username')?.value || '';
-                    const mode = document.getElementById('cs-tg-mode')?.value || 'all';
-                    const maxMsgs = document.getElementById('cs-tg-limit-mode')?.value === 'number'
-                        ? Number(document.getElementById('cs-tg-limit')?.value || 50) : 0;
-                    await api('/api/credential-stealer/sources/telegram', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ username, download_mode: mode, max_messages: maxMsgs }),
-                    });
-                    await refreshAllData();
-                    showToast(`Added Telegram channel @${username.replace(/^@/, '')}`);
-                } else if (btnId === 'cs-sched-save') {
-                    const payload = {
-                        weekly_enabled: !!document.getElementById('cs-sched-enabled')?.checked,
-                        weekly_day: document.getElementById('cs-sched-day')?.value || 'Sunday',
-                        weekly_hour_utc: Number(document.getElementById('cs-sched-hour')?.value || 2),
-                        auto_ai_parse: !!document.getElementById('cs-sched-auto-ai')?.checked,
-                        ephemeral_delete_archives: !!document.getElementById('cs-sched-ephemeral')?.checked,
-                        delete_after_parse: !!document.getElementById('cs-sched-delete-after')?.checked,
-                        max_archive_mb: Number(document.getElementById('cs-max-archive-mb')?.value || 250),
-                        max_files_per_sync: Number(document.getElementById('cs-max-files-sync')?.value || 200),
-                        extra_extensions: document.getElementById('cs-extra-extensions')?.value || '',
-                    };
-                    await api('/api/credential-stealer/settings', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload),
-                    });
-                    await refreshAllData();
-                    showToast('Weekly Harvester schedule settings saved.');
-                } else if (btnId === 'cs-studio-load-demo') {
-                    state.studioDraft.sample_snippet =
-                        "[LOG ENTRY #1042]\n" +
-                        "TargetSite = https://vpn.acme-corp.com/remote/login\n" +
-                        "AccountID = alice.morgan@acme-corp.com\n" +
-                        "SecretPass = W1nt3r!2026#Sec\n\n" +
-                        "[LOG ENTRY #1043]\n" +
-                        "TargetSite = https://sso.partner-bank.io/auth\n" +
-                        "AccountID = jdoe_ops\n" +
-                        "SecretPass = B@nkVault99";
-                    state.studioDraft.hint_family = 'CustomKeyVal';
-                    renderActiveSection();
-                } else if (btnId === 'cs-studio-ai-btn') {
-                    const aiStatus = getAiStatus();
-                    if (!aiStatus.available) {
-                        showToast(aiStatus.reason || 'AI Agent Parser is disabled because no AI is configured in MANTIS AI.', true);
-                        return;
-                    }
-                    const sample = document.getElementById('cs-studio-sample')?.value || '';
-                    const hint = document.getElementById('cs-studio-hint')?.value || '';
-                    const btn = document.getElementById('cs-studio-ai-btn');
-                    if (btn) {
-                        btn.disabled = true;
-                        btn.innerHTML = '<i class="fa-solid fa-circle-notch mantis-spin"></i> Synthesizing Regex...';
-                    }
-                    const out = await api('/api/credential-stealer/parsers/ai-generate', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ sample_snippet: sample, hint_family: hint }),
-                    });
-                    state.studioDraft = {
-                        sample_snippet: sample,
-                        hint_family: hint,
-                        name: out.parser?.name || 'AI Custom Parser',
-                        stealer_family: out.parser?.stealer_family || 'Custom',
-                        mode: out.parser?.mode || 'block_regex',
-                        pattern: out.parser?.pattern || '',
-                        explanation: out.parser?.explanation || '',
-                        test_matches: out.test_matches || [],
-                        model: out.model || '',
-                        warning: out.warning || '',
-                    };
-                    renderActiveSection();
-                    showToast(`AI Studio synthesized parser matching ${out.match_count} credential(s).`);
-                } else if (btnId === 'cs-studio-test-btn') {
-                    const sample = document.getElementById('cs-studio-sample')?.value || '';
-                    const pattern = document.getElementById('cs-studio-pattern')?.value || '';
-                    const mode = document.getElementById('cs-studio-mode')?.value || 'block_regex';
-                    const fam = document.getElementById('cs-studio-family')?.value || 'Custom';
-                    state.studioDraft.sample_snippet = sample;
-                    state.studioDraft.pattern = pattern;
-                    state.studioDraft.mode = mode;
-                    state.studioDraft.stealer_family = fam;
-                    const out = await api('/api/credential-stealer/parsers/test', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ sample_text: sample, pattern, mode, stealer_family: fam }),
-                    });
-                    state.studioDraft.test_matches = out.matches || [];
-                    renderActiveSection();
-                    showToast(`Pattern matched ${out.count} row(s).`);
-                } else if (btnId === 'cs-studio-save-btn') {
-                    const payload = {
-                        name: document.getElementById('cs-studio-name')?.value || 'Custom AI Parser',
-                        stealer_family: document.getElementById('cs-studio-family')?.value || 'Custom',
-                        mode: document.getElementById('cs-studio-mode')?.value || 'block_regex',
-                        pattern: document.getElementById('cs-studio-pattern')?.value || '',
-                        sample_text: document.getElementById('cs-studio-sample')?.value || '',
-                        description: state.studioDraft.explanation || 'Custom AI Parser',
-                        reparse_queue: true,
-                    };
-                    const out = await api('/api/credential-stealer/parsers', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload),
-                    });
-                    const rep = out.reparse || {};
-                    await refreshAllData();
-                    showToast(`Saved parser '${out.parser?.name}'. Re-parsed ${rep.files_reparsed || 0} queued files (+${rep.creds_new || 0} new creds).`);
-                } else if (btnId === 'cs-unparsed-dismiss-all') {
-                    if (!window.confirm('Dismiss all unrecognized files from the queue?')) return;
-                    const out = await api('/api/credential-stealer/unparsed', { method: 'DELETE' });
-                    await refreshAllData();
-                    showToast(`Dismissed ${out.dismissed_count || 0} unrecognized file(s).`);
-                } else if (btnId === 'cs-jobs-clear') {
-                    if (button.disabled) return;
-                    if (!window.confirm('Clear all ingestion and harvester job execution logs?')) return;
-                    const out = await api('/api/credential-stealer/jobs', { method: 'DELETE' });
-                    state.jobsData = { jobs: [] };
-                    renderActiveSection();
-                    showToast(`Cleared ${out.deleted_count || 0} job log(s).`);
-                } else if (btnId === 'cs-jobs-refresh') {
-                    await loadJobs();
-                    renderActiveSection();
-                }
-            } catch (err) {
-                showToast(err.message || 'Action failed', true);
-                if (state.activeTab === 'studio') renderActiveSection();
-            }
-        });
-
-        pane.addEventListener('submit', async (e) => {
-            if (e.target.id === 'cs-vault-search') {
-                e.preventDefault();
-                const form = new FormData(e.target);
-                state.searchDraft = {
-                    q: form.get('q'),
-                    family: form.get('family'),
-                    source_type: form.get('source_type'),
-                    watchlist_only: form.has('watchlist_only'),
-                };
-                await applyVaultFilters({ ...state.filters, ...state.searchDraft, q: state.searchDraft.q.trim(), offset: 0 });
-            } else if (e.target.id === 'cs-watchlist-form') {
-                e.preventDefault();
-                const form = e.target;
-                const button = form.querySelector('[type="submit"]');
-                if (button.disabled) return;
-                button.disabled = true;
-                try {
-                    const out = await api('/api/credential-stealer/watchlist', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(Object.fromEntries(new FormData(form))),
-                    });
-                    form.reset();
-                    await refreshAllData();
-                    showToast(`Watchlist rule '${out.value}' saved (${out.hits_count} matching hits flagged).`);
-                } catch (err) {
-                    showToast(err.message || 'Could not save the watchlist target.', true);
-                } finally {
-                    button.disabled = false;
-                }
-            }
-        });
-
-        pane.addEventListener('input', (e) => {
-            if (e.target.id === 'cs-del-search-input') {
-                state.deleteMgmt.searchQuery = e.target.value;
-                renderDeleteMgmtModal();
-                const input = document.getElementById('cs-del-search-input');
-                if (input) {
-                    input.focus();
-                    input.setSelectionRange(input.value.length, input.value.length);
-                }
-                return;
-            }
-            const field = e.target;
-            if (field.form?.id === 'cs-vault-search' && field.name) {
-                state.searchDraft[field.name] = field.type === 'checkbox' ? field.checked : field.value;
-            }
-        });
-
-        pane.addEventListener('change', async (e) => {
-            if (e.target.id === 'cs-tg-limit-mode') {
-                const input = pane.querySelector('#cs-tg-limit');
-                if (input) input.hidden = e.target.value !== 'number';
-                return;
-            }
-            if (e.target.id === 'cs-del-select-all') {
-                const q = (state.deleteMgmt.searchQuery || '').trim().toLowerCase();
-                const visibleSources = (state.deleteMgmt.sources || []).filter(s => {
-                    if (!q) return true;
-                    return (s.display_name || '').toLowerCase().includes(q) ||
-                           (s.group_key || '').toLowerCase().includes(q) ||
-                           (s.source_type || '').toLowerCase().includes(q);
-                });
-                const checked = e.target.checked;
-                visibleSources.forEach(s => {
-                    if (checked) state.deleteMgmt.selectedKeys.add(s.group_key);
-                    else state.deleteMgmt.selectedKeys.delete(s.group_key);
-                });
-                renderDeleteMgmtModal();
-                return;
-            }
-            if (e.target.classList.contains('cs-del-source-cb')) {
-                const key = e.target.dataset.groupKey;
-                if (key) {
-                    if (e.target.checked) state.deleteMgmt.selectedKeys.add(key);
-                    else state.deleteMgmt.selectedKeys.delete(key);
-                    renderDeleteMgmtModal();
-                }
-                return;
-            }
-            if (e.target.id === 'cs-filter-watchlist') {
-                state.searchDraft.watchlist_only = e.target.checked;
-                await applyVaultFilters({ ...state.filters, ...state.searchDraft, q: (state.searchDraft.q || '').trim(), offset: 0 });
-            } else if (e.target.id === 'cs-filter-family' || e.target.id === 'cs-filter-source') {
-                state.searchDraft[e.target.name] = e.target.value;
-                await applyVaultFilters({ ...state.filters, ...state.searchDraft, q: (state.searchDraft.q || '').trim(), offset: 0 });
-            } else if (e.target.id === 'cs-parser-select') {
-                state.selectedParser = e.target.value || '';
-            } else if (e.target.id === 'cs-upload-files-input') {
-                state.selectedUploadFiles = e.target.files?.length ? Array.from(e.target.files) : [];
-                state.lastUploadResult = null;
-                const label = document.getElementById('cs-upload-file-label');
-                if (label) label.textContent = getUploadLabelText();
-                const bigFile = state.selectedUploadFiles.find((f) => (f?.size || 0) > 100 * 1024 * 1024);
-                if (bigFile) {
-                    const gb = (bigFile.size / (1024 * 1024 * 1024)).toFixed(2);
-                    showToast(`Large file (${gb} GB) selected. Tip: stream it from disk instead — open Advanced and use File... to scan it in place, avoiding the browser upload.`);
-                }
-            }
-        });
-
-        pane.addEventListener('dragover', (e) => {
-            const dz = e.target.closest('#cs-dropzone');
-            if (!dz) return;
-            e.preventDefault();
-            dz.classList.add('is-dragover');
-        });
-        pane.addEventListener('dragleave', (e) => {
-            const dz = e.target.closest('#cs-dropzone');
-            if (dz) dz.classList.remove('is-dragover');
-        });
-        pane.addEventListener('drop', (e) => {
-            const dz = e.target.closest('#cs-dropzone');
-            if (!dz) return;
-            e.preventDefault();
-            dz.classList.remove('is-dragover');
-            const dropped = Array.from(e.dataTransfer?.files || []);
-            if (!dropped.length) return;
-            const input = document.getElementById('cs-upload-files-input');
-            try {
-                const dt = new DataTransfer();
-                dropped.forEach(f => dt.items.add(f));
-                input.files = dt.files;
-            } catch (_) { /* older browsers: fall back to click-to-browse */ }
-            state.selectedUploadFiles = dropped;
-            state.lastUploadResult = null;
-            const label = document.getElementById('cs-upload-file-label');
-            if (label) label.textContent = getUploadLabelText();
-        });
-
-        window.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && state.deleteMgmt.isOpen && !state.deleteMgmt.deleting) {
-                closeDeleteMgmtModal();
-            }
-        });
-    };
-
-    window.openCredentialStealer = async () => {
-        bindPaneEvents();
-        const pane = document.getElementById('credential-stealer-pane');
-        if (!state.initialized && pane) {
-            pane.innerHTML = `<div class="cs-empty"><i class="fa-solid fa-circle-notch mantis-spin"></i> Loading Credential Stealer Intelligence...</div>`;
-        }
-        try {
-            await refreshAllData();
-            state.initialized = true;
-        } catch (err) {
-            if (pane) pane.innerHTML = `<div class="cs-empty" style="color:#fca5a5;">Failed to load Credential Stealer module: ${esc(err.message)}</div>`;
-        }
-    };
-})();
-
-// Blocks the whole UI while a log/archive upload is parsing: a full-page overlay
-// stops navigation, tab switches and clicks, and beforeunload guards reload/close.
-// It also polls the ingestion job so the user sees live progress and credential counts.
-function csLockDuringUpload(fileName, postedBytes) {
-    let overlay = document.getElementById('cs-upload-lock');
-    if (!overlay) {
-        overlay = document.createElement('div');
-        overlay.id = 'cs-upload-lock';
-        overlay.setAttribute('role', 'alertdialog');
-        overlay.setAttribute('aria-live', 'polite');
-        overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;cursor:wait;padding:20px;';
-        overlay.innerHTML = ''
-            + '<div style="background:#131925;border:1px solid #2a3446;border-radius:12px;padding:22px 26px;color:#e2e8f0;width:min(460px,92vw);font-family:inherit;">'
-            + '<div style="display:flex;align-items:center;gap:10px;">'
-            + '<i class="fa-solid fa-circle-notch mantis-spin" style="color:#fbbf24;"></i>'
-            + '<div id="cs-upload-lock-text" style="font-weight:600;font-size:0.95rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></div>'
-            + '</div>'
-            + '<div style="margin-top:14px;height:8px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">'
-            + '<div id="cs-upload-lock-bar" style="height:100%;width:6%;border-radius:999px;background:linear-gradient(90deg,#fbbf24,#f59e0b);transition:width 0.4s ease;"></div>'
-            + '</div>'
-            + '<div id="cs-upload-lock-pct" style="margin-top:8px;font:600 0.82rem/1.3 var(--font-mono,monospace);color:#fbbf24;">Uploading...</div>'
-            + '<div id="cs-upload-lock-stats" style="margin-top:4px;font-size:0.79rem;color:#94a3b8;"></div>'
-            + '<div style="margin-top:10px;font-size:0.78rem;color:#64748b;">Keep this tab open until parsing finishes. The server keeps working — other tabs stay usable.</div>'
-            + '</div>';
-        document.body.appendChild(overlay);
+            ${box('Recent activity', events.length ? `<ul class="cs-activity">${events.map(e => `<li>${icon(e.glyph)}<button type="button" data-cs="${e.act}" data-id="${esc(e.id)}">${esc(e.text)}</button><time class="hd-muted">${esc(when(e.at))}</time></li>`).join('')}</ul>` : none('No activity yet.'))}`;
+        const charts = window.MantisCharts;
+        if (!charts) return;
+        const go = (tab, label) => `<button type="button" class="sigma-btn-secondary" data-cs-tab-link="${tab}">${label}</button>`;
+        const family = $('cs-chart-family'), noRecords = 'No records imported yet';
+        if (identified.length) charts.doughnut(family, { labels: [...identified.map(f => f.family), 'Not identified'], values: [...identified.map(f => f.count), unidentified] });
+        else if (unidentified) charts.empty(family, 'No stealer family identified', `${num(unidentified)} records come from lists and logs that do not name the malware.`);
+        else charts.empty(family, noRecords, 'Import evidence to see which stealers it came from.', go('sources', 'Import Evidence'));
+        charts.bar($('cs-chart-domain'), { labels: ov.top_domains.map(d => d.domain), datasets: [{ label: 'Records', data: ov.top_domains.map(d => d.count) }], horizontal: true, emptyText: m.total_credentials ? 'No record names a domain' : noRecords });
+        const byDay = Object.fromEntries(ov.trend.map(t => [t.date, t.count]));
+        const days = charts.dayRange(new Date(Date.now() - 29 * 864e5).toISOString().slice(0, 10), new Date().toISOString().slice(0, 10));
+        charts.bar($('cs-chart-trend'), { labels: days, datasets: [{ label: 'Records', data: days.map(d => byDay[d] || 0) }], emptyText: m.total_credentials ? 'Nothing imported in the last 30 days' : noRecords });
+        const watched = $('cs-chart-watch');
+        if (assets.length) charts.bar(watched, { labels: assets.map(a => a.value), datasets: [{ label: 'Records', data: assets.map(a => a.hits_count) }], horizontal: true });
+        else if (watch.items.length) charts.empty(watched, 'No exposure found', `${plural(watch.items.length, 'monitored asset')} checked against ${plural(m.total_credentials, 'record')}.`);
+        else charts.empty(watched, 'Monitoring is not set up', 'Add the domains and accounts you want to watch.', go('watchlist', 'Open Watchlist'));
     }
-    window.addEventListener('beforeunload', csUploadUnloadGuard);
 
-    const txtEl = document.getElementById('cs-upload-lock-text');
-    const barEl = document.getElementById('cs-upload-lock-bar');
-    const pctEl = document.getElementById('cs-upload-lock-pct');
-    const statsEl = document.getElementById('cs-upload-lock-stats');
-    if (txtEl) txtEl.textContent = `Parsing ${fileName || 'upload'}`;
+    // ---------------------------------------------------------------- exposure explorer
+    const filterForm = $('cs-filters');
+    const filterQuery = () => Object.fromEntries(Object.entries(state.filters).filter(([, v]) => v));
 
-    // Phase 1: the bytes are still going up to the server.
-    const uploadMb = postedBytes ? (postedBytes / (1024 * 1024)) : 0;
-    if (pctEl) pctEl.textContent = uploadMb ? `Uploading ${uploadMb.toFixed(0)} MB...` : 'Uploading...';
-    if (statsEl) statsEl.textContent = '';
-
-    let jobId = '';
-    let last = { pct: null, creds: 0, file: '' };
-    const poll = setInterval(async () => {
+    async function loadFacets() {
         try {
-            const res = await fetch('/api/credential-stealer/jobs?limit=5');
-            if (!res.ok) return;
-            const data = await res.json();
-            const job = (data.jobs || []).find(j => j.job_type === 'upload' && j.status === 'running');
-            if (!job) return;
-            const total = Number(job.files_total || 0);
-            const done = Number(job.files_processed || 0);
-            const pct = total > 0 ? Math.min(99, Math.round((done / total) * 100)) : null;
-            last = { pct, creds: Number(job.creds_found || 0), file: job.current_file || '' };
-            if (barEl && pct !== null) barEl.style.width = `${Math.max(6, pct)}%`;
-            if (pctEl) {
-                pctEl.textContent = pct === null
-                    ? 'Uploading...'
-                    : `Parsing ${pct}%${total ? ` (${done}/${total} MB)` : ''}`;
-            }
-            if (statsEl) {
-                statsEl.textContent = [
-                    last.creds ? `${last.creds.toLocaleString()} credentials found` : '',
-                    last.file ? last.file : '',
-                ].filter(Boolean).join(' • ');
-            }
-        } catch (_) { /* polling is best-effort */ }
-    }, 1500);
+            const src = await getJson('/credentials/sources');
+            const fill = (name, all, rows) => {
+                const select = filterForm.elements[name];
+                select.replaceChildren(new Option(all, ''), ...rows.map(([v, n, label]) => new Option(`${label || v} (${num(n)})`, v)));
+                if (state.filters[name] && ![...select.options].some(o => o.value === state.filters[name])) select.add(new Option(state.filters[name], state.filters[name]));
+                select.value = state.filters[name];
+            };
+            fill('family', 'All Families', src.families.map(f => [f.family, f.count, f.identified ? f.family : `Not identified: ${f.family}`]));
+            const names = {};
+            src.sources.forEach(s => { names[s.group_key] = (names[s.group_key] || 0) + s.count; });
+            fill('source_name', 'All Sources', Object.entries(names));
+        } catch { /* the result list reports the failure */ }
+    }
 
-    return {
-        release() {
-            clearInterval(poll);
-            const el = document.getElementById('cs-upload-lock');
-            if (el) el.style.display = 'none';
-            window.removeEventListener('beforeunload', csUploadUnloadGuard);
-        },
+    async function loadRecords() {
+        const current = latest('records');
+        const box = $('cs-records');
+        if (!box.querySelector('table')) box.innerHTML = loading('Loading records...');
+        else box.classList.add('cs-stale');
+        let data;
+        try {
+            data = await getJson(`/credentials?${new URLSearchParams({ ...filterQuery(), limit: PAGE_SIZE, offset: (state.page - 1) * PAGE_SIZE })}`);
+        } catch (err) {
+            if (!current()) return;
+            box.classList.remove('cs-stale');
+            box.innerHTML = failed(err, 'reload-records');
+            $('cs-count').textContent = '';
+            window.renderPager($('cs-pager'), { page: 1, pageSize: PAGE_SIZE, total: 0 });
+            return;
+        }
+        if (!current()) return;
+        if (!data.items.length && data.total && state.page > 1) { state.page = Math.ceil(data.total / PAGE_SIZE); return loadRecords(); }
+        box.classList.remove('cs-stale');
+        state.records = data.items;
+        const filtered = Object.keys(filterQuery()).length > 0;
+        $('cs-count').textContent = `${plural(data.total, filtered ? 'matching record' : 'record')}`;
+        if (data.total) {
+            box.innerHTML = table(['Domain / URL', 'Account', 'Exposure', 'Stealer Family', 'Source', 'Last Observed', ''], data.items.map(r => {
+                const sightings = Number(r.sightings || 1);
+                const seenBadge = sightings > 1 ? badge('medium', `Re-seen (${sightings}×)`) : badge('status', 'New');
+                return `<tr class="cs-click" data-cs="record" data-id="${r.id}">
+                <td><strong class="hd-clip">${esc(r.domain || 'Unknown domain')}</strong><span class="hd-clip hd-mono" title="${esc(r.url)}">${esc(r.url)}</span></td>
+                <td><span class="hd-clip hd-mono">${esc(r.account_masked ? (r.username || r.email || '—') : maskAccount(r.username || r.email))}</span></td>
+                <td>${r.matched_watchlist ? badge('critical', 'Watchlist hit') : badge('status', 'Exposed')}</td>
+                <td>${esc(r.stealer_family || 'Unknown')}</td>
+                <td><span class="hd-clip" title="${esc(r.source_name)}">${esc(r.source_name)}</span></td>
+                <td class="cs-nowrap" title="First observed: ${esc(when(r.first_seen) || 'Unknown')}">${esc(when(r.last_seen))} ${seenBadge}</td>
+                <td>${iconButton('record', 'arrow_forward', 'Inspect record', r.id)}</td></tr>`;
+            }));
+        } else if (!filtered) {
+            box.innerHTML = empty('database', 'No evidence imported', 'Import authorized evidence to start investigating exposure.', button('go-sources', 'upload_file', 'Import Evidence'));
+        } else if (Object.keys(filterQuery()).join() === 'watchlist_only') {
+            box.innerHTML = empty('track_changes', 'No watchlist matches', 'None of the stored records match a monitored asset.', button('go-watchlist', 'track_changes', 'Open Watchlist'));
+        } else {
+            box.innerHTML = empty('search', 'No matching records', 'Change the search or filters.', button('reset-filters', 'refresh', 'Reset Filters'));
+        }
+        window.renderPager($('cs-pager'), { page: state.page, pageSize: PAGE_SIZE, total: data.total, noun: 'records', onGo: p => { state.page = p; loadRecords(); } });
+    }
+
+    function maskAccount(value) {
+        const v = String(value || '');
+        if (!v) return '—';
+        const at = v.lastIndexOf('@');
+        const name = at > 0 ? v.slice(0, at) : v;
+        return `${name.slice(0, name.length > 3 ? 2 : 1)}•••${at > 0 ? v.slice(at) : ''}`;
+    }
+
+    function applyFilters() {
+        const f = filterForm.elements;
+        for (const key of Object.keys(EMPTY_FILTERS)) state.filters[key] = key === 'watchlist_only' ? f[key].checked : f[key].value.trim();
+        state.page = 1;
+        return loadRecords();
+    }
+    function resetFilters() {
+        filterForm.reset();
+        for (const name of ['family', 'source_name', 'source_type']) filterForm.elements[name].value = '';
+        if (filterForm.elements.sort) filterForm.elements.sort.value = 'last_seen_desc';
+        return applyFilters();
+    }
+    let searchTimer = null;
+    filterForm.addEventListener('submit', e => { e.preventDefault(); clearTimeout(searchTimer); applyFilters(); });
+    filterForm.addEventListener('input', e => { if (e.target.name === 'q') { clearTimeout(searchTimer); searchTimer = setTimeout(applyFilters, 350); } });
+    filterForm.addEventListener('change', e => { if (e.target.name !== 'q') applyFilters(); });
+
+    let activeRecord = null;
+    async function openRecord(id) {
+        let r;
+        try { r = await getJson(`/credentials/${id}`); } catch (err) { say(err.message, 'error'); return; }
+        activeRecord = r;
+        const section = (title, html) => `<h4 class="cs-section">${title}</h4>${html}`;
+        const maskedAcct = r.account_masked ? (r.username || r.email || 'Not recorded') : maskAccount(r.username || r.email);
+        const maskedIp = r.victim_ip || '';
+        const sightings = Number(r.sightings || 1);
+        const familyRow = r.is_malware_family
+            ? `${esc(r.stealer_family)} <button type="button" class="sigma-btn-secondary cs-mini" data-cs="kb-family" data-id="${esc(r.stealer_family)}">Research in Malware &amp; Tools</button>`
+            : `${esc(r.stealer_family || 'Unknown')} <span class="hd-muted">(format or generic label)</span>`;
+        openModal({
+            title: r.domain || 'Exposure record',
+            tag: `${r.matched_watchlist ? badge('critical', 'Watchlist hit') : badge('status', 'Exposed')} ${sightings > 1 ? badge('medium', `Re-seen (${sightings}×)`) : badge('status', 'New')}`,
+            body: `<div class="hd-alert warn">${icon('info')} <span>Reported stealer-log exposure does not confirm successful unauthorized access or active account compromise.</span></div>
+                ${section('Exposure', facts([['URL', `<span class="hd-mono">${esc(r.url)}</span>`, true],
+                ['Account (masked)', `<span class="hd-mono" id="cs-account" data-masked="${esc(maskedAcct)}">${esc(maskedAcct)}</span>`, true],
+                ['Password', r.password_plain ? `<span class="hd-mono" id="cs-secret">${esc(r.password_plain)}</span> <button type="button" class="sigma-btn-secondary cs-mini" data-cs="reveal" data-id="${r.id}">Reveal</button>` : 'Not recorded', true],
+                ['Stealer family', familyRow, true]]))}
+                ${section('Evidence and provenance', facts([['Record reference', `CS-${r.id}`], ['Source', r.source_name], ['Import method', ORIGINS[r.source_type] || r.source_type], ['File', r.file_name], ['Parser', r.parser_name], ['First observed', when(r.first_seen)], ['Last observed', when(r.last_seen)], ['Sightings', plural(sightings, 'evidence file')]]))}
+                ${maskedIp || r.victim_country || r.victim_os ? section('Affected device', facts([['IP address (masked)', maskedIp ? `<span class="hd-mono" id="cs-ip" data-masked="${esc(maskedIp)}">${esc(maskedIp)}</span>` : '', true], ['Country', r.victim_country], ['Operating system', r.victim_os]])) : ''}
+                ${section('Watchlist', r.watchlist.length ? facts(r.watchlist.map(w => [TARGET_TYPES[w.target_type] || w.target_type, w.description ? `${w.value} (${w.description})` : w.value])) : '<p class="hd-muted">This record does not match a monitored asset.</p>')}
+                ${section('Defensive remediation guidance', '<ul class="ca-points"><li>Force a password reset on the affected account and any services sharing the credential.</li><li>Revoke active sessions, refresh tokens, and OAuth grants.</li><li>Verify MFA enrollment and recent MFA factor changes.</li><li>Review authentication and IdP sign-in logs for suspicious activity.</li></ul>')}`,
+            footer: `${window.CaseTools ? button('add-case', 'add', 'Add Redacted Evidence to Case', { id: r.id }) : ''}${r.domain ? button('ioc-domain', 'search', 'Prefill IOC Search', { id: r.domain }) : ''}${button('delete-record', 'delete', 'Delete Record', { id: r.id, cls: 'sigma-btn-danger' })}<button type="button" class="sigma-btn-secondary" data-cs="close-modal">Close</button>`,
+        });
+    }
+    async function reveal(btn) {
+        const secret = $('cs-secret'), acct = $('cs-account'), ip = $('cs-ip');
+        if (btn.dataset.shown) {
+            if (secret) secret.textContent = '••••••••';
+            if (acct) acct.textContent = acct.dataset.masked || 'Not recorded';
+            if (ip) ip.textContent = ip.dataset.masked || '';
+            delete btn.dataset.shown;
+            btn.textContent = 'Reveal';
+            return;
+        }
+        try {
+            const r = await getJson(`/credentials/${btn.dataset.id}?include_plaintext=true`);
+            if (secret && !secret.isConnected) return;
+            if (secret) secret.textContent = r.password_plain || 'Could not be decrypted';
+            if (acct) acct.textContent = r.username || r.email || 'Not recorded';
+            if (ip && r.victim_ip) ip.textContent = r.victim_ip;
+            btn.dataset.shown = '1';
+            btn.textContent = 'Hide';
+        } catch (err) {
+            btn.insertAdjacentHTML('afterend', `<div class="hd-alert error">${esc(err.message)}</div>`);
+            btn.remove();
+        }
+    }
+    function addRedactedToCase() {
+        const r = activeRecord;
+        if (!r || !window.CaseTools) return;
+        const maskedAcct = r.account_masked ? (r.username || r.email || '') : maskAccount(r.username || r.email);
+        const assets = (r.watchlist || []).map(w => `${TARGET_TYPES[w.target_type] || w.target_type}: ${w.value}`);
+        closeModal(true);
+        window.CaseTools.addToCase({
+            title: 'Add redacted exposure metadata to case',
+            open: 'evidence',
+            notice: 'Only redacted exposure metadata is included. Passwords, tokens, raw logs, and unmasked personal identifiers are excluded.',
+            items: [window.CaseTools.evidenceItem({
+                kind: 'observation',
+                title: `Redacted exposure CS-${r.id}${r.domain ? ` (${r.domain})` : ''}`,
+                source: 'Credential Stealer',
+                record_id: `cs:${r.id}`,
+                collected_at: r.last_seen || r.first_seen || '',
+                snapshot: {
+                    evidence_type: 'redacted_credential_exposure',
+                    record_ref: `CS-${r.id}`,
+                    domain: r.domain || '',
+                    masked_account: maskedAcct || 'Not recorded',
+                    authorized_assets: assets,
+                    source_identity: r.source_name || '',
+                    stealer_family: r.is_malware_family ? r.stealer_family : 'Unidentified / format label',
+                    first_observed: r.first_seen || '',
+                    last_observed: r.last_seen || '',
+                    sightings: Number(r.sightings || 1),
+                    verification: 'Source-reported exposure; does not confirm unauthorized access or active account compromise',
+                    remediation: 'Reset password, revoke sessions/tokens, review MFA, and inspect authentication logs.',
+                },
+            })],
+        });
+    }
+
+    async function exportCsv(plain) {
+        if (plain && !await confirmAction('Export with passwords', 'The file will contain unmasked passwords. Store it only where credential evidence is allowed, and delete it when you are done.', 'Export')) return;
+        try {
+            const res = await api('/credentials/export', 'POST', { ...filterQuery(), include_plaintext: plain });
+            const url = URL.createObjectURL(await res.blob());
+            Object.assign(document.createElement('a'), { href: url, download: 'mantis_stealer_credentials.csv' }).click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (err) { say(err.message, 'error'); }
+    }
+
+    async function openDeleteBySource() {
+        let sources;
+        try { ({ sources } = await getJson('/credentials/sources')); } catch (err) { say(err.message, 'error'); return; }
+        openModal({
+            title: 'Delete records by source',
+            body: `<form id="cs-delete-form"><div class="hd-alert" hidden></div>${sources.length ? `<label class="hd-check cs-all"><input type="checkbox" data-cs-all> Select all</label><div class="cs-pick">${sources.map((s, i) => `<label class="hd-check"><input type="checkbox" name="source" value="${i}"> <span class="hd-clip" title="${esc(s.group_key)}">${esc(s.display_name)}</span><span class="hd-muted">${esc(ORIGINS[s.source_type] || s.source_type)}, ${plural(s.count, 'record')}</span></label>`).join('')}</div>` : '<p class="hd-muted">There are no records to delete.</p>'}</form>`,
+            footer: `<button type="button" class="sigma-btn-secondary" data-cs="close-modal">Cancel</button><button type="submit" form="cs-delete-form" class="sigma-btn-danger" disabled>${icon('delete')} Delete Records</button>`,
+        });
+        const form = $('cs-delete-form');
+        const submit = $('cs-modal').querySelector('[type="submit"]');
+        form.onchange = e => {
+            if ('csAll' in e.target.dataset) form.querySelectorAll('[name="source"]').forEach(b => { b.checked = e.target.checked; });
+            submit.disabled = !form.querySelector('[name="source"]:checked');
+        };
+        form.onsubmit = async e => {
+            e.preventDefault();
+            const picked = [...form.querySelectorAll('[name="source"]:checked')].map(b => sources[b.value]);
+            const total = picked.reduce((n, s) => n + s.count, 0);
+            if (!await confirmAction('Delete records', `Permanently delete ${plural(total, 'record')} from ${plural(picked.length, 'source')}? This cannot be undone.`, 'Delete')) return;
+            submit.disabled = true;
+            try {
+                const out = await getJson('/credentials/delete-batch', 'POST', { raw_sources: picked.flatMap(s => s.raw_sources) });
+                closeModal(true);
+                say(`Deleted ${plural(out.deleted_count, 'record')}.`);
+                loadFacets();
+                loadRecords();
+            } catch (err) { modalError(form, err); submit.disabled = false; }
+        };
+    }
+
+    // ---------------------------------------------------------------- watchlist
+    async function loadWatchlist() {
+        const current = latest('watchlist');
+        if (!state.watchlist.length) $('cs-watchlist').innerHTML = loading('Loading assets...');
+        try {
+            const data = await getJson('/watchlist');
+            if (!current()) return;
+            state.watchlist = data.items;
+            renderWatchlist();
+        } catch (err) { if (current()) $('cs-watchlist').innerHTML = failed(err, 'reload-watchlist'); }
+    }
+    function renderWatchlist() {
+        const q = $('cs-wl-q').value.trim().toLowerCase();
+        const type = $('cs-wl-type').value;
+        const rows = state.watchlist.filter(w => (!type || w.target_type === type) && `${w.value} ${w.description}`.toLowerCase().includes(q));
+        $('cs-wl-count').textContent = plural(state.watchlist.length, 'monitored asset');
+        $('cs-watchlist').innerHTML = rows.length ? table(['Asset', 'Type', 'Description', 'Exposure Hits', 'Last Checked', ''], rows.map(w => `<tr>
+                <td><strong class="cs-asset">${esc(w.value)}</strong></td><td>${esc(TARGET_TYPES[w.target_type] || w.target_type)}</td>
+                <td class="cs-wrap">${esc(w.description || '—')}</td>
+                <td>${w.hits_count ? `<button type="button" class="cs-link" data-cs="asset-hits" data-id="${w.id}" title="Show matching records">${badge('critical', num(w.hits_count))}</button>` : '0'}</td>
+                <td class="cs-nowrap">${esc(when(w.last_checked_at) || 'Not checked yet')}</td>
+                <td>${iconButton('delete-asset', 'delete', `Stop monitoring ${w.value}`, w.id, { danger: true })}</td></tr>`))
+            : state.watchlist.length ? empty('search', 'No matching assets', 'Change the search or type filter.')
+                : empty('track_changes', 'No monitored assets', 'Add a domain, email domain, or keyword. Stored records are checked right away, and new evidence as it is imported.', button('add-asset', 'add', 'Add Asset'));
+    }
+    function openAddAsset() {
+        const hints = { domain: 'Matches this domain and its subdomains.', email_domain: 'Matches accounts that use this email domain.', keyword: 'Matches any domain, URL, or account that contains this text.' };
+        openModal({
+            title: 'Add monitored asset',
+            body: `<form id="cs-asset-form" class="cs-form"><div class="hd-alert" hidden></div>
+                ${field('Target type', `<select name="target_type" class="sigma-filter-select">${options(TARGET_TYPES, 'domain')}</select>`, hints.domain)}
+                ${field('Target value', '<input name="value" class="hd-input" required autofocus autocomplete="off" spellcheck="false" placeholder="example.com">')}
+                ${field('Description (optional)', '<input name="description" class="hd-input" maxlength="240">')}
+                <p class="hd-muted">Monitor only assets your organization owns or is authorized to monitor.</p></form>`,
+            footer: `<button type="button" class="sigma-btn-secondary" data-cs="close-modal">Cancel</button><button type="submit" form="cs-asset-form" class="sigma-btn-primary">Add Asset</button>`,
+        });
+        const form = $('cs-asset-form');
+        form.elements.target_type.onchange = e => { form.querySelector('small').textContent = hints[e.target.value]; };
+        submitForm(form, async f => {
+            const out = await getJson('/watchlist', 'POST', { target_type: f.target_type.value, value: f.value.value, description: f.description.value });
+            say(`${out.value} added. ${plural(out.hits_count, 'stored record')} ${out.hits_count === 1 ? 'matches' : 'match'}.`);
+            loadWatchlist();
+        });
+    }
+    /** Runs `save` on submit, shows errors inside the dialog, and closes it on success. */
+    function submitForm(form, save) {
+        form.onsubmit = async e => {
+            e.preventDefault();
+            const submit = $('cs-modal').querySelector('[type="submit"]');
+            submit.disabled = true;
+            try { await save(form.elements); if (form.isConnected) closeModal(true); }
+            catch (err) { if (form.isConnected) modalError(form, err); else say(err.message, 'error'); }
+            finally { submit.disabled = false; }
+        };
+    }
+
+    // ---------------------------------------------------------------- sources
+    async function loadSources() {
+        const current = latest('sources');
+        renderImport();
+        if (!state.parsers.length) loadParsers().then(renderImport);
+        if (!$('cs-sources').children.length) $('cs-sources').innerHTML = loading('Loading sources...');
+        try {
+            const data = await getJson('/sources');
+            if (!current()) return;
+            state.sources = data;
+            renderSources();
+            renderSchedule();
+            const busy = [...data.local, ...data.telegram].some(s => ['scanning', 'syncing', 'stopping'].includes(s.status));
+            if (busy) poll();
+        } catch (err) { if (current()) { $('cs-sources').innerHTML = failed(err, 'reload-sources'); $('cs-schedule').innerHTML = '<p class="hd-muted">Scheduler status is unavailable.</p>'; } }
+    }
+
+    function renderImport() {
+        const box = $('cs-import');
+        const busy = state.upload;
+        const advancedOpen = box.querySelector('details')?.open;
+        const size = state.files.reduce((n, f) => n + f.size, 0);
+        const enabled = state.parsers.filter(p => p.enabled);
+        const r = state.uploadResult;
+        const kind = r && ({ completed: 'ok', failed: 'error', cancelled: 'info' }[r.status] || 'warn');
+        box.innerHTML = `
+            <div class="hd-dropzone ${state.files.length ? 'staged' : ''}" id="cs-drop">${busy ? SPINNER : icon('upload_file')}
+                <div><strong>${busy ? esc(busy.name) : state.files.length ? esc(state.files.length === 1 ? state.files[0].name : plural(state.files.length, 'file')) : 'Drop authorized evidence here'}</strong>
+                    <span>${busy ? (busy.cancelling ? 'Cancelling after the current step...' : 'Keep this tab open until the import finishes.') : state.files.length ? `${(size / 1048576).toFixed(1)} MB selected` : `Supported formats: ${FILE_TYPES.join(', ')}`}</span></div>
+                <input type="file" id="cs-files" multiple accept="${FILE_TYPES.join(',')}" hidden>
+                <button type="button" class="sigma-btn-secondary" data-cs="choose-files" ${busy ? 'disabled' : ''}>Choose Files</button>
+                ${state.files.length && !busy ? '<button type="button" class="sigma-btn-secondary" data-cs="clear-files">Clear</button>' : ''}
+                ${busy ? `<button type="button" class="sigma-btn-secondary" data-cs="cancel-import" ${busy.cancelling ? 'disabled' : ''}>${icon('cancel')} Cancel Import</button>` : `<button type="button" class="sigma-btn-primary" data-cs="import" ${state.files.length ? '' : 'disabled'}>Import</button>`}</div>
+            <div id="cs-import-progress" class="cs-import-progress" ${busy || r ? '' : 'hidden'}></div>
+            <details ${advancedOpen ? 'open' : ''}><summary>Advanced</summary>${field('Parser', `<select id="cs-import-parser" class="sigma-filter-select"><option value="">Detect automatically (recommended)</option>${enabled.map(p => `<option ${p.name === state.importParser ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`, 'If the chosen parser finds nothing, MANTIS falls back to automatic detection.')}</details>
+            ${r ? `<div class="hd-alert ${kind}" role="status"><div><strong>${esc(plural(r.creds_found, 'record'))} found, ${num(r.creds_new)} new.</strong> ${r.unparsed_files ? `${esc(plural(r.unparsed_files, 'file'))} not recognized. <button type="button" class="cs-link" data-cs="go-queue">Review in Parsers</button>` : ''}
+                ${r.error ? `<div>${esc(r.error)}</div>` : ''}${r.creds_found ? '<button type="button" class="cs-link" data-cs="go-explorer">Open Exposure Explorer</button>' : ''}</div></div>` : ''}`;
+        if (busy) renderImportProgress();
+        else if (r) MantisUtils.showProgress($('cs-import-progress'), { ...r.progress, state: { failed: 'failed', cancelled: 'cancelled', skipped: 'failed' }[r.status] || 'completed', label: JOB_STATES[r.status] || r.status });
+    }
+    function stageFiles(list) {
+        const files = [...list];
+        const bad = files.filter(f => !FILE_TYPES.some(ext => f.name.toLowerCase().endsWith(ext)));
+        state.files = files.filter(f => !bad.includes(f));
+        state.uploadResult = null;
+        renderImport();
+        if (bad.length) say(`Not added: ${bad.map(f => f.name).join(', ')}. Supported formats: ${FILE_TYPES.join(', ')}.`, 'error');
+    }
+    const guardUnload = e => { e.preventDefault(); e.returnValue = ''; };
+    // The bar shows measured work only: bytes sent while uploading, then the evidence bytes parsed by the server.
+    function renderImportProgress() {
+        const up = state.upload;
+        const box = $('cs-import-progress');
+        if (!up || !box) return;
+        const files = up.total > 1 ? `${num(Math.min(up.processed + 1, up.total))} of ${num(up.total)} files` : '1 file';
+        MantisUtils.showProgress(box, {
+            percent: up.percent, label: up.cancelling ? 'Cancelling' : up.stage,
+            detail: [up.file, up.detail, files, up.found ? `${plural(up.found, 'record')} found` : ''].filter(Boolean).join(' · '),
+            meta: `Elapsed ${duration(up.started)}`,
+        });
+    }
+    function sendFiles(form, up) {
+        return new Promise((resolve, reject) => {
+            const xhr = up.xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/credential-stealer/sources/upload');
+            xhr.responseType = 'json';
+            xhr.upload.onprogress = e => {
+                if (!e.lengthComputable) return;
+                Object.assign(up, { percent: e.loaded / e.total * 100, detail: `${MantisUtils.formatBytes(e.loaded)} of ${MantisUtils.formatBytes(e.total)}` });
+                renderImportProgress();
+            };
+            xhr.upload.onload = () => { Object.assign(up, { sent: true, percent: null, stage: 'Preparing evidence', detail: '' }); renderImportProgress(); };
+            xhr.onload = () => {
+                const body = xhr.response;
+                if (xhr.status >= 200 && xhr.status < 300 && body) resolve(body);
+                else reject(new Error(typeof body?.detail === 'string' ? body.detail : `The import failed (HTTP ${xhr.status}).`));
+            };
+            xhr.onerror = () => reject(new Error('The connection to MANTIS was lost during the import.'));
+            xhr.onabort = () => resolve({ status: 'cancelled', error: 'The upload was cancelled. Nothing was imported.', creds_found: 0, creds_new: 0, unparsed_files: 0 });
+            xhr.send(form);
+        });
+    }
+    async function importFiles() {
+        if (state.upload || !state.files.length) return;
+        const form = new FormData();
+        const jobId = `cs-${[...crypto.getRandomValues(new Uint8Array(5))].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+        state.files.forEach(f => form.append('files', f));
+        form.append('job_id', jobId);
+        if (state.importParser) form.append('parser_name', state.importParser);
+        const name = state.files.length === 1 ? state.files[0].name : plural(state.files.length, 'file');
+        const up = state.upload = { jobId, name, stage: 'Uploading', file: state.files.length === 1 ? name : '', detail: '', percent: 0, processed: 0, total: state.files.length, found: 0, started: Date.now() };
+        state.uploadResult = null;
+        renderImport();
+        window.addEventListener('beforeunload', guardUnload);
+        const clock = setInterval(renderImportProgress, 1000);
+        let polling = false;
+        const poller = setInterval(async () => {
+            if (!up.sent || polling) return;
+            polling = true;
+            try {
+                const job = (await getJson('/jobs?limit=20&status=running&job_type=upload')).jobs.find(j => j.id === jobId);
+                if (job && state.upload === up) {
+                    Object.assign(up, { stage: job.stage || 'Preparing evidence', file: job.current_file || up.file, detail: job.stage_detail, percent: progressOf(job), processed: job.files_processed, found: job.creds_found });
+                    renderImportProgress();
+                }
+            } catch { /* the upload request reports the outcome */ }
+            polling = false;
+        }, 700);
+        let result;
+        try {
+            result = await sendFiles(form, up);
+            if (result.status !== 'cancelled') state.files = [];
+        } catch (err) {
+            result = { status: 'failed', error: err.message, creds_found: up.found, creds_new: 0, unparsed_files: 0 };
+        }
+        clearInterval(clock);
+        clearInterval(poller);
+        window.removeEventListener('beforeunload', guardUnload);
+        state.uploadResult = { ...result, progress: { percent: up.percent, detail: name, meta: `Elapsed ${duration(up.started)}` } };
+        state.upload = null;
+        renderImport();
+        if (state.tab === 'sources') loadSources();
+    }
+    async function cancelImport() {
+        const up = state.upload;
+        if (!up || up.cancelling) return;
+        if (!up.sent) { up.xhr.abort(); return; }
+        up.cancelling = true;
+        renderImport();
+        try { await api(`/jobs/${up.jobId}/cancel`, 'POST'); }
+        catch (err) {
+            if (state.upload !== up) return;
+            up.cancelling = false;
+            renderImport();
+            say(err.message, 'error');
+        }
+    }
+
+    const SOURCE_STATES = { ready: ['valid', 'Ready'], idle: ['status', 'Not synced yet'], scanning: ['status', 'Scanning'], syncing: ['status', 'Syncing'], stopping: ['status', 'Stopping'], paused: ['medium', 'Paused'], error: ['critical', 'Error'], unparsed: ['medium', 'Not recognized'] };
+    const sourceState = s => badge(...(SOURCE_STATES[s.status] || ['status', s.status]));
+    function renderSources() {
+        const { local, telegram } = state.sources;
+        const folders = local.filter(s => !isUpload(s));
+        const uploads = local.filter(isUpload);
+        const rows = [
+            ...folders.map(s => `<tr><td><strong class="hd-clip">${esc(s.label)}</strong><span class="hd-clip hd-mono" title="${esc(s.folder_path)}">${esc(s.folder_path)}</span></td><td>Local path</td>
+                <td>${s.auto_weekly ? 'Enabled' : 'Manual only'}</td><td class="cs-nowrap">${esc(when(s.last_scanned_at) || 'Never')}</td><td>${sourceState(s)}</td>
+                <td><div class="sgm-row-actions">${iconButton('scan-local', 'sync', `Scan ${s.label}`, s.id, { disabled: s.status === 'scanning' })}${iconButton('delete-local', 'delete', `Remove ${s.label}`, s.id, { danger: true, disabled: s.status === 'scanning' })}</div></td></tr>`),
+            ...telegram.map(s => {
+                const busy = ['syncing', 'stopping'].includes(s.status);
+                return `<tr><td><strong class="hd-clip">${esc(s.title || `@${s.username}`)}</strong><span class="hd-clip">@${esc(s.username)}</span>${s.last_error ? `<span class="cs-wrap hd-muted">${esc(s.last_error)}</span>` : ''}</td><td>Telegram</td>
+                <td>Enabled</td><td class="cs-nowrap">${esc(when(s.last_synced_at) || 'Never')}</td><td>${sourceState(s)}</td>
+                <td><div class="sgm-row-actions">${busy ? iconButton('stop-tg', 'stop', `Stop @${s.username}`, s.id, { disabled: s.status === 'stopping' }) : iconButton('sync-tg', 'sync', `Sync @${s.username}`, s.id)}${iconButton('delete-tg', 'delete', `Remove @${s.username}`, s.id, { danger: true, disabled: busy })}</div></td></tr>`;
+            }),
+        ];
+        const open = $('cs-sources').querySelector('details')?.open;
+        $('cs-sources').innerHTML = (rows.length ? table(['Source', 'Type', 'Scheduled Sync', 'Last Synchronized', 'Status', ''], rows)
+            : empty('folder_open', 'No configured sources', 'Import files above, or add an authorized evidence location to synchronize it.'))
+            + (uploads.length ? `<details ${open ? 'open' : ''}><summary>Import history (${uploads.length})</summary>${table(['File', 'Records', 'Last Imported', 'Status', ''], uploads.map(s => `<tr><td><span class="hd-clip">${esc(s.label.replace(/^Uploaded: /, ''))}</span></td><td>${num(s.total_creds)}</td><td class="cs-nowrap">${esc(when(s.last_scanned_at))}</td><td>${sourceState(s)}</td><td>${iconButton('delete-local', 'delete', 'Remove from history', s.id, { danger: true })}</td></tr>`))}</details>` : '');
+    }
+
+    function renderSchedule() {
+        const { schedule: sc, settings: s, local, telegram } = state.sources;
+        const kinds = { healthy: 'valid', running: 'status', attention: 'medium', stopped: 'critical' };
+        const eligible = local.filter(x => !isUpload(x)).length + telegram.length;
+        const open = $('cs-schedule').querySelector('details')?.open;
+        $('cs-schedule').innerHTML = `
+            <div class="hd-action-row"><div>${badge(kinds[sc.state] || 'status', sc.state)} <span class="hd-muted">${esc(sc.message)}</span></div>
+                ${button('sync-all', 'sync', 'Synchronize Now', { disabled: !eligible || sc.state === 'running', title: eligible ? '' : 'Add a source first' })}</div>
+            ${facts([['Automation', sc.enabled ? 'Enabled' : 'Disabled'], ['Schedule', `Every ${sc.day} at ${String(sc.hour).padStart(2, '0')}:00`], ['Time zone', sc.timezone],
+                ['Last run', sc.last_run ? `${when(sc.last_run)}${sc.last_status ? ` (${(JOB_STATES[sc.last_status] || sc.last_status).toLowerCase()})` : ''}` : 'Never'],
+                ['Next run', sc.next_run === 'due' ? 'Within a few minutes' : when(sc.next_run) || 'Not scheduled']])}
+            <details ${open ? 'open' : ''}><summary>Schedule and processing settings</summary><form id="cs-settings" class="cs-form cs-form-grid">
+                ${check('weekly_enabled', 'Synchronize sources every week', s.weekly_enabled)}
+                ${field('Day', `<select name="weekly_day" class="sigma-filter-select">${DAYS.map(d => `<option ${d === s.weekly_day ? 'selected' : ''}>${d}</option>`).join('')}</select>`)}
+                ${field('Hour (UTC)', `<input type="number" name="weekly_hour_utc" class="hd-input" min="0" max="23" required value="${esc(s.weekly_hour_utc)}">`)}
+                ${field('Largest attachment (MB)', `<input type="number" name="max_archive_mb" class="hd-input" min="10" max="2048" required value="${esc(s.max_archive_mb)}">`)}
+                ${field('Most files per sync', `<input type="number" name="max_files_per_sync" class="hd-input" min="10" max="5000" required value="${esc(s.max_files_per_sync)}">`)}
+                ${field('Retention (days, 0 = disabled)', `<input type="number" name="retention_days" class="hd-input" min="0" max="3650" value="${esc(s.retention_days || 0)}">`, 'Optional. Disabled by default. Applies to stored cs_credentials older than this age based on last observed date.')}
+                ${check('auto_ai_parse', 'Let MANTIS AI propose parsers for unrecognized files (redacted excerpts only, when AI is available)', s.auto_ai_parse)}
+                ${check('ephemeral_delete_archives', 'Remove downloaded attachments after processing', s.ephemeral_delete_archives)}
+                ${check('delete_after_parse', 'Delete original local evidence after it is parsed', s.delete_after_parse)}
+                <div class="hd-pane-actions"><button class="sigma-btn-secondary">${icon('save')} Save Settings</button>
+                    <button type="button" class="sigma-btn-secondary" data-cs="retention-preview">${icon('visibility')} Preview affected records</button>
+                    <button type="button" class="sigma-btn-danger" data-cs="retention-run">${icon('delete')} Run retention cleanup</button></div>
+                <p id="cs-retention-note" class="hd-muted" role="status"></p></form></details>`;
+        const form = $('cs-settings');
+        form.onsubmit = async e => {
+            e.preventDefault();
+            const body = {};
+            for (const el of form.elements) if (el.name) body[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value;
+            if (body.delete_after_parse && !s.delete_after_parse && !await confirmAction('Delete original evidence', 'After each scan, MANTIS will permanently delete local evidence files it parsed successfully. Continue?', 'Turn On')) return;
+            try { await api('/settings', 'POST', body); say('Settings saved.'); loadSources(); } catch (err) { say(err.message, 'error'); }
+        };
+    }
+
+    function openAddSource() {
+        openModal({
+            title: 'Add evidence source',
+            body: `<form id="cs-source-form" class="cs-form"><div class="hd-alert" hidden></div>
+                ${field('Source type', `<select name="kind" class="sigma-filter-select">${options({ local: 'Folder or file on the MANTIS host', telegram: 'Telegram channel' }, 'local')}</select>`)}
+                <div data-kind="local" class="cs-form">
+                    ${field('Path', '<input name="path" id="cs-local-path-input" class="hd-input hd-mono" autocomplete="off" spellcheck="false">')}
+                    <div class="hd-pane-actions"><button type="button" class="sigma-btn-secondary" id="cs-browse-folder-btn" data-cs="browse" data-id="folder">${icon('folder_open')} Choose Folder</button><button type="button" class="sigma-btn-secondary" id="cs-browse-file-btn" data-cs="browse" data-id="file">${icon('article')} Choose File</button></div>
+                    ${field('Name (optional)', '<input name="label" id="cs-local-label-input" class="hd-input" maxlength="120">')}
+                    ${check('auto_weekly', 'Include in scheduled synchronization', true)}
+                    <details><summary>Advanced</summary><div class="cs-form">${check('recursive', 'Include subfolders', true)}${check('delete_after_parse', 'Delete original files after they are parsed', false)}</div></details>
+                </div>
+                <div data-kind="telegram" class="cs-form" hidden>
+                    ${field('Channel', '<input name="username" class="hd-input" autocomplete="off" spellcheck="false" placeholder="@channel">', 'Uses the Telegram account configured in Settings. External links in messages are not followed.')}
+                    ${field('Content', `<select name="download_mode" class="sigma-filter-select">${options(TG_MODES, 'all')}</select>`)}
+                    ${field('Messages per sync', '<input type="number" name="max_messages" class="hd-input" min="0" max="100000" value="0">', '0 reads until the channel is up to date.')}
+                </div>
+                <p class="hd-muted">Add only evidence locations you are authorized to process.</p></form>`,
+            footer: '<button type="button" class="sigma-btn-secondary" data-cs="close-modal">Cancel</button><button type="submit" form="cs-source-form" class="sigma-btn-primary">Add and Scan</button>',
+        });
+        const form = $('cs-source-form');
+        form.elements.kind.onchange = e => {
+            form.querySelectorAll('[data-kind]').forEach(d => { d.hidden = d.dataset.kind !== e.target.value; });
+            $('cs-modal').querySelector('[type="submit"]').textContent = e.target.value === 'local' ? 'Add and Scan' : 'Add Source';
+        };
+        window.DeploymentMode?.enhanceFeatureViews?.();
+        submitForm(form, async f => {
+            if (f.kind.value === 'local') {
+                if (f.delete_after_parse.checked && !await confirmAction('Delete original evidence', 'MANTIS will permanently delete files from this location after parsing them. Continue?', 'Continue')) throw new Error('The source was not added.');
+                await api('/sources/local', 'POST', { folder_path: f.path.value, label: f.label.value, recursive: f.recursive.checked, auto_weekly: f.auto_weekly.checked, delete_after_parse: f.delete_after_parse.checked });
+                say('Source added. The scan is running; see Jobs for progress.');
+            } else {
+                await api('/sources/telegram', 'POST', { username: f.username.value, download_mode: f.download_mode.value, max_messages: Number(f.max_messages.value) || 0 });
+                say('Source added. Synchronize it when you are ready.');
+            }
+            loadSources();
+        });
+    }
+    async function browse(btn) {
+        const form = btn.closest('form');
+        form.querySelectorAll('[data-cs="browse"]').forEach(b => { b.disabled = true; });
+        try {
+            const out = await getJson(`/browse-${btn.dataset.id}`, 'POST');
+            if (out.error) throw new Error(out.error);
+            if (out.path) form.elements.path.value = out.path;
+        } catch (err) { modalError(form, err); }
+        finally { form.querySelectorAll('[data-cs="browse"]').forEach(b => { b.disabled = false; }); }
+    }
+
+    // ---------------------------------------------------------------- parsers
+    async function loadParsers() {
+        const current = latest('parsers');
+        if (!state.parsers.length) $('cs-parsers').innerHTML = loading('Loading parsers...');
+        try {
+            const data = await getJson('/parsers');
+            if (!current()) return;
+            state.parsers = data.parsers;
+            state.queue = data.unparsed_queue;
+            renderParsers();
+            renderQueue();
+        } catch (err) { if (current()) $('cs-parsers').innerHTML = failed(err, 'reload-parsers'); }
+    }
+    function renderParsers() {
+        const q = $('cs-pr-q').value.trim().toLowerCase();
+        const type = $('cs-pr-type').value;
+        const rows = state.parsers.filter(p => (!type || (type === 'builtin') === Boolean(p.is_builtin)) && `${p.name} ${p.stealer_family}`.toLowerCase().includes(q));
+        $('cs-parsers').innerHTML = rows.length ? table(['Parser', 'Family / Format', 'Type', 'Records Matched', 'Status', ''], rows.map(p => `<tr class="cs-click" data-cs="parser" data-id="${p.id}">
+            <td><strong>${esc(p.name)}</strong></td><td>${esc(p.stealer_family)}</td><td>${p.is_builtin ? 'Built-in' : 'Custom'}</td><td>${num(p.matches_count)}</td>
+            <td>${p.enabled ? badge('valid', 'Active') : badge('status', 'Disabled')}</td>
+            <td><div class="sgm-row-actions">${p.is_builtin ? '' : iconButton('delete-parser', 'delete', `Delete ${p.name}`, p.id, { danger: true })}${iconButton('parser', 'arrow_forward', `Inspect ${p.name}`, p.id)}</div></td></tr>`))
+            : empty('search', 'No matching parsers', 'Change the search or type filter.');
+    }
+    function renderQueue() {
+        const n = state.queue.length;
+        $('cs-queue-count').textContent = `${num(n)} pending`;
+        $('cs-queue-count').className = `sigma-badge ${n ? 'medium' : 'status'}`;
+        $('cs-queue').innerHTML = n ? `<div class="hd-action-row"><span class="hd-muted">Values in these excerpts are replaced with placeholders.</span>${button('dismiss-all', 'close', 'Dismiss All')}</div>
+            ${table(['File', 'Source', 'Queued', ''], state.queue.map(u => `<tr><td><span class="hd-clip">${esc(u.file_name)}</span></td><td><span class="hd-clip" title="${esc(u.source_name)}">${esc(u.source_name)}</span></td><td class="cs-nowrap">${esc(when(u.created_at))}</td>
+                <td><div class="sgm-row-actions">${button('parser-from-queue', 'add', 'Create Parser', { id: u.id })}${iconButton('dismiss', 'close', 'Dismiss', u.id)}</div></td></tr>`))}`
+            : '<p class="hd-muted">No files are waiting for a parser.</p>';
+    }
+
+    function highlightPattern(pattern) {
+        const token = /(\(\?P<\w+>|\(\?[:=!im]+\)?|[()])|(\[(?:\\.|[^\]\\])*\])|(\\.)|([*+?|^$]|\{\d+,?\d*\})/g;
+        let out = '', at = 0;
+        for (const m of pattern.matchAll(token)) {
+            out += esc(pattern.slice(at, m.index)) + `<span class="${m[1] ? 'hljs-keyword' : m[2] ? 'hljs-string' : m[3] ? 'hljs-number' : 'hljs-literal'}">${esc(m[0])}</span>`;
+            at = m.index + m[0].length;
+        }
+        return out + esc(pattern.slice(at));
+    }
+
+    /** One workspace for inspecting, testing, editing, and creating parsers. */
+    function openParser(p = {}) {
+        const locked = Boolean(p.is_builtin);
+        const saved = p.id !== undefined;
+        const modes = { block_regex: 'Multi-line block', line_regex: 'Single line' };
+        const start = { name: '', stealer_family: '', description: '', mode: 'block_regex', pattern: '', sample_text: '', ...p };
+        openModal({
+            title: saved ? p.name : 'New parser', wide: true,
+            tag: saved ? badge('status', locked ? 'Built-in, read-only' : 'Custom') : '',
+            guard: async () => {
+                const f = $('cs-parser-form')?.elements;
+                const dirty = f && !locked && (f.pattern.value !== start.pattern || f.name.value !== start.name);
+                return !dirty || confirmAction('Discard changes', 'This parser has unsaved changes.', 'Discard');
+            },
+            body: `<form id="cs-parser-form" class="sigma-modal-split-body">
+                <aside class="sigma-modal-left-meta dark-scroll cs-form">
+                    ${locked ? facts([['Family / format', p.stealer_family], ['Matching', modes[p.mode]], ['Status', p.enabled ? 'Active' : 'Disabled'], ['Records matched', num(p.matches_count)], ['Description', p.description], ['Provenance', 'Included with MANTIS']]) : `
+                    ${field('Name', `<input name="name" class="hd-input" required maxlength="100" value="${esc(start.name)}" ${saved ? 'readonly' : 'autofocus'}>`)}
+                    ${field('Family / format', `<input name="stealer_family" class="hd-input" maxlength="64" value="${esc(start.stealer_family)}" placeholder="Custom">`)}
+                    ${field('Matching', `<select name="mode" class="sigma-filter-select">${options(modes, start.mode)}</select>`)}
+                    ${field('Description', `<input name="description" class="hd-input" maxlength="300" value="${esc(start.description)}">`)}
+                    ${saved ? facts([['Status', p.enabled ? 'Active' : 'Disabled'], ['Records matched', num(p.matches_count)], ['Created', when(p.created_at)]]) : ''}`}
+                    ${field('Test input', `<textarea name="sample_text" class="hd-input hd-mono cs-sample" spellcheck="false" placeholder="Paste synthetic or redacted sample text...">${esc(start.sample_text)}</textarea>`)}
+                    <div class="hd-pane-actions" id="cs-parser-tools"><button type="button" class="sigma-btn-secondary" data-cs="test-parser">${icon('play_arrow')} Run Test</button>
+                        ${locked ? '' : `<button type="button" class="sigma-btn-secondary" id="cs-parser-ai" data-cs="ai-parser">${icon('auto_awesome')} Suggest with AI</button>`}</div>
+                    ${locked ? '' : '<p class="hd-muted">AI suggestions receive only a redacted copy of the test input.</p>'}
+                </aside>
+                <div class="sigma-modal-right-code">
+                    <div class="sigma-code-toolbar"><span class="hd-code-label">${icon('code')} PATTERN</span>${locked ? '' : '<span class="hd-muted">Named groups: url, username, password</span>'}</div>
+                    ${locked ? `<div class="sigma-modal-code-stack"><pre class="sigma-modal-code-pre dark-scroll" tabindex="0"><code>${highlightPattern(p.pattern)}</code></pre></div>`
+                        : `<textarea name="pattern" class="hd-mono cs-pattern dark-scroll" required spellcheck="false" aria-label="Pattern">${esc(start.pattern)}</textarea><pre id="cs-pattern-view" class="sigma-modal-code-pre cs-pattern-view dark-scroll" aria-hidden="true"></pre>`}
+                    <div class="hd-alert" hidden></div>
+                    <div id="cs-test-result" class="cs-test-result dark-scroll"><p class="hd-muted">Test results appear here.</p></div>
+                </div></form>`,
+            footer: `${saved && !locked ? button('delete-parser', 'delete', 'Delete Parser', { id: p.id, cls: 'sigma-btn-danger' }) : ''}<button type="button" class="sigma-btn-secondary" data-cs="close-modal">Close</button>${locked ? '' : `<button type="submit" form="cs-parser-form" class="sigma-btn-primary">${icon('save')} Save Parser</button>`}`,
+        });
+        const form = $('cs-parser-form');
+        form.csParser = locked ? p : null;
+        window.MantisAIGate?.apply();
+        if (locked) { form.onsubmit = e => e.preventDefault(); return; }
+        const preview = () => { $('cs-pattern-view').innerHTML = highlightPattern(form.elements.pattern.value) || 'Highlighted preview'; };
+        form.elements.pattern.oninput = preview;
+        form.csPreview = preview;
+        preview();
+        submitForm(form, async f => {
+            const { reparse: r } = await getJson('/parsers', 'POST', parserValues(f));
+            say(`Parser saved.${r.files_reparsed ? ` ${plural(r.files_reparsed, 'queued file')} parsed, ${plural(r.creds_new, 'new record')}.` : ''}${r.excerpt_only ? ` ${plural(r.excerpt_only, 'file')} could only be read from the stored excerpt; import the original again for full results.` : ''}`);
+            loadParsers();
+        });
+    }
+    const parserValues = f => ({ name: f.name.value, stealer_family: f.stealer_family.value || 'Custom', mode: f.mode.value, pattern: f.pattern.value, description: f.description.value, sample_text: f.sample_text.value });
+    function showMatches(matches, count) {
+        $('cs-test-result').innerHTML = `<p class="hd-muted">${plural(count, 'match').replace('matchs', 'matches')}${count > matches.length ? `, first ${matches.length} shown` : ''}. Passwords are masked.</p>${matches.length ? table(['Domain', 'Account', 'Password'], matches.map(m => `<tr><td class="hd-mono cs-wrap">${esc(m.domain || m.url || '—')}</td><td class="hd-mono cs-wrap">${esc(m.username || m.email || '—')}</td><td class="hd-mono">${esc(m.password_plain)}</td></tr>`)) : ''}`;
+    }
+    async function runParser(btn, work) {
+        const form = $('cs-parser-form');
+        form.querySelector('.hd-alert').hidden = true;
+        btn.disabled = true;
+        $('cs-test-result').innerHTML = loading(btn.id === 'cs-parser-ai' ? 'Asking MANTIS AI...' : 'Running test...');
+        try { await work(form); }
+        catch (err) { if (form.isConnected) { $('cs-test-result').innerHTML = '<p class="hd-muted">No results.</p>'; modalError(form, err); } }
+        finally { btn.disabled = false; }
+    }
+    const testParser = btn => runParser(btn, async form => {
+        const spec = form.csParser || parserValues(form.elements);
+        const out = await getJson('/parsers/test', 'POST', { ...spec, sample_text: form.elements.sample_text.value });
+        if (form.isConnected) showMatches(out.matches, out.count);
+    });
+    const suggestParser = btn => runParser(btn, async form => {
+        const f = form.elements;
+        const out = await getJson('/parsers/ai-generate', 'POST', { sample_snippet: f.sample_text.value, hint_family: f.stealer_family.value });
+        if (!form.isConnected) return;
+        f.pattern.value = out.parser.pattern;
+        f.mode.value = out.parser.mode;
+        f.name.value ||= out.parser.name;
+        f.stealer_family.value ||= out.parser.stealer_family;
+        f.description.value ||= out.parser.explanation;
+        form.csPreview();
+        showMatches(out.test_matches, out.match_count);
+        if (out.warning) { const box = form.querySelector('.hd-alert'); box.className = 'hd-alert warn'; box.textContent = out.warning; box.hidden = false; }
+    });
+
+    // ---------------------------------------------------------------- jobs
+    const jobLabel = j => JOB_STATES[j.status] || (j.status === 'stopped' ? 'Cancelled' : j.status);
+    const jobBadge = j => `${j.status === 'running' ? SPINNER : ''}${badge({ completed: 'valid', failed: 'critical', partial: 'medium', paused: 'medium' }[j.status] || 'status', jobLabel(j))}`;
+    const progressOf = j => (typeof j.progress === 'number' ? Math.floor(j.progress * 100) : null);
+    const jobResult = j => {
+        if (j.status === 'running') return progressOf(j) === null ? [j.stage || 'In progress', j.stage_detail].filter(Boolean).join(': ') : `${j.stage || 'In progress'}, ${progressOf(j)}%`;
+        if (['failed', 'skipped', 'cancelled'].includes(j.status) && j.error_msg) return j.error_msg;
+        return `${plural(j.creds_found, 'record')}, ${num(j.creds_new)} new${j.unparsed_files ? `, ${plural(j.unparsed_files, 'unrecognized file')}` : ''}`;
     };
-}
+    async function loadJobs() {
+        const current = latest('jobs');
+        if (!$('cs-jobs').children.length) $('cs-jobs').innerHTML = loading('Loading jobs...');
+        try {
+            const data = await getJson(`/jobs?${new URLSearchParams({ limit: 200, status: $('cs-job-status').value, job_type: $('cs-job-type').value })}`);
+            if (!current()) return;
+            state.jobs = data.jobs;
+            renderJobs();
+            if (state.openJob) renderJobDetail();
+            if (data.jobs.some(j => j.status === 'running')) poll();
+        } catch (err) { if (current()) $('cs-jobs').innerHTML = failed(err, 'reload-jobs'); }
+    }
+    function renderJobs() {
+        const q = $('cs-job-q').value.trim().toLowerCase();
+        const rows = state.jobs.filter(j => `${JOB_TYPES[j.job_type] || j.job_type} ${j.source_label} ${jobResult(j)}`.toLowerCase().includes(q));
+        const filtered = q || $('cs-job-status').value || $('cs-job-type').value;
+        $('cs-jobs').innerHTML = rows.length ? table(['Job', 'Trigger', 'Status', 'Started', 'Duration', 'Result', ''], rows.map(j => `<tr class="cs-click" data-cs="job" data-id="${esc(j.id)}">
+            <td><strong>${esc(JOB_TYPES[j.job_type] || j.job_type)}</strong><span class="hd-clip" title="${esc(j.source_label)}">${esc(j.source_label)}</span></td><td>${j.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}</td>
+            <td class="cs-nowrap">${jobBadge(j)}</td><td class="cs-nowrap">${esc(when(j.started_at))}</td><td class="cs-nowrap">${esc(j.finished_at || j.status === 'running' ? duration(j.started_at, j.finished_at) : '—')}</td>
+            <td class="cs-wrap"><span class="cs-two">${esc(jobResult(j))}</span></td><td>${iconButton('job', 'arrow_forward', 'View details', j.id)}</td></tr>`))
+            : filtered ? empty('search', 'No matching jobs', 'Change the search or filters.') : empty('checklist', 'No jobs yet', 'Imports and synchronizations are listed here.');
+    }
+    async function openJob(id) {
+        state.openJob = id;
+        if (!state.jobs.some(j => j.id === id)) {
+            try { state.jobs = (await getJson('/jobs?limit=200')).jobs; } catch (err) { say(err.message, 'error'); return; }
+        }
+        renderJobDetail();
+    }
+    function renderJobDetail() {
+        const j = state.jobs.find(x => x.id === state.openJob);
+        if (!j) return;
+        const running = j.status === 'running';
+        const files = j.files_total > 1 ? `${num(j.files_processed)} of ${num(j.files_total)} files` : '';
+        const progress = { percent: progressOf(j), label: j.stage || 'Working', detail: [j.current_file, j.stage_detail, files].filter(Boolean).join(' · '), meta: `Elapsed ${duration(j.started_at)}` };
+        const body = `<div data-job-body>
+            ${j.error_msg ? `<div class="hd-alert ${j.status === 'failed' ? 'error' : 'warn'}">${esc(j.error_msg)}</div>` : ''}
+            ${facts([['Job ID', `<span class="hd-mono">${esc(j.id)}</span>`, true], ['Source', j.source_label], ['Trigger', j.trigger === 'scheduled' ? 'Scheduled' : 'Manual'], ['Started', when(j.started_at)], ['Finished', when(j.finished_at)], ['Records found', num(j.creds_found)], ['New records', num(j.creds_new)], ['Unrecognized files', num(j.unparsed_files)], ['Files skipped', j.files_skipped ? num(j.files_skipped) : ''], ['Messages remaining', j.messages_remaining ? num(j.messages_remaining) : '']])}
+            <details ${$('cs-job-log')?.closest('details').open ? 'open' : ''}><summary>Execution log</summary><pre id="cs-job-log" class="cs-log dark-scroll">${esc(j.log_lines.join('\n'))}</pre></details></div>`;
+        const existing = $('cs-modal').querySelector('[data-job]');
+        if (existing) {
+            existing.querySelector('[data-job-body]').outerHTML = body;
+            $('cs-modal').querySelector('.cs-job-state').innerHTML = jobBadge(j);
+        } else {
+            openModal({ title: JOB_TYPES[j.job_type] || j.job_type, tag: `<span class="cs-job-state">${jobBadge(j)}</span>`, body: `<div data-job><div data-job-progress></div>${body}</div>` });
+        }
+        const bar = $('cs-modal').querySelector('[data-job-progress]');
+        if (running) MantisUtils.showProgress(bar, progress);
+        else bar.replaceChildren();
+    }
 
-function csUploadUnloadGuard(e) {
-    e.preventDefault();
-    e.returnValue = '';
-    return '';
-}
+    // One timer, alive only while work is running and its tab is on screen.
+    let pollTimer = null;
+    function poll() {
+        clearTimeout(pollTimer);
+        pollTimer = setTimeout(() => {
+            if (!pane.getClientRects().length || document.hidden) return poll();
+            if (state.tab === 'jobs') loadJobs();
+            else if (state.tab === 'sources' && !$('cs-schedule').contains(document.activeElement)) loadSources();
+            else if (state.tab === 'sources') poll();
+        }, 2500);
+    }
+
+    const LOADERS = {
+        overview: loadOverview,
+        explorer: () => { loadFacets(); return loadRecords(); },
+        watchlist: loadWatchlist, sources: loadSources, parsers: loadParsers, jobs: loadJobs,
+    };
+
+    // ---------------------------------------------------------------- actions
+    const byId = (list, id) => list.find(x => String(x.id) === String(id));
+    /** Confirms, calls the API, reports, and reloads. */
+    async function remove(title, message, confirmText, path, done, reload) {
+        if (!await confirmAction(title, message, confirmText)) return;
+        try { await api(path, 'DELETE'); await closeModal(true); say(done); reload(); } catch (err) { say(err.message, 'error'); closeModal(true); }
+    }
+    async function start(path, message) {
+        try { await api(path, 'POST'); say(message); } catch (err) { say(err.message, 'error'); }
+        loadSources();
+    }
+    const ACTIONS = {
+        'close-modal': () => closeModal(),
+        'reload-overview': loadOverview, 'reload-records': () => { loadFacets(); loadRecords(); }, 'reload-watchlist': loadWatchlist, 'reload-sources': loadSources, 'reload-parsers': loadParsers, 'reload-jobs': loadJobs,
+        'go-sources': () => showTab('sources'), 'go-watchlist': () => showTab('watchlist'), 'go-explorer': () => { resetFilters(); showTab('explorer'); },
+        'go-queue': () => { $('cs-queue-panel').open = true; showTab('parsers'); },
+        'more-filters': el => { const box = $('cs-more-filters'); box.hidden = !box.hidden; el.setAttribute('aria-expanded', String(!box.hidden)); },
+        'reset-filters': resetFilters,
+        record: (_, id) => openRecord(id), reveal,
+        'add-case': addRedactedToCase,
+        'kb-family': (_, family) => { closeModal(true); window.KnowledgeBase?.pivot('malware-tools', family); },
+        'ioc-domain': (_, domain) => { closeModal(true); document.querySelector('.nav-item[data-tab="ioc-search"]')?.click(); const inp = $('ioc-input'); if (inp) { inp.value = domain; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.focus(); } },
+        'retention-preview': async () => {
+            const days = Number($('cs-settings')?.elements?.retention_days?.value || 0);
+            const note = $('cs-retention-note');
+            if (!days) { if (note) note.textContent = 'Retention is disabled (0 days). Enter a positive number of days to preview.'; return; }
+            try {
+                const res = await getJson(`/retention/preview?days=${encodeURIComponent(days)}`);
+                if (note) note.textContent = `Dry run: ${plural(res.affected_count, 'record')} older than ${days} days (before ${res.cutoff.slice(0, 10)}) would be deleted. Case Manager evidence is not affected.`;
+            } catch (err) { say(err.message, 'error'); }
+        },
+        'retention-run': async () => {
+            const days = Number($('cs-settings')?.elements?.retention_days?.value || 0);
+            if (!days) { say('Set retention days > 0 before running cleanup.', 'error'); return; }
+            try {
+                const preview = await getJson(`/retention/preview?days=${encodeURIComponent(days)}`);
+                if (!await confirmAction('Run retention cleanup', `Permanently delete ${plural(preview.affected_count, 'credential record')} older than ${days} days? Case Manager evidence is preserved. This cannot be undone.`, 'Delete Expired Records')) return;
+                const done = await getJson('/retention/cleanup', 'POST', { retention_days: days, confirm: true });
+                say(`Retention cleanup removed ${plural(done.deleted_count, 'expired record')}.`);
+            } catch (err) { say(err.message, 'error'); }
+        },
+        export: () => exportCsv(false),
+        'export-plain': el => { el.closest('details').open = false; exportCsv(true); },
+        'delete-by-source': el => { el.closest('details').open = false; openDeleteBySource(); },
+        'delete-record': (_, id) => remove('Delete record', 'Permanently delete this exposure record? This cannot be undone.', 'Delete', `/credentials/${id}`, 'Record deleted.', loadRecords),
+        'add-asset': openAddAsset,
+        'asset-hits': (_, id) => { resetFilters(); filterForm.elements.q.value = byId(state.watchlist, id).value; filterForm.elements.watchlist_only.checked = true; $('cs-more-filters').hidden = false; applyFilters(); showTab('explorer'); },
+        'delete-asset': (_, id) => { const w = byId(state.watchlist, id); remove('Stop monitoring', `Stop monitoring ${w.value}? Exposure records are kept.`, 'Stop Monitoring', `/watchlist/${id}`, `${w.value} is no longer monitored.`, loadWatchlist); },
+        'choose-files': () => $('cs-files').click(), 'clear-files': () => stageFiles([]), import: importFiles, 'cancel-import': cancelImport,
+        'add-source': openAddSource, browse,
+        'scan-local': (_, id) => start(`/sources/local/${id}/scan`, 'Scan started. See Jobs for progress.'),
+        'sync-tg': (_, id) => start(`/sources/telegram/${id}/sync`, 'Synchronization started. See Jobs for progress.'),
+        'stop-tg': (_, id) => start(`/sources/telegram/${id}/stop`, 'Stopping after the current step.'),
+        'sync-all': () => start('/sync-all', 'Synchronization started. See Jobs for progress.'),
+        'delete-local': (_, id) => remove('Remove source', 'Remove this entry? Files on disk and imported records are kept.', 'Remove', `/sources/local/${id}`, 'Source removed.', loadSources),
+        'delete-tg': (_, id) => remove('Remove source', 'Remove this channel? Imported records are kept.', 'Remove', `/sources/telegram/${id}`, 'Source removed.', loadSources),
+        'new-parser': () => openParser(), parser: (_, id) => openParser(byId(state.parsers, id)),
+        'parser-from-queue': (_, id) => openParser({ sample_text: byId(state.queue, id).sample_snippet }),
+        'delete-parser': (_, id) => remove('Delete parser', `Delete ${byId(state.parsers, id).name}? Imported records are kept.`, 'Delete', `/parsers/${id}`, 'Parser deleted.', loadParsers),
+        'test-parser': testParser, 'ai-parser': suggestParser,
+        dismiss: (_, id) => remove('Dismiss file', 'Remove this file from the queue without parsing it?', 'Dismiss', `/unparsed/${id}`, 'File dismissed.', loadParsers),
+        'dismiss-all': () => remove('Dismiss all', `Remove ${plural(state.queue.length, 'file')} from the queue without parsing?`, 'Dismiss All', '/unparsed', 'Queue cleared.', loadParsers),
+        job: (_, id) => openJob(id),
+        'clear-jobs': () => remove('Clear logs', 'Delete the history of all finished jobs? Running jobs and imported records are kept.', 'Clear Logs', '/jobs', 'Job history cleared.', loadJobs),
+    };
+    pane.addEventListener('click', e => {
+        const tab = e.target.closest('[data-cs-tab], [data-cs-tab-link]');
+        if (tab) { say(''); showTab(tab.dataset.csTab || tab.dataset.csTabLink); return; }
+        const el = e.target.closest('[data-cs]');
+        if (el) { if (!el.disabled) ACTIONS[el.dataset.cs](el, el.dataset.id); return; }
+        if (e.target === $('cs-modal')) closeModal();
+    });
+    pane.addEventListener('change', e => {
+        if (e.target.id === 'cs-files') stageFiles(e.target.files);
+        else if (e.target.id === 'cs-import-parser') state.importParser = e.target.value;
+        else if (e.target.id === 'cs-wl-type') renderWatchlist();
+        else if (e.target.id === 'cs-pr-type') renderParsers();
+        else if (['cs-job-status', 'cs-job-type'].includes(e.target.id)) loadJobs();
+    });
+    $('cs-wl-q').oninput = renderWatchlist;
+    $('cs-pr-q').oninput = renderParsers;
+    $('cs-job-q').oninput = renderJobs;
+    for (const type of ['dragover', 'dragleave', 'drop']) {
+        pane.addEventListener(type, e => {
+            const zone = e.target.closest?.('#cs-drop');
+            if (!zone) return;
+            e.preventDefault();
+            zone.classList.toggle('dragover', type === 'dragover');
+            if (type === 'drop' && !state.upload) stageFiles(e.dataTransfer.files);
+        });
+    }
+    $('cs-modal').addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.preventDefault(); closeModal(); return; }
+        if (e.key !== 'Tab') return;
+        const items = [...$('cs-modal').querySelectorAll('button:not([disabled]),input,select,textarea,summary,[tabindex="0"]')].filter(x => x.offsetParent);
+        if (e.shiftKey && document.activeElement === items[0]) { e.preventDefault(); items.at(-1).focus(); }
+        else if (!e.shiftKey && document.activeElement === items.at(-1)) { e.preventDefault(); items[0].focus(); }
+    });
+
+    window.openCredentialStealer = () => LOADERS[state.tab]();
+})();

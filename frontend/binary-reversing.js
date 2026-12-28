@@ -2,7 +2,7 @@
 (function () {
     const pane = document.getElementById('binary-reversing-pane');
     if (!pane) return;
-    const state = { jobs: [], job: '', index: 0, data: null, address: '', code: null, view: 'functions', query: '', revision: 0, pollTimer: null, engineStatus: {}, engine: '' };
+    const state = { jobs: [], job: '', index: 0, data: null, address: '', code: null, view: 'functions', query: '', revision: 0, pollTimer: null, engineStatus: {}, engine: '', utility: 'reversing' };
     const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
     const addr = fn => String(fn.address || fn.entry_point || '');
     const key = value => String(value || '').toLowerCase().replace(/^0x/, '');
@@ -23,20 +23,186 @@
     const clearPoll = () => { if (state.pollTimer) clearTimeout(state.pollTimer); state.pollTimer = null; };
     function shell() {
         pane.innerHTML = `<div class="br-shell">
-            <header class="br-header"><div class="br-eyebrow"><span class="br-eyebrow-mark"></span> MANUAL ANALYSIS</div><p>Explore code, follow function calls, and document your findings.</p></header>
-            <div class="br-toolbar">
-                <section class="br-start-option" aria-label="Existing analysis">
-                    <div class="br-option-heading"><span class="br-option-icon"><i class="fa-solid fa-folder-open"></i></span><div><h3>Open an analysis</h3><p>Continue from a Binary Lab extraction</p></div></div>
-                    <div class="br-selects"><label for="br-jobs">Analysis job<select id="br-jobs" class="br-jobs" aria-label="Analysis job"></select></label><label for="br-samples">Sample<select id="br-samples" class="br-samples" aria-label="Sample"></select></label></div>
-                </section>
-                <form class="br-upload" aria-label="New extraction">
-                    <div class="br-option-heading"><span class="br-option-icon"><i class="fa-solid fa-file-code"></i></span><div><h3>Extract a new binary</h3><p>Prepare a workspace for manual reversing</p></div></div>
-                    <label class="br-engine-field" for="br-engine"><span>Analysis engine</span><select id="br-engine" class="br-engine" aria-label="Analysis engine" disabled><option value="">Checking installed engines…</option></select><small class="br-engine-hint">Checking IDA and Ghidra availability…</small></label>
-                    <div class="br-upload-actions"><label class="br-file-trigger"><input type="file" name="files" required><i class="fa-solid fa-arrow-up-from-bracket"></i><span class="br-picked">Choose a binary file</span></label><button class="br-extract" type="submit" disabled>Start extraction <i class="fa-solid fa-arrow-right"></i></button></div>
-                </form>
+            ${window.MantisPageHeader ? window.MantisPageHeader.render({ tab: "binary-reversing", title: "Reverse Engineering Utilities" }) : `<header class="page-header"><div class="page-header-main"><div class="page-header-title-row"><span class="material-symbols-outlined page-header-icon" aria-hidden="true">code</span><h1 class="page-header-title">Reverse Engineering Utilities</h1></div><p class="page-header-description">Standalone reverse engineering utilities independent of automated malware report generation.</p></div></header>`}
+            <nav class="br-util-tabs" role="tablist" aria-label="Reverse Engineering Utilities">
+                <button type="button" class="br-util-tab active" role="tab" data-br-util="reversing" aria-selected="true"><span class="material-symbols-outlined" aria-hidden="true">code</span> Binary Reversing</button>
+                <button type="button" class="br-util-tab" role="tab" data-br-util="workspace" aria-selected="false"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> AI Workspace Exporter</button>
+                <button type="button" class="br-util-tab" role="tab" data-br-util="ida-enrich" aria-selected="false"><span class="material-symbols-outlined" aria-hidden="true">deployed_code</span> IDA Database Enrichment</button>
+            </nav>
+
+            <div id="br-util-reversing">
+                <div class="br-toolbar">
+                    <section class="br-start-option" aria-label="Existing analysis">
+                        <div class="br-option-heading"><span class="br-option-icon"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span></span><div><h3>Open an analysis</h3><p>Continue from a Malware Analysis or Workspace job</p></div></div>
+                        <div class="br-selects"><label for="br-jobs">Analysis job<select id="br-jobs" class="br-jobs" aria-label="Analysis job"></select></label><label for="br-samples">Sample<select id="br-samples" class="br-samples" aria-label="Sample"></select></label></div>
+                    </section>
+                    <form class="br-upload" aria-label="New extraction">
+                        <div class="br-option-heading"><span class="br-option-icon"><span class="material-symbols-outlined" aria-hidden="true">code</span></span><div><h3>Extract a new binary</h3><p>Prepare a workspace for manual reversing</p></div></div>
+                        <label class="br-engine-field" for="br-engine"><span>Analysis engine</span><select id="br-engine" class="br-engine" aria-label="Analysis engine" disabled><option value="">Checking installed engines…</option></select><small class="br-engine-hint">Checking IDA and Ghidra availability…</small></label>
+                        <div class="br-upload-actions"><label class="br-file-trigger"><input type="file" name="files" required><span class="material-symbols-outlined" aria-hidden="true">upload</span><span class="br-picked">Choose a binary file</span></label><button class="br-extract" type="submit" disabled>Start extraction <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button></div>
+                    </form>
+                </div>
+                <div class="br-message" role="status" aria-live="polite"></div>
+                <div class="br-content"></div>
             </div>
-            <div class="br-message" role="status" aria-live="polite"></div>
-            <div class="br-content"></div></div>`;
+
+            <div id="br-util-workspace" class="br-util-panel" hidden>
+                <div class="br-util-card">
+                    <div class="br-util-head">
+                        <div>
+                            <h3>AI Workspace Exporter</h3>
+                            <p>Export a portable reverse engineering workspace (decompiled code, disassembly, catalogs, and <code>AGENTS.md</code>) for external AI coding assistants such as Claude Code, Codex, or Antigravity. <strong>Zero LLM calls or external uploads are performed.</strong></p>
+                        </div>
+                        <span class="br-util-badge">100% Local · No AI Required</span>
+                    </div>
+                    <form id="br-ws-form" class="br-util-form">
+                        <div class="br-util-grid">
+                            <label class="br-util-field"><span>Binary or archive</span><input type="file" id="br-ws-file" name="files" multiple></label>
+                            <label class="br-util-field"><span>Or local host path</span><input type="text" id="br-ws-path" placeholder="C:\\Samples\\sample.exe or /opt/samples"></label>
+                            <label class="br-util-field"><span>Disassembler / Pipeline</span><select id="br-ws-engine"><option value="ida">IDA Pro (Headless)</option><option value="ghidra">Ghidra (Headless)</option><option value="auto">.NET Pipeline / Auto-detect</option></select></label>
+                            <label class="br-util-field"><span>ZIP password (optional)</span><input type="text" id="br-ws-pw" placeholder="infected and common passwords tried automatically" autocomplete="off"></label>
+                        </div>
+                        <div class="br-util-actions">
+                            <button type="submit" class="btn-primary" id="br-ws-submit"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Export AI Workspace</button>
+                            <span id="br-ws-status" class="br-util-status" role="status"></span>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <div id="br-util-ida-enrich" class="br-util-panel" hidden>
+                <div class="br-util-card">
+                    <div class="br-util-head">
+                        <div>
+                            <h3>IDA Database Enrichment</h3>
+                            <p>AI-assisted function and variable renaming for IDA Pro databases. Preserves both <code>original.i64</code> and enriched <code>analyzed.i64</code> in Deliverables without generating a full malware analysis report.</p>
+                        </div>
+                        <span class="br-util-badge warn" id="br-ida-badge">IDA Pro Only</span>
+                    </div>
+                    <div id="br-ida-unavail" class="hd-alert" hidden>
+                        <span class="material-symbols-outlined" aria-hidden="true">warning</span>
+                        <span>IDA Pro is not configured. Configure <code>idat</code> / <code>idat64</code> in Settings (Analysis Tools) to use IDA Database Enrichment. Ghidra and .NET do not support in-database IDA renaming.</span>
+                    </div>
+                    <form id="br-ida-form" class="br-util-form">
+                        <div class="br-util-grid">
+                            <label class="br-util-field"><span>Binary or existing .i64 / .idb</span><input type="file" id="br-ida-file" name="files" multiple></label>
+                            <label class="br-util-field"><span>Or local host path</span><input type="text" id="br-ida-path" placeholder="C:\\Samples\\sample.i64"></label>
+                        </div>
+                        <div class="br-util-checks">
+                            <label><input type="checkbox" id="br-ida-fn" checked> <span><strong>Function renaming</strong> — LLM-assisted naming of <code>sub_*</code> functions</span></label>
+                            <label><input type="checkbox" id="br-ida-var" checked> <span><strong>Variable renaming</strong> — Recover meaningful Hex-Rays local variable names</span></label>
+                            <label><input type="checkbox" id="br-ida-addr"> <span><strong>Include original addresses</strong> — Append <code>_0xADDR</code> suffix to renamed functions</span></label>
+                            <label><input type="checkbox" id="br-ida-cache" checked> <span><strong>Use rename cache</strong> — Reuse cross-sample consensus renames</span></label>
+                        </div>
+                        <div class="br-util-actions">
+                            <button type="submit" class="btn-primary" id="br-ida-submit"><span class="material-symbols-outlined" aria-hidden="true">deployed_code</span> Enrich IDA Database</button>
+                            <span id="br-ida-status" class="br-util-status" role="status"></span>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>`;
+
+        const switchUtil = target => {
+            state.utility = target;
+            pane.querySelectorAll('[data-br-util]').forEach(btn => {
+                const on = btn.dataset.brUtil === target;
+                btn.classList.toggle('active', on);
+                btn.setAttribute('aria-selected', String(on));
+            });
+            pane.querySelector('#br-util-reversing').hidden = target !== 'reversing';
+            pane.querySelector('#br-util-workspace').hidden = target !== 'workspace';
+            pane.querySelector('#br-util-ida-enrich').hidden = target !== 'ida-enrich';
+            syncUtilAvailability();
+        };
+        const syncUtilAvailability = () => {
+            const idaOk = Boolean(state.engineStatus?.ida_available);
+            const unavail = pane.querySelector('#br-ida-unavail');
+            const submit = pane.querySelector('#br-ida-submit');
+            const badge = pane.querySelector('#br-ida-badge');
+            if (unavail) unavail.hidden = idaOk;
+            if (submit) submit.disabled = !idaOk;
+            if (badge) {
+                badge.textContent = idaOk ? 'IDA Pro Ready' : 'IDA Pro Required';
+                badge.classList.toggle('ok', idaOk);
+                badge.classList.toggle('warn', !idaOk);
+            }
+        };
+        pane.querySelectorAll('[data-br-util]').forEach(btn => btn.addEventListener('click', () => switchUtil(btn.dataset.brUtil)));
+
+        const launchUtilityJob = async (files, hostPath, config, statusEl, submitBtn) => {
+            if ((!files || !files.length) && !hostPath) {
+                statusEl.textContent = 'Select a binary file or enter a local host path.';
+                return;
+            }
+            submitBtn.disabled = true;
+            statusEl.textContent = 'Starting job…';
+            try {
+                let job;
+                if (files && files.length) {
+                    const form = new FormData();
+                    [...files].forEach(f => form.append('files', f));
+                    form.append('config', JSON.stringify(config));
+                    job = await json('/api/binary-lab/jobs/upload', { method: 'POST', body: form });
+                } else {
+                    job = await json('/api/binary-lab/jobs/path', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ paths: [hostPath], config }),
+                    });
+                }
+                statusEl.textContent = `Job ${job.job_id} started. Opening job deliverables…`;
+                document.querySelector('.nav-item[data-tab="binary-lab"]')?.click();
+                setTimeout(() => window.BinaryLab?.openJob?.(job.job_id), 250);
+            } catch (err) {
+                statusEl.textContent = err.message || 'Could not start job.';
+            } finally {
+                submitBtn.disabled = false;
+                syncUtilAvailability();
+            }
+        };
+
+        pane.querySelector('#br-ws-form')?.addEventListener('submit', ev => {
+            ev.preventDefault();
+            launchUtilityJob(
+                pane.querySelector('#br-ws-file')?.files,
+                pane.querySelector('#br-ws-path')?.value.trim(),
+                {
+                    workflow_mode: 'workspace_export',
+                    disassembler: pane.querySelector('#br-ws-engine')?.value || 'auto',
+                    generate_workspace: true,
+                    analyze_workspace: false,
+                    autonomous_investigation: false,
+                    rename_functions: false,
+                    rename_variables: false,
+                    threat_attribution_lookup: false,
+                    archive_password: pane.querySelector('#br-ws-pw')?.value || '',
+                },
+                pane.querySelector('#br-ws-status'),
+                pane.querySelector('#br-ws-submit'),
+            );
+        });
+
+        pane.querySelector('#br-ida-form')?.addEventListener('submit', ev => {
+            ev.preventDefault();
+            launchUtilityJob(
+                pane.querySelector('#br-ida-file')?.files,
+                pane.querySelector('#br-ida-path')?.value.trim(),
+                {
+                    workflow_mode: 'ida_enrichment',
+                    disassembler: 'ida',
+                    rename_functions: Boolean(pane.querySelector('#br-ida-fn')?.checked),
+                    rename_variables: Boolean(pane.querySelector('#br-ida-var')?.checked),
+                    rename_functions_with_address: Boolean(pane.querySelector('#br-ida-addr')?.checked),
+                    use_rename_cache: Boolean(pane.querySelector('#br-ida-cache')?.checked),
+                    generate_workspace: true,
+                    analyze_workspace: false,
+                    autonomous_investigation: false,
+                },
+                pane.querySelector('#br-ida-status'),
+                pane.querySelector('#br-ida-submit'),
+            );
+        });
         pane.querySelector('.br-jobs').addEventListener('change', event => {
             state.job = event.target.value;
             state.index = 0;
@@ -169,8 +335,7 @@
         message('');
         pane.querySelector('.br-content').innerHTML = `<section class="br-progress-card" aria-live="polite">
             <div class="br-progress-top"><div><span class="br-progress-kicker">NEW EXTRACTION</span><h3>${esc(filename)}</h3></div><span class="br-status is-running">Uploading</span></div>
-            <div class="br-progress-stage"><strong>${esc(label)}</strong><span>${percent}%</span></div>
-            <div class="br-progress-track"><span style="width:${percent}%"></span></div>
+            <div class="br-progress-bar">${MantisUtils.progressHtml({ percent: percent >= 100 ? null : percent, label })}</div>
             <p>The sample is being transferred to MANTIS. Analysis progress will appear here when the job starts.</p>
         </section>`;
     }
@@ -203,11 +368,11 @@
                 <div class="br-history-file"><strong title="${esc(sample.name || '')}">${esc(sample.name || 'Unnamed sample')}</strong><small title="${esc(sample.sha256 || '')}">${esc((sample.sha256 || '').slice(0, 16))}${sample.sha256 ? '…' : ''}</small></div>
                 <div class="br-history-meta"><span>${esc(engine.toUpperCase())}</span><span>${esc(formatTime(job.created_at))}</span><span>${esc(stage)}</span></div>
                 <div class="br-history-state"><span class="br-status is-${esc(status)}">${esc(status)}</span>${detail ? `<small title="${esc(detail)}">${esc(detail)}</small>` : ''}</div>
-                <div class="br-history-actions"><button type="button" class="br-history-open" data-br-open-job="${esc(job.job_id)}" data-br-sample-index="${index}">${isActive ? 'View progress' : status === 'complete' ? 'Open analysis' : 'View details'} <i class="fa-solid fa-arrow-right"></i></button><button type="button" class="br-history-delete" data-br-delete-job="${esc(job.job_id)}" data-br-sample-name="${esc(sample.name || 'this analysis')}" ${isActive ? 'disabled title="Stop the analysis before deleting it"' : 'title="Delete analysis"'} aria-label="Delete analysis for ${esc(sample.name || 'sample')}"><i class="fa-solid fa-trash-can"></i></button></div>
+                <div class="br-history-actions"><button type="button" class="br-history-open" data-br-open-job="${esc(job.job_id)}" data-br-sample-index="${index}">${isActive ? 'View progress' : status === 'complete' ? 'Open analysis' : 'View details'} <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button><button type="button" class="br-history-delete" data-br-delete-job="${esc(job.job_id)}" data-br-sample-name="${esc(sample.name || 'this analysis')}" ${isActive ? 'disabled title="Stop the analysis before deleting it"' : 'title="Delete analysis"'} aria-label="Delete analysis for ${esc(sample.name || 'sample')}"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button></div>
             </article>`;
         }).join('') : '<div class="br-history-empty">No analyzed files yet. Upload a binary to start the first extraction.</div>';
         target.innerHTML = `<section class="br-history br-history-home" aria-label="Analysis history">
-            <div class="br-history-head"><div><span>ANALYSIS HISTORY</span><h2>Previously analyzed files</h2><p>Select a completed sample to open its reversing workspace.</p></div><button type="button" class="br-history-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button></div>
+            <div class="br-history-head"><div><span>ANALYSIS HISTORY</span><h2>Previously analyzed files</h2><p>Select a completed sample to open its reversing workspace.</p></div><button type="button" class="br-history-refresh"><span class="material-symbols-outlined" aria-hidden="true">refresh</span> Refresh</button></div>
             <div class="br-history-list">${historyRows}</div>
         </section>`;
     }
@@ -274,7 +439,7 @@
                 renderAnalysisProgress(job);
                 scheduleProgressPoll(revision, job.job_id);
             } else {
-                pane.querySelector('.br-content').innerHTML = `<div class="br-empty br-empty-status"><div class="br-empty-icon"><i class="fa-solid fa-circle-exclamation"></i></div><h3>Workspace unavailable</h3><p>${esc(error.message)}</p><button type="button" class="br-retry">Refresh workspace</button></div>`;
+                pane.querySelector('.br-content').innerHTML = `<div class="br-empty br-empty-status"><div class="br-empty-icon"><span class="material-symbols-outlined" aria-hidden="true">error</span></div><h3>Workspace unavailable</h3><p>${esc(error.message)}</p><button type="button" class="br-retry">Refresh workspace</button></div>`;
                 pane.querySelector('.br-retry').addEventListener('click', openWorkspace);
             }
         }
@@ -301,10 +466,9 @@
         const events = (job.events || []).filter(event => event.message || event.stage).slice(-4).reverse();
         pane.querySelector('.br-content').innerHTML = `<section class="br-progress-card" aria-live="polite">
             <div class="br-progress-top"><div><span class="br-progress-kicker">ANALYZING SAMPLE</span><h3>${esc(sample.name || job.job_id)}</h3></div><span class="br-status is-${esc(job.status)}">${esc(job.status)}</span></div>
-            <div class="br-progress-stage"><strong>${esc(stage)}</strong><span>${percent == null ? 'Working…' : `${Math.round(percent)}%`}</span></div>
-            <div class="br-progress-track ${percent == null ? 'is-indeterminate' : ''}"><span${percent == null ? '' : ` style="width:${percent}%"`}></span></div>
+            <div class="br-progress-bar">${MantisUtils.progressHtml({ percent, label: stage })}</div>
             <p>${esc(detail)}</p>
-            <div class="br-progress-facts"><span><i class="fa-solid fa-microchip"></i> ${esc((job.settings?.disassembler || 'auto').toUpperCase())}</span><span><i class="fa-regular fa-clock"></i> Started ${esc(formatTime(job.started_at || job.created_at))}</span></div>
+            <div class="br-progress-facts"><span><span class="material-symbols-outlined" aria-hidden="true">memory</span> ${esc((job.settings?.disassembler || 'auto').toUpperCase())}</span><span><span class="material-symbols-outlined" aria-hidden="true">schedule</span> Started ${esc(formatTime(job.started_at || job.created_at))}</span></div>
             ${events.length ? `<ol class="br-progress-events">${events.map(event => `<li><time>${esc(formatTime(event.time))}</time><span>${esc(event.message || event.stage || event.kind)}</span></li>`).join('')}</ol>` : ''}
         </section>`;
     }
@@ -339,12 +503,13 @@
         if (!state.data) return;
         const data = state.data;
         const view = state.view;
-        pane.querySelector('.br-content').innerHTML = `<div class="br-analysis-nav"><button type="button" class="br-back-history"><i class="fa-solid fa-arrow-left"></i> Analysis history</button></div>
+        pane.querySelector('.br-content').innerHTML = `<div class="br-analysis-nav"><button type="button" class="br-back-history"><span class="material-symbols-outlined" aria-hidden="true">arrow_back</span> Analysis history</button><button type="button" class="br-back-history" data-br-case><span class="material-symbols-outlined" aria-hidden="true">add</span> Add to Case</button></div>
             <div class="br-summary"><strong>${esc(data.sample.name)}</strong><span class="br-hash" title="SHA256">${esc(data.sample.sha256 || '')}</span><span>${esc(data.engine.toUpperCase())}</span><span>${data.functions.length} functions</span><span>${data.strings.length} strings</span><span>${data.imports.length} imports</span></div>
             <div class="br-workbench"><aside class="br-sidebar"><div class="br-tabs">${['functions','strings','imports'].map(tab => `<button type="button" class="${view === tab ? 'active' : ''}" data-view="${tab}">${tab}</button>`).join('')}</div>
             <input class="br-search" type="search" aria-label="Filter ${view}" placeholder="Filter ${view}…" value="${esc(state.query)}">
             <div class="br-list dark-scroll"></div></aside>
             <section class="br-main"><div class="br-function"></div></section></div>`;
+        pane.querySelector('[data-br-case]').addEventListener('click', event => { event.stopPropagation(); window.addAnalysisToCase(state.job, state.index); });
         pane.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => { state.view = button.dataset.view; state.query = ''; render(); }));
         pane.querySelector('.br-search').addEventListener('input', event => { state.query = event.target.value; renderList(); });
         renderList(); renderFunction();
@@ -400,14 +565,23 @@
         target.querySelector('.br-save').addEventListener('click', async () => {
             const value = target.querySelector('textarea').value;
             const status = target.querySelector('.br-save-status');
+            const address = state.address, notes = state.data.notes;  // another function can be open when the answer arrives
             try {
-                state.data.notes[key(state.address)] = await json(`${base()}/functions/${encodeURIComponent(state.address)}/note`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:value})});
+                notes[key(address)] = await json(`${base()}/functions/${encodeURIComponent(address)}/note`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:value})});
                 status.textContent = 'Saved';
             } catch (error) { status.textContent = error.message; }
         });
     }
 
-    window.openBinaryReversing = async function () {
+    let pendingEvidence = null;
+    window.openBinaryReversingEvidence = target => {
+        pendingEvidence = target;
+        if (pane.getClientRects().length) return window.openBinaryReversing();
+        document.querySelector('[data-tab="binary-reversing"]')?.click();
+    };
+
+    window.openBinaryReversing = async function (target = pendingEvidence || {}) {
+        pendingEvidence = null;
         if (!pane.querySelector('.br-shell')) shell();
         clearPoll();
         state.job = '';
@@ -416,10 +590,23 @@
         state.code = null;
         state.address = '';
         state.revision += 1;
+        const revision = state.revision;
         message('Loading analysis history…');
-        pane.querySelector('.br-content').innerHTML = '<div class="br-history-loading"><i class="fa-solid fa-circle-notch fa-spin"></i> Loading analyzed files…</div>';
+        pane.querySelector('.br-content').innerHTML = '<div class="br-history-loading"><span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Loading analyzed files…</div>';
         try {
             await Promise.all([loadJobs(), loadEngineStatus()]);
+            if (revision !== state.revision) return;
+            if (target?.jobId && state.jobs.some(job => job.job_id === target.jobId)) {
+                state.job = target.jobId;
+                state.index = target.sampleIndex || 0;
+                pane.querySelector('.br-jobs').value = state.job;
+                await openWorkspace();
+                if (target.address && state.job === target.jobId && state.index === (target.sampleIndex || 0)
+                    && state.data?.functions.some(fn => key(addr(fn)) === key(target.address))) {
+                    await openFunction(target.address);
+                }
+                return;
+            }
             pane.querySelector('.br-jobs').value = '';
             populateSamples();
             message('');

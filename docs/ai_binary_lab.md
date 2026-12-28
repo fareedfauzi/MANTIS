@@ -27,7 +27,7 @@ flowchart TD
     AIRenamer --> Autonomous["Autonomous Investigation<br/>Multi-pass hypothesis testing, call-chain tracing"]:::ai
 
     Autonomous --> Reports["Deliverables<br/>HTML / Markdown / PDF report, AI Workspace ZIP"]:::out
-    Reports --> CaseBridge["MANTIS Case Bridge<br/>1-click promote IOCs into CTI Case"]:::out
+    Reports --> CaseBridge["Case Manager<br/>Add to Case with selected IOCs"]:::out
 ```
 
 ---
@@ -80,10 +80,23 @@ Analysts and autonomous coding agents can download an offline **AI Workspace bun
   * Extracted configuration blocks and decryption routines.
   * Suggested YARA detection rules.
 
-### 6. MANTIS CTI Case Bridge
-With a single click on **Create Case**, MANTIS takes the analyzed binary's cryptographic hashes (MD5, SHA-1, SHA-256), compile timestamp, and all extracted network/host IOCs and creates a new case in the MANTIS CTI Case workflow. Analysts can immediately run external enrichment across VirusTotal, Abuse.ch, Shodan, and MISP.
+### 6. Case Manager and AI Sessions
+**Add to Case** links the finished analysis to an existing or new case in Case Manager. The case keeps a reference, and the analysis stays in Binary Lab. Network indicators are added only when you select them. **Start AI Session** opens a separate MANTIS AI session about the sample.
 
 ---
+
+### 7. Static Triage
+
+**Static Triage** in the Sample Queue shows hashes, sections, imports, addresses and other facts about a file. It needs no disassembler and no AI, and never runs the file. The notes are leads and not a verdict.
+
+### Uploads and waiting jobs
+
+- ZIP files are unpacked, also with AES encryption. MANTIS tries common passwords such as `infected`, and you can enter another one. Files that were not analyzed are listed in the job with the reason.
+- The same file is analyzed once for each job.
+- On a Team Server, you see only your own jobs, reports and sandbox results. Administrators see all, also older jobs without an owner.
+- Stopping a job also stops its waiting sandbox work. A file that was already sent stays with the provider.
+- Files of [Evidence Collection](infrastructure-hunting.md#evidence-collection) open with the path `evidence:<number>`.
+- Two jobs run at a time and the others wait. `MANTIS_BINARY_LAB_MAX_JOBS` in `.env` changes this (1 to 16).
 
 ## Workbench Interface & Job Navigation
 
@@ -105,7 +118,8 @@ The workbench is organized into three primary views:
      * `Reports`: One-click downloads for HTML, MD, and PDF reports.
      * `Events`: Chronological milestone event log.
      * `Artifacts`: Interactive file explorer allowing analysts to view or download individual CFGs, catalogs, disassembly listings, or the complete job ZIP archive.
-     * `Create Case`: Bridge button to initialize a MANTIS CTI Case.
+     * `Add to Case`: links the analysis to a case in Case Manager.
+     * `Start AI Session`: opens a MANTIS AI session about the sample.
 3. **Engine Settings**:
    * Configuration for IDA Pro executable path (`idat.exe` / `idat64.exe`).
    * Configuration for Ghidra install directory or `analyzeHeadless` executable.
@@ -125,14 +139,15 @@ The workbench is organized into three primary views:
 | `/api/binary-lab/jobs/{job_id}` | `GET`, `DELETE` | Retrieve detailed status or delete a specific job and its uploaded files. |
 | `/api/binary-lab/jobs/upload` | `POST` | Upload one or more sample binaries and queue an analysis job. |
 | `/api/binary-lab/jobs/path` | `POST` | Queue an analysis job for files located in a local server path. |
-| `/api/binary-lab/jobs/{job_id}/cancel` | `POST` | Cancel a running analysis job. |
-| `/api/binary-lab/jobs/{job_id}/resume` | `POST` | Resume or re-run a cancelled or failed job. |
+| `/api/binary-lab/jobs/{job_id}/triage` | `GET` | Static facts about one sample (`sample_index`). |
+| `/api/binary-lab/jobs/{job_id}/cancel` | `POST` | Cancel a waiting or running job. On a Team Server only for its owner or an administrator. |
+| `/api/binary-lab/jobs/{job_id}/resume` | `POST` | Resume a job. Finished samples are not analyzed again. |
 | `/api/binary-lab/jobs/{job_id}/catalogs` | `GET` | Retrieve JSON catalogs of functions, variables, strings, and imports. |
 | `/api/binary-lab/jobs/{job_id}/ida-log` | `GET` | Retrieve the raw disassembler execution log. |
 | `/api/binary-lab/jobs/{job_id}/artifacts` | `GET` | List all generated artifact files for a job. |
 | `/api/binary-lab/jobs/{job_id}/artifacts/{path}` | `GET` | View or download a specific artifact file. |
 | `/api/binary-lab/jobs/{job_id}/download` | `GET` | Download the complete AI Workspace and analysis results as a ZIP archive. |
-| `/api/binary-lab/jobs/{job_id}/case` | `POST` | Bridge the analyzed sample and its extracted IOCs into a new MANTIS CTI Case. |
+| `/api/binary-lab/jobs/{job_id}/case` | `POST` | Start a MANTIS AI session with the analyzed sample and its extracted IOCs. This is not a Case Manager case. |
 
 ---
 

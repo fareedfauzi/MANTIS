@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from hashlib import sha256
 import threading
 from typing import Any, Callable, Dict
 
@@ -16,6 +17,10 @@ _STOP = threading.Event()
 _THREAD: threading.Thread | None = None
 _KEY_WARMED = False
 _KEY_WARM_LOCK = threading.Lock()
+
+
+def _snapshot_key(kind: str, identity: str, key: str) -> Dict[str, str]:
+    return {"kind": kind, "identity": identity, "scope": sha256(key.encode()).hexdigest()}
 
 
 def _configured_key() -> str:
@@ -35,7 +40,7 @@ def _cached(kind: str, identity: str, api_key: str, fetch: Callable[[], Dict[str
         return {"error": "No API Key provided"}
     new_runtime_key = not bool(_LAST_KEY)
     _LAST_KEY = key
-    snapshot_key = {"kind": kind, "identity": identity}
+    snapshot_key = _snapshot_key(kind, identity, key)
     previous = persistent_snapshot.load("kaspersky_threat_actors", snapshot_key)
     if previous and not force_refresh:
         if kind == "actors" and new_runtime_key:
@@ -69,6 +74,15 @@ def _cached(kind: str, identity: str, api_key: str, fetch: Callable[[], Dict[str
 def actors(api_key: str = "", force_refresh: bool = False) -> Dict[str, Any]:
     key = (api_key or _configured_key()).strip()
     return _cached("actors", "all", key, lambda: query_tip_actors(key), force_refresh)
+
+
+def stored_actors(api_key: str) -> list:
+    """Actors from the last snapshot, without contacting Kaspersky."""
+    key = api_key.strip()
+    if not key:
+        return []
+    envelope = persistent_snapshot.load("kaspersky_threat_actors", _snapshot_key("actors", "all", key)) or {}
+    return (envelope.get("data") or {}).get("items") or []
 
 
 def profile(actor_id: str, api_key: str = "", force_refresh: bool = False) -> Dict[str, Any]:

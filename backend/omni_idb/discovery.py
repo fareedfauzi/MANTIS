@@ -224,16 +224,31 @@ def _is_dotnet_pe(data: bytes, path: Optional[Path] = None) -> bool:
     return metadata_offset is not None and read_at(metadata_offset, 4) == b"BSJB"
 
 
-def _valid_elf(data: bytes) -> bool:
+def _valid_elf(data: bytes, file_size: int) -> bool:
     if len(data) < 52 or not data.startswith(b"\x7fELF"):
         return False
     cls, endian = data[4], data[5]
     if cls not in (1, 2) or endian not in (1, 2) or data[6] != 1:
         return False
-    fmt = "<H" if endian == 1 else ">H"
-    file_type = struct.unpack_from(fmt, data, 16)[0]
-    machine = struct.unpack_from(fmt, data, 18)[0]
-    return 1 <= file_type <= 4 and machine != 0 and (cls == 1 or len(data) >= 64)
+    header_size = 52 if cls == 1 else 64
+    if len(data) < header_size or file_size <= header_size:
+        return False
+    endian_fmt = "<" if endian == 1 else ">"
+    file_type, machine = struct.unpack_from(endian_fmt + "HH", data, 16)
+    layout = "IIIHHHHHH" if cls == 1 else "QQIHHHHHH"
+    program, sections, _, ehsize, phsize, phnum, shsize, shnum, _ = struct.unpack_from(
+        endian_fmt + layout, data, 28 if cls == 1 else 32,
+    )
+    if not (1 <= file_type <= 4 and machine != 0 and ehsize == header_size):
+        return False
+    program_valid = phnum and phsize >= (32 if cls == 1 else 56) and (
+        header_size <= program <= file_size - phsize * phnum
+    )
+    sections_valid = shsize >= (40 if cls == 1 else 64) and (
+        header_size <= sections <= file_size - shsize * max(1, shnum)
+    )
+    return bool((program_valid or sections_valid) and (not phnum or program_valid)
+                and (not sections or sections_valid))
 
 
 _MACHO_MAGICS = {
@@ -304,7 +319,7 @@ def classify_sample(path: Path | str) -> SampleKind:
         if _is_dotnet_pe(data, path):
             return SampleKind.DOTNET_ASSEMBLY
         return SampleKind.EXECUTABLE
-    if _valid_elf(data) or _valid_macho(data):
+    if _valid_elf(data, size) or _valid_macho(data):
         return SampleKind.EXECUTABLE
 
     ext = path.suffix.lstrip(".").lower()

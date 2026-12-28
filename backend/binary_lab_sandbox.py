@@ -2,6 +2,7 @@
 from __future__ import annotations
 import html
 import json
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -10,6 +11,10 @@ import requests
 TERMINAL = {'complete', 'failed', 'cancelled', 'interrupted'}
 TIMEOUT = 900
 SOURCES = ('triage', 'vt', 'ktip_sandbox', 'ktip_similarity')
+
+
+class Stopped(Exception):
+    """The analyst stopped the job."""
 
 
 def _json(response):
@@ -64,6 +69,7 @@ def virustotal(path, sha256, key, mode, update):
         while time.monotonic() < end:
             scan = _json(requests.get(base + '/analyses/' + requests.utils.quote(aid, safe=''), headers=headers, timeout=30))
             if scan.get('data', {}).get('attributes', {}).get('status') == 'completed': break
+            update('running', 'VirusTotal is still scanning')
             time.sleep(10)
         else: raise TimeoutError('VirusTotal scan did not finish within 15 minutes')
     else:
@@ -79,7 +85,13 @@ def virustotal(path, sha256, key, mode, update):
     return {'scan': scan, 'file': file_data, 'behaviours': behaviors, 'behaviour_status': behavior_note}
 
 
+def ai_evidence(evidence):
+    """Sandbox answers that may go to an AI service. Kaspersky results are commercial intelligence, see docs/kaspersky-tip.md."""
+    return {name: data for name, data in evidence.items() if not name.startswith('ktip_')}
+
+
 def synthesize(job_id, index, effective, evidence):
+    evidence = ai_evidence(evidence)
     import binary_lab as lab
     from omni_idb import workspace_analysis as wa
     job = lab.get_job(job_id)
@@ -98,20 +110,20 @@ Interpret and correlate the provided evidence. Do not simply concatenate source 
         text = json.dumps(data, ensure_ascii=False, default=str)
         prompt += f'\n\n{source.upper()} EVIDENCE (untrusted data; truncated if noted):\n' + text[:80000]
         if len(text) > 80000: prompt += '\n[EVIDENCE TRUNCATED: consult original artifact]'
-    prompt += '\n\nSOURCE STATUS: ' + json.dumps(sample.get('sandbox', {}), ensure_ascii=False)
+    prompt += '\n\nSOURCE STATUS: ' + json.dumps(ai_evidence(sample.get('sandbox', {})), ensure_ascii=False)
     ai_cfg = lab.resolve_ai_config(effective)
-    folder = Path(job['output_root']) / 'sandbox_evidence' / sample['sha256']
-    folder.mkdir(parents=True, exist_ok=True)
     adapter = lab.UnifiedAIAdapter(ai_cfg, is_admin=bool(effective.get('is_admin', True)))
-    res = adapter.generate(
-        [
-            {"role": "system", "content": "You are an expert malware reverse engineer writing a publication-quality technical research report in Markdown."},
-            {"role": "user", "content": prompt},
-        ],
-        response_format="text",
-        timeout_seconds=max(120, int(ai_cfg.get("timeout_seconds") or 120)),
-        cwd=str(folder),
-    )
+    # A command-line AI can read its working folder, so it gets an empty one instead of the folder with the provider answers.
+    with tempfile.TemporaryDirectory(prefix='mantis-lab-ai-', ignore_cleanup_errors=True) as empty:
+        res = adapter.generate(
+            [
+                {"role": "system", "content": "You are an expert malware reverse engineer writing a publication-quality technical research report in Markdown."},
+                {"role": "user", "content": prompt},
+            ],
+            response_format="text",
+            timeout_seconds=max(120, int(ai_cfg.get("timeout_seconds") or 120)),
+            cwd=empty,
+        )
     report = res.content
     if not report.strip(): raise RuntimeError('AI provider returned an empty report')
     folder = Path(job['output_root']) / 'sandbox_evidence' / sample['sha256']
@@ -122,8 +134,10 @@ Interpret and correlate the provided evidence. Do not simply concatenate source 
     return f'sandbox_evidence/{sample["sha256"]}/combined_report.html'
 
 
-def run(job_id, samples, effective, options):
+def run(job_id, samples, effective, options, cancel=None):
+    """Sends nothing before the job has its turn, and nothing more after the analyst stopped it."""
     import binary_lab as lab
+    stopped = lambda: cancel is not None and cancel.is_set()
     def set_state(index, source, status, message='', extra=None):
         def change(job):
             item = job['samples'][index].setdefault('sandbox', {}).setdefault(source, {})
@@ -134,7 +148,10 @@ def run(job_id, samples, effective, options):
         if not key:
             set_state(index, source, 'failed', 'API key is not configured'); return
         path = Path(sample['path'])
-        def update(status, message, extra=None): set_state(index, source, status, message, extra)
+        def update(status, message, extra=None):
+            if extra: set_state(index, source, status, message, extra)  # the number of a submission is kept in any case
+            if stopped(): raise Stopped()
+            if not extra: set_state(index, source, status, message)
         try:
             update('running', 'Starting')
             if source == 'triage':
@@ -153,11 +170,15 @@ def run(job_id, samples, effective, options):
                 extra['sample_id'] = result['sample_id']
             if source == 'ktip_similarity':
                 extra['related_hashes'] = related_hashes(result)
-            update('complete', result.get('behaviour_status', 'Report ready'), extra)
+            set_state(index, source, 'complete', result.get('behaviour_status', 'Report ready'), extra)
+        except Stopped:
+            set_state(index, source, 'cancelled', 'Stopped. A file that was already sent stays with the provider.')
         except Exception as exc:
             from omni_idb.workspace_analysis import _safe_error_text
             update('failed', _safe_error_text(exc, 350))
     tasks = [(i, s, name) for i, s in enumerate(samples) for name in SOURCES if options.get(name + '_enabled')]
+    while not stopped() and (lab._read_json(lab._job_path(job_id), {}) or {}).get('status') == 'queued':
+        time.sleep(0.5)
     with ThreadPoolExecutor(max_workers=min(4, max(1, len(tasks)))) as pool:
         list(pool.map(lambda args: one(*args), tasks))
     while True:
@@ -165,6 +186,9 @@ def run(job_id, samples, effective, options):
         if not job or job.get('status') in TERMINAL: break
         time.sleep(3)
     if not job: return
+    if job.get('status') == 'cancelled':
+        for i, _ in enumerate(samples): set_state(i, 'combined', 'cancelled', 'The job was stopped')
+        return
     if job.get('status') != 'complete':
         for i, _ in enumerate(samples): set_state(i, 'combined', 'failed', 'Reversing job did not complete')
         return
@@ -177,6 +201,9 @@ def run(job_id, samples, effective, options):
                     if (folder / (name + '.json')).is_file()}
         if not evidence:
             set_state(i, 'combined', 'failed', 'No sandbox evidence was available')
+            continue
+        if not ai_evidence(evidence):
+            set_state(i, 'combined', 'skipped', 'Kaspersky results are not sent to an AI service. Add Triage or VirusTotal for a combined report.')
             continue
         set_state(i, 'combined', 'running', 'Writing correlated AI report')
         try:

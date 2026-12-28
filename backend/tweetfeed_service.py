@@ -8,66 +8,43 @@ Intelligence.
 from __future__ import annotations
 
 import re
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 from urllib.parse import quote, urlencode
-
-import requests
-
 
 BASE_URL = "https://api.tweetfeed.live/v1"
 HEADERS = {"User-Agent": "MANTIS-TweetFeed/1.0"}
 TYPE_FILTERS = {"url", "domain", "ip", "sha256", "md5"}
 WINDOWS = {"today", "week", "month", "year"}
-_CACHE: Dict[str, tuple[float, Any]] = {}
+_CACHE: Dict[str, Any] = {}
+_INTERVAL = 0.2  # TweetFeed allows 50 requests in 10 seconds
+_LIMIT_BYTES = 16 * 1024 * 1024
+_MOST = 500  # records, posts and campaigns of one lookup
 
 
-def _cache_get(key: str, ttl: int) -> Any:
-    hit = _CACHE.get(key)
-    if not hit:
-        return None
-    ts, value = hit
-    if time.time() - ts > ttl:
-        _CACHE.pop(key, None)
-        return None
-    return value
+def _request(path: str, params: Dict[str, Any] | None = None, ttl: int = 600, shared: bool = True) -> Dict[str, Any]:
+    """One request. Only valid answers are kept. The public datasets are kept once for everybody, a lookup (`shared` off) only for the analyst who made it."""
+    import intel_query as iq
+    params, meta = {k: v for k, v in (params or {}).items() if v not in (None, "")}, {}
 
-
-def _cache_set(key: str, value: Any) -> Any:
-    _CACHE[key] = (time.time(), value)
-    return value
-
-
-def _request(path: str, params: Dict[str, Any] | None = None, ttl: int = 600) -> Dict[str, Any]:
-    query = urlencode({k: v for k, v in (params or {}).items() if v not in (None, "")})
-    url = f"{BASE_URL}{path}"
-    cache_key = f"{url}?{query}"
-    cached = _cache_get(cache_key, ttl)
-    if cached is not None:
-        return cached
-    try:
-        resp = requests.get(url, params=params, headers=HEADERS, timeout=20)
-        meta = {
-            "status_code": resp.status_code,
-            "result_count": resp.headers.get("X-Result-Count", ""),
-            "window_start": resp.headers.get("X-Result-Window-Start", ""),
-            "window_end": resp.headers.get("X-Result-Window-End", ""),
-            "truncated": resp.headers.get("X-Result-Truncated", ""),
-            "etag": resp.headers.get("ETag", ""),
-            "last_modified": resp.headers.get("Last-Modified", ""),
-        }
-        if resp.status_code == 304:
-            return _cache_set(cache_key, {"ok": True, "not_modified": True, "meta": meta})
+    def read(resp: Any, payload: Any) -> Any:
+        meta.update({name: resp.headers.get(header, "") for name, header in (("result_count", "X-Result-Count"), ("window_start", "X-Result-Window-Start"), ("window_end", "X-Result-Window-End"), ("truncated", "X-Result-Truncated"), ("last_modified", "Last-Modified"))}, status_code=resp.status_code)
         if resp.status_code != 200:
-            return _cache_set(cache_key, {"ok": False, "error": f"HTTP {resp.status_code}", "detail": resp.text[:500], "meta": meta})
-        try:
-            body = resp.json()
-        except ValueError:
-            body = {"text": resp.text}
-        return _cache_set(cache_key, {"ok": True, "data": body, "meta": meta})
-    except Exception as exc:
-        return {"ok": False, "error": str(exc), "meta": {}}
+            return iq._provider_error("TweetFeed", resp.status_code, "", retry_after=resp.headers.get("Retry-After") or (10 if resp.status_code == 429 else ""))
+        if not isinstance(payload, (list, dict)):
+            return iq._unreadable("TweetFeed")
+        lookup = path == "/ioc" and not (isinstance(payload, dict) and (isinstance(payload.get("found"), bool) or isinstance(payload.get("records"), list)))
+        return iq._unexpected("TweetFeed") if lookup else None
+    token = iq.LOOKUP_USER.set("") if shared else None
+    try:
+        answer = iq._provider_request("tweetfeed", "TweetFeed", "no-key-needed", _CACHE, f"{path}?{urlencode(sorted(params.items()))}", _INTERVAL,
+                                      lambda _: iq._bounded_get(f"{BASE_URL}{path}", _LIMIT_BYTES, 20, headers=HEADERS, params=params), read, lambda _: ttl, lambda payload: {"data": payload, "meta": dict(meta)})
+    finally:
+        if token:
+            iq.LOOKUP_USER.reset(token)
+    if answer.get("error"):
+        return {"ok": False, "meta": dict(meta), **{k: v for k, v in answer.items() if not k.startswith("_")}}
+    return {"ok": True, "data": answer["data"], "meta": answer["meta"], "collected_at": answer.get("_collected_at", ""), "cached": bool(answer.get("_cached"))}
 
 
 def _safe_segment(value: str) -> str:
@@ -85,7 +62,7 @@ def _range_to_window(range_mode: str) -> str:
         return "week"
     if value in {"30d", "month"}:
         return "month"
-    if value in {"24h", "past24h", "past_24h"}:
+    if value in {"24h", "48h", "past24h", "past_24h"}:
         return "since"
     return "today"
 
@@ -143,36 +120,108 @@ def _normalize_campaign(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _texts(value: Any, limit: int = 120, most: int = 60) -> List[str]:
+    rows = value if isinstance(value, list) else re.split(r"[\s,]+", value) if isinstance(value, str) else []
+    return list(dict.fromkeys(t for t in (re.sub(r"\s+", " ", str(v)).strip()[:limit] for v in rows if isinstance(v, (str, int))) if t))[:most]
+
+
+def _posts(value: Any) -> List[Dict[str, str]]:
+    """Each post once, whether it is given with x.com, twitter.com or tracking parameters."""
+    out: Dict[str, Dict[str, str]] = {}
+    for link in value if isinstance(value, list) else [value]:
+        link = link.get("url") if isinstance(link, dict) else link
+        found = re.match(r"https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/(\w{1,15}|i/web)/status/(\d{5,25})", str(link or ""))
+        if found:
+            out.setdefault(found.group(2), {"id": found.group(2), "url": f"https://x.com/{found.group(1)}/status/{found.group(2)}"})
+    return list(out.values())[:_MOST]
+
+
+def _seen(value: Any) -> str:
+    """UTC, as TweetFeed documents its dates."""
+    found = re.match(r"(20\d\d-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d)?))?", str(value or ""))
+    if not found:
+        return ""
+    day, clock = found.groups()
+    return f"{day}T{clock}{':00' if len(clock) == 5 else ''}Z" if clock else day
+
+
+def _join_records(rows: Any) -> tuple[List[Dict[str, Any]], int]:
+    """Records of the same type and value become one, with the earliest and latest time and all accounts, tags and posts."""
+    out: Dict[tuple, Dict[str, Any]] = {}
+    given = [_normalize_ioc_row(x) for x in rows if isinstance(x, dict)] if isinstance(rows, list) else []
+    given = [r for r in given if r["value"]]
+    for row in given:
+        kind, value = str(row["type"]).lower()[:20], str(row["value"]).strip()[:2000]
+        one = out.setdefault((kind, value if kind == "url" else value.lower()), {"type": kind, "value": value, "first_seen": "", "last_seen": "", "count": None, "users": [], "tags": [], "tweets": [], "posts": [], "source": "TweetFeed"})
+        times = [t for t in (_seen(row["first_seen"]), _seen(row["last_seen"]), one["first_seen"], one["last_seen"]) if t]
+        if times:
+            one["first_seen"], one["last_seen"] = min(times), max(times)
+        posts = {p["id"]: p for p in one["posts"] + _posts(row["tweets"])}
+        count = row["count"] if isinstance(row["count"], int) and not isinstance(row["count"], bool) else None
+        if count is not None:
+            one["count"] = max(one["count"] or 0, count)  # the same sightings can be counted in both records
+        one.update(users=list(dict.fromkeys(one["users"] + [u.lstrip("@") for u in _texts(row["users"], 40)])), tags=list({t.lower(): t for t in reversed(one["tags"] + [t.lstrip("#") for t in _texts(row["tags"], 60)])}.values())[::-1], posts=list(posts.values())[:_MOST], tweets=[p["url"] for p in posts.values()][:_MOST])
+    return list(out.values())[:_MOST], len(given) - len(out)
+
+
+def _network(value: Any) -> Dict[str, Any]:
+    """The Spamhaus DROP listing and the provider that announces the range. The range names an owner and is no verdict."""
+    if not isinstance(value, dict):
+        return {}
+    text = lambda v: (", ".join(f"{str(k).replace('_', ' ')}: {x}" for k, x in v.items() if isinstance(x, (str, int)) and x != "") if isinstance(v, dict) else str(v) if isinstance(v, (str, int)) and not isinstance(v, bool) else "")[:300]
+    return {k: t for k, t in (("drop", text(value.get("drop"))), ("range", text(value.get("range")))) if t}
+
+
+def _external(value: Any) -> List[Dict[str, str]]:
+    """Other lists that name the indicator. Their terms are those of each list, not of TweetFeed."""
+    import intel_query as iq
+    rows = []
+    for name, entry in value.items() if isinstance(value, dict) else [(None, v) for v in value] if isinstance(value, list) else []:
+        for item in entry if isinstance(entry, list) else [entry]:
+            fact = item if isinstance(item, dict) else {}
+            link = iq._safe_url(fact.get("url") or fact.get("link") or fact.get("reference") or (item if isinstance(item, str) and item.startswith("http") else ""))
+            label = str(name or fact.get("source") or fact.get("name") or (item if isinstance(item, str) and not link else ""))[:80]
+            if (label or link) and item not in (False, None, "", [], {}):
+                rows.append({k: v for k, v in (("source", label), ("reference", link if link.startswith("https://") else ""), ("label", str(fact.get("threat") or fact.get("malware") or fact.get("tag") or fact.get("status") or "")[:120])) if v})
+    return rows[:60]
+
+
 def ioc_lookup(value: str) -> Dict[str, Any]:
+    """Everything TweetFeed holds about one indicator. One request."""
     indicator = str(value or "").strip()
-    if not indicator:
-        return {"found": False, "records": [], "error": "Missing IOC value"}
-    resp = _request("/ioc", {"value": indicator}, ttl=900)
+    about = {"source": "TweetFeed", "query": indicator}
+    if not indicator or len(indicator) > 2000:
+        return {**about, "found": False, "records": [], "error": "TweetFeed needs an indicator.", "error_code": "request"}
+    resp = _request("/ioc", {"value": indicator}, ttl=900, shared=False)
     if not resp.get("ok"):
-        return {"found": False, "records": [], "error": resp.get("error") or "TweetFeed lookup failed", "detail": resp.get("detail") or "", "meta": resp.get("meta") or {}}
-    data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
-    records = [_normalize_ioc_row(x) for x in (data.get("records") or []) if isinstance(x, dict)]
-    campaigns = [_normalize_campaign(x) for x in (data.get("campaigns") or []) if isinstance(x, dict)]
-    return {
-        "found": bool(data.get("found") or records),
-        "query": data.get("query") or indicator,
-        "window": data.get("window") or "",
-        "records": records,
-        "campaigns": campaigns,
-        "registration": data.get("reg") or {},
-        "archive": data.get("archive") or {},
-        "external": data.get("external") or {},
-        "network": (data.get("net") or {}).get("drop") if isinstance(data.get("net"), dict) else data.get("net") or {},
-        "meta": resp.get("meta") or {},
-        "source": "TweetFeed",
-    }
+        return {**about, "found": False, "records": [], **{k: resp[k] for k in ("error", "error_code", "retry_after") if k in resp}}
+    data = resp["data"]
+    records, joined = _join_records(data.get("records"))
+    archive = data.get("archive") if isinstance(data.get("archive"), dict) else {}
+    older, _ = _join_records(archive.get("records"))
+    campaigns = list({c["id"] or c["name"]: c for c in (_normalize_campaign(x) for x in data.get("campaigns") or [] if isinstance(x, dict))}.values())[:60]
+    for campaign in campaigns:
+        campaign["ttps"] = sorted(set(re.findall(r"\bT\d{4}(?:\.\d{3})?\b", str(campaign["ttps"]))))
+        campaign["iocs"] = []  # other indicators of the campaign are not part of this lookup
+        campaign.update(first_seen=_seen(campaign["first_seen"]), last_seen=_seen(campaign["last_seen"]), tags=_texts(campaign["tags"]), reporters=[], context=str(campaign["context"])[:1500])
+    reg = data.get("reg") if isinstance(data.get("reg"), dict) else {}
+    registration = {k: v if isinstance(v, bool) else ", ".join(_texts(v if isinstance(v, list) else [v], 200)) for k, v in reg.items() if k in {"registrar", "created", "ns", "ips", "asn", "org", "status", "age_days_at_report", "newly_registered"} and v not in (None, "", [])}
+    times = sorted(t for r in records for t in (r["first_seen"], r["last_seen"]) if t)
+    posts = {p["id"] for r in records + older for p in r["posts"]}
+    out = {**about, "found": bool(records), "window": str(data.get("window") or "")[:20], "records": records, "campaigns": campaigns, "registration": registration, "archive": {"records": older, "total": archive.get("total") if isinstance(archive.get("total"), int) else len(older)} if older else {},
+           "external": _external(data.get("external")), "network": _network(data.get("net")),
+           "summary": {"records": len(records), "joined": joined, "posts": len(posts), "reporters": len({u.lower() for r in records + older for u in r["users"]}), "first_seen": times[0] if times else "", "last_seen": times[-1] if times else ""},
+           "truncated": str(resp["meta"].get("truncated")).lower() == "true", "collected_at": resp["collected_at"], "cached": resp["cached"]}
+    if not (records or older or campaigns or out["external"] or out["network"].get("drop")):
+        out.update(lookup_status="no_records", note="TweetFeed has no record of this indicator in the last 365 days or in its archive. It holds only what researchers posted on X.")
+    return out
 
 
 def feed(range_mode: str = "today", ioc_type: str = "", tag: str = "", user: str = "", limit: int = 50) -> Dict[str, Any]:
     window = _range_to_window(range_mode)
     params = {"defang": 1}
     if window == "since":
-        since = (datetime.now(timezone.utc) - timedelta(hours=24)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        since = (datetime.now(timezone.utc) - timedelta(hours=48 if "48" in str(range_mode) else 24)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
         path = f"/since/{quote(since, safe='')}"
     else:
         path = f"/{window}"
@@ -187,8 +236,9 @@ def feed(range_mode: str = "today", ioc_type: str = "", tag: str = "", user: str
             filters.append(quote(f"@{clean_user[:80]}", safe=""))
     if filters:
         path += "/" + "/".join(filters[:2])
-    resp = _request(path, params, ttl=600)
+    resp = _request(path, params, ttl=600, shared=not filters)  # a filter is what an analyst typed
     rows = [_normalize_ioc_row(x) for x in _items_from_response(resp)]
+    rows.sort(key=lambda r: str(r["first_seen"]), reverse=True)  # the provider sends the oldest first
     return {
         "ok": bool(resp.get("ok")),
         "items": rows[: max(1, min(int(limit or 50), 500))],
@@ -236,7 +286,7 @@ def campaigns(limit: int = 8) -> Dict[str, Any]:
 
 def dashboard(range_mode: str = "today", limit: int = 12, focus: str = "") -> Dict[str, Any]:
     ioc_rows = feed(range_mode=range_mode, limit=limit)
-    campaign_rows = campaigns(limit=min(limit, 8))
+    campaign_rows = campaigns(limit=100)
     count_rows = counts()
     trend_rows = trends()
     contrib_rows = contributors(range_mode=range_mode, limit=6)

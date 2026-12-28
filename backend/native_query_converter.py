@@ -397,6 +397,7 @@ def improve_query(
     model: Optional[str] = None,
     *,
     scope_id: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
     """
     Executes Stage 4: Refines or adapts an existing query, computes unified diff,
@@ -415,8 +416,7 @@ def improve_query(
         model_override=model or None,
     )
 
-    if not _settings_available(settings):
-        raise AIProviderError(f"AI Provider '{settings.get('provider')}' is not configured.")
+    _ai_svc.require_available(settings, is_admin=is_admin)
 
     user_prompt = f"""Improve the following query.
 
@@ -451,7 +451,7 @@ Respond with a single JSON object:
     ]
 
     try:
-        ai = AIProvider(settings)
+        ai = AIProvider(settings, is_admin=is_admin)
         raw = ai.generate(messages)
         parsed = _extract_json_object(raw)
         if not parsed or not isinstance(parsed, dict) or "revised_query" not in parsed:

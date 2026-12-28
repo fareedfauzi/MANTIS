@@ -161,7 +161,8 @@ def convert_sigma_rule(
     pipeline: Optional[str] = None,
     mode: str = "standard",
     provider: Optional[str] = None,
-    model: Optional[str] = None
+    model: Optional[str] = None,
+    scope_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     target = normalize_sigma_target(target)
     """
@@ -212,7 +213,8 @@ def convert_sigma_rule(
             target=target,
             provider=provider,
             model=model,
-            rule_dict=rule
+            rule_dict=rule,
+            scope_id=scope_id,
         )
 
     # Route AI-Assisted Repair
@@ -235,7 +237,8 @@ def convert_sigma_rule(
             error_or_warning=error_msg,
             provider=provider,
             model=model,
-            rule_dict=rule
+            rule_dict=rule,
+            scope_id=scope_id,
         )
 
     # Standard (pySigma / rule-based) conversion

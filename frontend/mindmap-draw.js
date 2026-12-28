@@ -229,7 +229,7 @@
 
     function saveToStorage() {
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            const snapshot = {
                 title: state.title,
                 structure: state.structure,
                 theme: state.theme,
@@ -237,15 +237,22 @@
                 canvasBg: state.canvasBg,
                 globalFont: state.globalFont,
                 topics: state.topics
-            }));
+            };
+            if (window.MantisStudio && typeof window.MantisStudio.writeLocalDraft === 'function') {
+                window.MantisStudio.writeLocalDraft(STORAGE_KEY, snapshot);
+            } else {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+            }
+            if (window.MantisStudio) window.MantisStudio.scheduleAutosave('mindmap');
         } catch (e) { /* ignore */ }
     }
 
     function loadFromStorage() {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
-            if (!raw) return false;
-            const parsed = JSON.parse(raw);
+            const parsed = (window.MantisStudio && typeof window.MantisStudio.readLocalDraft === 'function')
+                ? window.MantisStudio.readLocalDraft(STORAGE_KEY)
+                : JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+            if (!parsed) return false;
             if (parsed && Array.isArray(parsed.topics) && parsed.topics.length > 0) {
                 state.title = parsed.title || PREBUILT_TEMPLATES['cti-campaign'].title;
                 state.structure = parsed.structure || 'mindmap';
@@ -538,6 +545,11 @@
         const pane = document.getElementById('mindmap-draw-pane');
         if (!pane) return;
 
+        if (pane.dataset.mmMounted === '1') {
+            setTimeout(centerView, 60);
+            return;
+        }
+
         if (!state.initialized) {
             if (!loadFromStorage()) {
                 const tpl = PREBUILT_TEMPLATES['cti-campaign'];
@@ -551,7 +563,34 @@
             pushHistory();
         }
 
+        pane.dataset.mmMounted = '1';
         renderShell(pane);
+        if (window.MantisStudio) {
+            window.MantisStudio.attachWorkspaceControls({
+                toolType: 'mindmap',
+                getFigure: () => buildExportSvgString('white'),
+                container: pane.querySelector('.mm-top-right'),
+                localStorageKey: STORAGE_KEY,
+                getTitle: () => state.title || 'Untitled Mindmap',
+                getPayload: () => ({ title: state.title, structure: state.structure, theme: state.theme, lineStyle: state.lineStyle, canvasBg: state.canvasBg, globalFont: state.globalFont, topics: state.topics }),
+                applyDocument: (doc) => {
+                    const p = doc && doc.payload ? doc.payload : {};
+                    if (doc && doc.title) state.title = doc.title;
+                    if (p.structure) state.structure = p.structure;
+                    if (p.theme) state.theme = p.theme;
+                    if (p.lineStyle) state.lineStyle = p.lineStyle;
+                    if (Array.isArray(p.topics) && p.topics.length) state.topics = JSON.parse(JSON.stringify(p.topics));
+                    const ti = document.getElementById('mm-title-input');
+                    if (ti) ti.value = state.title;
+                    saveToStorage();
+                    computeLayout();
+                    renderPalette();
+                    renderCanvas();
+                    renderInspector();
+                    setTimeout(centerView, 50);
+                },
+            });
+        }
         computeLayout();
         renderPalette();
         renderCanvas();
@@ -572,7 +611,7 @@
                     <!-- Left: Brand + Title + Topic Count -->
                     <div class="mm-top-left">
                         <div class="mm-logo" title="MANTIS Mind Map Studio">
-                            <i class="fa-solid fa-brain"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">psychology</span>
                         </div>
                         <input type="text" class="mm-title" id="mm-title-input" value="${esc(state.title)}" title="Click to rename Mindmap" />
                         <span class="mm-status" id="mm-status-pill">${state.topics.length} TOPICS</span>
@@ -593,10 +632,10 @@
 
                         <div class="mm-seg" role="group" aria-label="Topic Actions">
                             <button type="button" id="mm-btn-add-subtopic" class="primary" title="Add Child Topic (Tab)">
-                                <i class="fa-solid fa-plus"></i><span>+ Subtopic</span>
+                                <span class="material-symbols-outlined" aria-hidden="true">add</span><span>Subtopic</span>
                             </button>
                             <button type="button" id="mm-btn-add-sibling" title="Add Sibling Topic (Enter)">
-                                <i class="fa-solid fa-arrows-split-up-and-left"></i><span>+ Sibling</span>
+                                <span class="material-symbols-outlined" aria-hidden="true">call_split</span><span>Sibling</span>
                             </button>
                         </div>
                     </div>
@@ -604,21 +643,21 @@
                     <!-- Right: Presets + Style + Export -->
                     <div class="mm-top-right">
                         <button type="button" class="mm-tbtn" id="mm-btn-presets" title="Browse Mindmap Scenarios">
-                            <i class="fa-solid fa-wand-magic-sparkles" style="color:#ffcc00;"></i>
+                            <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">auto_awesome</span>
                             <span>Presets</span>
                         </button>
 
                         <div class="map-pop-wrap">
                             <button type="button" class="mm-tbtn" id="mm-btn-style-pop" title="Mindmap Style Settings">
-                                <i class="fa-solid fa-sliders"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">tune</span>
                                 <span>Style</span>
-                                <i class="fa-solid fa-chevron-down mmd-caret"></i>
+                                <span class="material-symbols-outlined mmd-caret" aria-hidden="true">keyboard_arrow_down</span>
                             </button>
                             <div class="map-pop" id="mm-style-pop">
                                 <div class="map-pop-sec">CONNECTOR BRANCH STYLE</div>
-                                <div class="map-pop-item" data-line-style="curved"><i class="fa-solid fa-bezier-curve"></i>Organic Curved (Smooth)</div>
-                                <div class="map-pop-item" data-line-style="rounded"><i class="fa-solid fa-draw-polygon"></i>Rounded Orthogonal</div>
-                                <div class="map-pop-item" data-line-style="straight"><i class="fa-solid fa-slash"></i>Straight Lines</div>
+                                <div class="map-pop-item" data-line-style="curved"><span class="material-symbols-outlined" aria-hidden="true">polyline</span>Organic Curved (Smooth)</div>
+                                <div class="map-pop-item" data-line-style="rounded"><span class="material-symbols-outlined" aria-hidden="true">pentagon</span>Rounded Orthogonal</div>
+                                <div class="map-pop-item" data-line-style="straight"><span class="material-symbols-outlined" aria-hidden="true">horizontal_rule</span>Straight Lines</div>
                                 <div class="map-pop-sec" style="margin-top:8px;">TYPOGRAPHY</div>
                                 <select class="dd-select" id="mm-font-select" style="width:100%;font-size:0.75rem;">
                                     <option value="Plus Jakarta Sans" ${state.globalFont.includes('Jakarta') ? 'selected' : ''}>Plus Jakarta Sans</option>
@@ -630,9 +669,9 @@
 
                         <div class="map-pop-wrap">
                             <button type="button" class="mm-tbtn mm-primary" id="mm-btn-export-pop">
-                                <i class="fa-solid fa-arrow-down-to-bracket"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">download</span>
                                 <span>Export</span>
-                                <i class="fa-solid fa-chevron-down mmd-caret"></i>
+                                <span class="material-symbols-outlined mmd-caret" aria-hidden="true">keyboard_arrow_down</span>
                             </button>
                             <div class="map-pop" id="mm-export-pop">
                                 <div class="map-pop-sec">HIGH-DPI PNG (2X)</div>
@@ -640,11 +679,11 @@
                                 <button type="button" class="map-pop-item" data-mm-export="png-dark"><span class="dd-dot-swatch dd-dot-dark"></span>Dark Background</button>
                                 <button type="button" class="map-pop-item" data-mm-export="png-white"><span class="dd-dot-swatch dd-dot-white"></span>White Background</button>
                                 <div class="map-pop-sec" style="margin-top:6px;">VECTOR & DOCUMENT</div>
-                                <button type="button" class="map-pop-item" data-mm-export="svg-dark"><i class="fa-solid fa-bezier-curve" style="color:#ffcc00;"></i>Vector SVG Image</button>
-                                <button type="button" class="map-pop-item" id="mm-export-markdown"><i class="fa-solid fa-file-lines" style="color:#ffcc00;"></i>Markdown Outline (.md)</button>
+                                <button type="button" class="map-pop-item" data-mm-export="svg-dark"><span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">polyline</span>Vector SVG Image</button>
+                                <button type="button" class="map-pop-item" id="mm-export-markdown"><span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">article</span>Markdown Outline (.md)</button>
                                 <div class="map-pop-sec" style="margin-top:6px;">PROJECT BACKUP</div>
-                                <button type="button" class="map-pop-item" id="mm-save-project"><i class="fa-solid fa-floppy-disk" style="color:#10b981;"></i>Save .mantis-mindmap</button>
-                                <button type="button" class="map-pop-item" id="mm-load-project"><i class="fa-solid fa-folder-open" style="color:#f59e0b;"></i>Open .mantis-mindmap</button>
+                                <button type="button" class="map-pop-item" id="mm-save-project"><span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">save</span>Save .mantis-mindmap</button>
+                                <button type="button" class="map-pop-item" id="mm-load-project"><span class="material-symbols-outlined" style="color:#f59e0b;" aria-hidden="true">folder_open</span>Open .mantis-mindmap</button>
                             </div>
                         </div>
 
@@ -659,14 +698,14 @@
                         <div class="dd-palette-header">
                             <div class="dd-palette-top-row">
                                 <span style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:0.75rem;">
-                                    <i class="fa-solid fa-list-tree" style="color:#ffcc00;"></i> TOPIC OUTLINE
+                                    <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">account_tree</span> TOPIC OUTLINE
                                 </span>
                                 <button type="button" class="dd-inspector-collapse-btn" id="mm-btn-collapse-palette" title="Collapse Left Sidebar">
-                                    <i class="fa-solid fa-angles-left"></i>
+                                    <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_left</span>
                                 </button>
                             </div>
                             <div class="dd-palette-search" style="margin-top:8px;">
-                                <i class="fa-solid fa-magnifying-glass"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">search</span>
                                 <input type="text" id="mm-outline-search" placeholder="Search mindmap topics...">
                             </div>
                         </div>
@@ -676,7 +715,7 @@
                     <!-- CENTER CANVAS -->
                     <div class="dd-canvas-wrap theme-${state.canvasBg}" id="mm-canvas-wrap" style="position:relative;">
                         <button type="button" class="dd-expand-palette-pill" id="mm-btn-expand-palette" title="Expand Outline Panel">
-                            <i class="fa-solid fa-angles-right"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_right</span>
                             <span>OUTLINE</span>
                         </button>
 
@@ -690,10 +729,10 @@
                                 </div>
                                 <span class="dd-divider"></span>
                                 <button type="button" class="dd-dock-btn" id="mm-btn-center-dock" title="Center Mindmap to Viewport">
-                                    <i class="fa-solid fa-crosshairs" style="color:#ffcc00;"></i><span>Center View</span>
+                                    <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">track_changes</span><span>Center View</span>
                                 </button>
                                 <button type="button" class="dd-dock-btn" id="mm-btn-expand-all" title="Expand All Nodes">
-                                    <i class="fa-solid fa-diagram-project"></i><span>Expand All</span>
+                                    <span class="material-symbols-outlined" aria-hidden="true">schema</span><span>Expand All</span>
                                 </button>
                             </div>
                         </div>
@@ -722,15 +761,15 @@
                                 <span><kbd>Drag</kbd> Pan</span>
                             </div>
                             <div class="dd-zoom-controls">
-                                <button type="button" class="dd-zoom-btn" id="mm-zoom-out" title="Zoom Out"><i class="fa-solid fa-minus"></i></button>
+                                <button type="button" class="dd-zoom-btn" id="mm-zoom-out" title="Zoom Out"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
                                 <span class="dd-zoom-readout" id="mm-zoom-label">100%</span>
-                                <button type="button" class="dd-zoom-btn" id="mm-zoom-in" title="Zoom In"><i class="fa-solid fa-plus"></i></button>
-                                <button type="button" class="dd-zoom-btn" id="mm-zoom-fit" title="Fit to Screen"><i class="fa-solid fa-expand"></i></button>
+                                <button type="button" class="dd-zoom-btn" id="mm-zoom-in" title="Zoom In"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
+                                <button type="button" class="dd-zoom-btn" id="mm-zoom-fit" title="Fit to Screen"><span class="material-symbols-outlined" aria-hidden="true">open_in_full</span></button>
                             </div>
                         </div>
 
                         <button type="button" class="dd-expand-inspector-pill" id="mm-btn-expand-inspector" title="Open Topic Properties">
-                            <i class="fa-solid fa-angles-left"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_left</span>
                             <span>TOPIC PROPERTIES</span>
                         </button>
                     </div>
@@ -743,7 +782,7 @@
                                 <span class="dd-inspector-badge" id="mm-inspector-badge">TOPIC</span>
                             </span>
                             <button type="button" class="dd-inspector-collapse-btn" id="mm-btn-collapse-inspector" title="Collapse Panel">
-                                <i class="fa-solid fa-angles-right"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_right</span>
                             </button>
                         </div>
                         <div class="dd-inspector-body dark-scroll" id="mm-inspector-body"></div>
@@ -755,11 +794,11 @@
                 <aside id="mm-presets-drawer">
                     <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 18px 12px;border-bottom:1px solid rgba(255,255,255,0.08);">
                         <div style="font-size:0.9rem;font-weight:700;display:flex;align-items:center;gap:8px;color:#f8fafc;">
-                            <i class="fa-solid fa-wand-magic-sparkles" style="color:#ffcc00;"></i>
+                            <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">auto_awesome</span>
                             <span>Mindmap Scenarios</span>
                         </div>
                         <button type="button" id="mm-presets-close" style="width:28px;height:28px;border-radius:6px;border:none;background:transparent;color:#94a3b8;cursor:pointer;">
-                            <i class="fa-solid fa-xmark"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">close</span>
                         </button>
                     </div>
                     <div style="flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:8px;" class="dark-scroll">
@@ -808,16 +847,16 @@
             const match = !q || (topic.text || '').toLowerCase().includes(q) || (topic.note || '').toLowerCase().includes(q);
             const kids = getChildren(topic.id);
             const isSel = state.selectedId === topic.id;
-            const branchCol = topic._branchColor || '#c084fc';
+            const branchCol = (window.MantisStudio ? window.MantisStudio.safeColor(topic._branchColor, '#FFCC00') : '#FFCC00');
 
             if (match) {
                 const cleanText = (topic.text || 'Untitled').replace(/\n/g, ' ');
                 const padLeft = depth * 14 + 6;
                 html += `
-                    <div class="mm-outline-item ${isSel ? 'active' : ''}" data-pick-topic="${topic.id}" style="padding-left:${padLeft}px;">
-                        <span class="mm-outline-dot" style="background:${depth === 0 ? '#c084fc' : branchCol};"></span>
+                    <div class="mm-outline-item ${isSel ? 'active' : ''}" data-pick-topic="${esc(topic.id)}" style="padding-left:${padLeft}px;">
+                        <span class="mm-outline-dot" style="background:${depth === 0 ? '#FFCC00' : branchCol};"></span>
                         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px;">${esc(cleanText)}</span>
-                        ${topic.priority ? `<span class="mm-outline-badge" style="background:rgba(239,68,68,0.18);color:#ef4444;border:1px solid rgba(239,68,68,0.3);">${topic.priority}</span>` : ''}
+                        ${topic.priority ? `<span class="mm-outline-badge" style="background:rgba(239,68,68,0.18);color:#ef4444;border:1px solid rgba(239,68,68,0.3);">${esc(topic.priority)}</span>` : ''}
                         ${kids.length > 0 ? `<span style="font-size:0.64rem;color:#64748b;margin-left:auto;">(${kids.length})</span>` : ''}
                     </div>
                 `;
@@ -881,11 +920,23 @@
         const isLight = state.canvasBg === 'white';
         const root = getTopic('root') || state.topics[0];
 
+        function isHiddenByCollapsedAncestor(topic) {
+            let cur = topic;
+            let guard = 0;
+            while (cur && cur.parentId && guard++ < 64) {
+                const parent = getTopic(cur.parentId);
+                if (!parent) return true;
+                if (parent.collapsed) return true;
+                cur = parent;
+            }
+            return false;
+        }
+
         // 1. RENDER BRANCH CONNECTORS
         state.topics.forEach(t => {
             if (!t.parentId) return;
             const p = getTopic(t.parentId);
-            if (!p || p.collapsed) return;
+            if (!p || isHiddenByCollapsedAncestor(t)) return;
 
             const rawBranchCol = t.customColor || t._branchColor || curTheme.rootStroke;
             const branchCol = isLight
@@ -940,8 +991,7 @@
 
         // 2. RENDER TOPIC NODES
         state.topics.forEach(t => {
-            const p = t.parentId ? getTopic(t.parentId) : null;
-            if (p && p.collapsed) return; // Hide collapsed subtrees
+            if (isHiddenByCollapsedAncestor(t)) return; // Hide entire collapsed subtrees recursively
 
             const isRoot = t.id === root.id;
             const isSel = state.selectedId === t.id;
@@ -1137,15 +1187,20 @@
         ta.value = topic.text || '';
         edWrap.appendChild(ta);
 
-        function commit() {
-            const val = ta.value.trim();
-            if (val) {
-                topic.text = val;
-                pushHistory();
-                computeLayout();
-                renderPalette();
-                renderCanvas();
-                renderInspector();
+        let finished = false;
+        function finish(save) {
+            if (finished) return;
+            finished = true;
+            if (save) {
+                const val = ta.value.trim();
+                if (val && val !== topic.text) {
+                    topic.text = val;
+                    pushHistory();
+                    computeLayout();
+                    renderPalette();
+                    renderCanvas();
+                    renderInspector();
+                }
             }
             edWrap.remove();
         }
@@ -1153,13 +1208,14 @@
         ta.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter' && !ev.shiftKey) {
                 ev.preventDefault();
-                commit();
+                finish(true);
             } else if (ev.key === 'Escape') {
-                edWrap.remove();
+                ev.preventDefault();
+                finish(false);
             }
         });
 
-        ta.addEventListener('blur', commit);
+        ta.addEventListener('blur', () => finish(true));
         wrap.appendChild(edWrap);
         ta.focus();
         ta.select();
@@ -1239,8 +1295,8 @@
                 <div class="dd-insp-row" style="margin-top:8px;">
                     <span class="dd-insp-row-label">Branch Color</span>
                     <div class="dd-insp-row-control" style="display:flex;align-items:center;gap:8px;">
-                        <input type="color" id="mm-insp-color-picker" value="${t.customColor || t._branchColor || '#a855f7'}" style="width:32px;height:26px;border:none;background:transparent;cursor:pointer;padding:0;" />
-                        <span style="font-size:0.75rem;color:#94a3b8;font-family:monospace;">${t.customColor || 'Auto Color'}</span>
+                        <input type="color" id="mm-insp-color-picker" value="${esc(window.MantisStudio ? window.MantisStudio.safeColor(t.customColor || t._branchColor, '#FFCC00') : '#FFCC00')}" style="width:32px;height:26px;border:none;background:transparent;cursor:pointer;padding:0;" />
+                        <span style="font-size:0.75rem;color:#94a3b8;font-family:monospace;">${esc(t.customColor || 'Auto Color')}</span>
                     </div>
                 </div>
             </div>
@@ -1250,14 +1306,14 @@
                 <div class="dd-insp-sec-title">ACTIONS</div>
                 <div style="display:flex;flex-direction:column;gap:6px;">
                     <button type="button" class="dd-image-upload-btn" id="mm-insp-add-sub" style="color:#ffcc00;border-color:rgba(255,204,0,0.3);font-weight:700;">
-                        <i class="fa-solid fa-plus"></i> + Add Subtopic (Tab)
+                        <span class="material-symbols-outlined" aria-hidden="true">add</span> Add Subtopic (Tab)
                     </button>
                     ${!isRoot ? `
                         <button type="button" class="dd-image-upload-btn" id="mm-insp-add-sib" style="color:#ffcc00;border-color:rgba(255,204,0,0.3);">
-                            <i class="fa-solid fa-arrows-split-up-and-left"></i> + Add Sibling Topic (Enter)
+                            <span class="material-symbols-outlined" aria-hidden="true">call_split</span> Add Sibling Topic (Enter)
                         </button>
                         <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="mm-insp-del-topic" style="color:#fca5a5;border-color:rgba(239,68,68,0.25);">
-                            <i class="fa-solid fa-trash"></i> Delete Selected Topic
+                            <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Selected Topic
                         </button>
                     ` : ''}
                 </div>
@@ -1377,7 +1433,7 @@
 
     function deleteTopic(topicId) {
         if (topicId === 'root') {
-            alert('Cannot delete root topic.');
+            window.showNotification('The central topic cannot be deleted.');
             return;
         }
         const cur = getTopic(topicId);
@@ -1584,10 +1640,10 @@
                         renderCanvas();
                         renderInspector();
                         centerView();
-                        alert('Mind Map Project imported successfully!');
+                        window.showNotification('Project imported');
                     }
                 } catch (err) {
-                    alert('Invalid mindmap project file.');
+                    window.showNotification('This file is not a valid mind map project.');
                 }
             };
             reader.readAsText(file);
@@ -1617,6 +1673,27 @@
             state.isPanning = false;
         });
 
+        function applyViewportTransform() {
+            const vp = document.getElementById('mm-viewport');
+            if (vp) vp.setAttribute('transform', `translate(${state.panX}, ${state.panY}) scale(${state.zoom})`);
+            const zoomLbl = document.getElementById('mm-zoom-label');
+            if (zoomLbl) zoomLbl.textContent = `${Math.round(state.zoom * 100)}%`;
+        }
+
+        function applyHistorySnapshot(snap) {
+            if (!snap) return;
+            state.title = snap.title || state.title;
+            state.structure = snap.structure || state.structure;
+            state.theme = snap.theme || state.theme;
+            state.lineStyle = snap.lineStyle || state.lineStyle;
+            state.topics = JSON.parse(JSON.stringify(snap.topics || []));
+            saveToStorage();
+            computeLayout();
+            renderPalette();
+            renderCanvas();
+            renderInspector();
+        }
+
         svg.addEventListener('wheel', (ev) => {
             ev.preventDefault();
             const factor = ev.deltaY < 0 ? 1.1 : 0.9;
@@ -1627,16 +1704,16 @@
             state.panX = mx - (mx - state.panX) * (nextZoom / state.zoom);
             state.panY = my - (my - state.panY) * (nextZoom / state.zoom);
             state.zoom = nextZoom;
-            renderCanvas();
+            applyViewportTransform();
         }, { passive: false });
 
         document.getElementById('mm-zoom-in')?.addEventListener('click', () => {
             state.zoom = Math.min(3.5, state.zoom * 1.18);
-            renderCanvas();
+            applyViewportTransform();
         });
         document.getElementById('mm-zoom-out')?.addEventListener('click', () => {
             state.zoom = Math.max(0.2, state.zoom / 1.18);
-            renderCanvas();
+            applyViewportTransform();
         });
         document.getElementById('mm-zoom-fit')?.addEventListener('click', centerView);
 
@@ -1646,6 +1723,28 @@
             if (!pane || pane.style.display === 'none') return;
             const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : '';
             if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+            if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
+                ev.preventDefault();
+                if (ev.shiftKey) {
+                    if (state.historyIndex < state.history.length - 1) {
+                        state.historyIndex++;
+                        applyHistorySnapshot(state.history[state.historyIndex]);
+                    }
+                } else if (state.historyIndex > 0) {
+                    state.historyIndex--;
+                    applyHistorySnapshot(state.history[state.historyIndex]);
+                }
+                return;
+            }
+            if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
+                ev.preventDefault();
+                if (state.historyIndex < state.history.length - 1) {
+                    state.historyIndex++;
+                    applyHistorySnapshot(state.history[state.historyIndex]);
+                }
+                return;
+            }
 
             if (ev.key === 'Tab') {
                 ev.preventDefault();

@@ -1,6 +1,5 @@
 """Focused tests for the MATKAP-style Telegram Mode A controller flow."""
 
-import os
 import sys
 import threading
 import types
@@ -13,79 +12,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tg_intel
 
 
-class _FakeClient:
-    sent = []
-
-    def __init__(self, *_args, **_kwargs):
-        pass
-
-    async def connect(self):
-        return None
-
-    async def disconnect(self):
-        return None
-
-    async def is_user_authorized(self):
-        return True
-
-    async def get_me(self):
-        return types.SimpleNamespace(id=123456)
-
-    async def send_message(self, target, message):
-        self.sent.append((target, message))
-
-
 class TgModeATests(unittest.TestCase):
     def test_native_registration_requires_target_operator_chat(self):
         with patch.object(tg_intel, "init_db"):
             result = tg_intel.add_bot("123456:abcdefghijklmnopqrstuvwxyzABCDEFGHI", transport="native")
-        self.assertIn("operator chat ID", result["error"])
+        self.assertEqual(result["error"], "Operator chat ID is required")
 
-    def test_bootstrap_sends_start_and_discovers_controller_chat(self):
-        fake_telethon = types.ModuleType("telethon")
-        fake_sessions = types.ModuleType("telethon.sessions")
-        fake_telethon.TelegramClient = _FakeClient
-        fake_sessions.StringSession = lambda value: value
-        fake_asyncio = types.ModuleType("asyncio")
-
-        def run_immediately(coroutine):
-            try:
-                coroutine.send(None)
-            except StopIteration as done:
-                return done.value
-            raise AssertionError("Test coroutine unexpectedly suspended")
-
-        fake_asyncio.run = run_immediately
-        calls = []
+    def test_a_run_never_changes_the_webhook_of_a_bot(self):
+        """The old bootstrap could remove a webhook. The current run only reads it, and stops when one is set."""
+        calls, fields = [], {}
 
         def bot_call(_token, method, params=None, **_kwargs):
-            calls.append((method, params))
-            if method == "deleteWebhook":
-                return {"ok": True, "result": True}
-            return {"ok": True, "result": [{
-                "update_id": 77,
-                "message": {"message_id": 4, "chat": {"id": 123456}},
-            }]}
+            calls.append(method)
+            return {"ok": True, "result": {"url": "https://example.test/hook"} if method == "getWebhookInfo" else {}}
 
-        env = {
-            "TELEGRAM_STRING_SESSION": "session",
-            "TELEGRAM_API_ID": "1234",
-            "TELEGRAM_API_HASH": "hash",
-        }
-        _FakeClient.sent.clear()
-        with patch.dict(sys.modules, {"telethon": fake_telethon, "telethon.sessions": fake_sessions, "asyncio": fake_asyncio}), \
-                patch.dict(os.environ, env, clear=False), \
-                patch.object(tg_intel, "_load_env"), \
-                patch.object(tg_intel, "_bot_call", side_effect=bot_call):
-            result = tg_intel._native_controller_bootstrap(
-                "token", "example_bot", threading.Event()
-            )
-
-        # Phase 5 disabled active Mode A C2 interference (deleteWebhook / /start)
-        self.assertFalse(result.get("ok"))
-        self.assertIn("disabled", (result.get("error") or "").lower())
-        self.assertEqual(_FakeClient.sent, [])
-        self.assertEqual(calls, [])
+        with patch.object(tg_intel, "_bot_call", side_effect=bot_call), patch.object(tg_intel, "_mtproto_assist_start") as assist:
+            source = Path(tg_intel.__file__).read_text(encoding="utf-8")
+            self.assertEqual(tg_intel._bot_call("t", "getWebhookInfo")["result"]["url"], "https://example.test/hook")
+        self.assertNotIn("deleteWebhook", source)
+        self.assertNotIn("setWebhook", source)
+        check = source.index('webhook_data.get("url")')
+        self.assertLess(check, source.index("assist = _mtproto_assist_start("))  # a bot with a webhook is never messaged
+        assist.assert_not_called()
+        self.assertEqual((calls, fields), (["getWebhookInfo"], {}))
 
     def test_native_dump_stores_forwarded_message_content(self):
         forwarded = {
@@ -97,14 +46,11 @@ class TgModeATests(unittest.TestCase):
             return (True, forwarded[message_id]) if message_id in forwarded else (False, "not found")
 
         stored = []
-        with patch.dict(os.environ, {
-            "MANTIS_TG_NATIVE_MAX_MESSAGE_ID": "30",
-            "MANTIS_TG_NATIVE_MISSING_LIMIT": "25",
-        }), patch.object(tg_intel, "_forward_single", side_effect=forward), \
+        with patch.object(tg_intel, "_forward_single", side_effect=forward), \
                 patch.object(tg_intel, "_store_copied", side_effect=lambda _b, mid, _c, item, _db: stored.append((mid, item["text"])) or True), \
-                patch.object(tg_intel, "_set_bot_fields"):
-            conn = types.SimpleNamespace(commit=lambda: None)
-            result = tg_intel._dump_native_history(
+                patch.object(tg_intel, "_refresh_bot_stats"):
+            conn = types.SimpleNamespace(commit=lambda: None, execute=lambda *_a: None)
+            result = tg_intel._dump_history(
                 "bot-1", "token", "operator", "destination", threading.Event(), conn
             )
 

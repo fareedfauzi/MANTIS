@@ -252,19 +252,43 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
         return { text, lang: cleanLang, rawLang: lang };
     }
 
-    // Built-in syntax highlighter for offline or fallback operation
+    function safeUrl(raw) {
+        const s = String(raw || '').trim();
+        if (/^(https?:|mailto:|\/|#|\.\.?\/)/i.test(s)) return s;
+        return '#';
+    }
+
+    function isSanitizerAvailable() {
+        return Boolean(window.DOMPurify && typeof window.DOMPurify.sanitize === 'function');
+    }
+
+    function sanitizeHtml(html) {
+        if (!isSanitizerAvailable()) {
+            return null;
+        }
+        return window.DOMPurify.sanitize(String(html || ''), {
+            USE_PROFILES: { html: true, svg: true },
+            ALLOW_DATA_ATTR: true,
+            FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta'],
+            FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur', 'style'],
+        });
+    }
+
+    function renderFailClosedPlainText(md) {
+        return `<div class="md-alert md-alert-warning" role="alert"><div class="md-alert-title"><span class="material-symbols-outlined" aria-hidden="true">security</span> HTML Preview Disabled (Sanitizer Unavailable)</div><div>DOMPurify failed to load. Failing closed to escaped plain text; HTML and PDF exports are disabled until the sanitizer is available.</div></div><pre class="md-code-pre md-failsafe-plain"><code>${esc(md || '')}</code></pre>`;
+    }
+
+    // Built-in syntax highlighter for offline or fallback operation (token-safe, never matches inside HTML tags)
     function simpleSyntaxHighlight(code, lang) {
         if (!code) return '';
-        let escaped = esc(code);
-        // Strings
-        escaped = escaped.replace(/(["'`])(?:\\.|(?!\1)[^\\\r\n])*\1/g, '<span class="hljs-string">$&</span>');
-        // Comments
-        escaped = escaped.replace(/(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)/g, '<span class="hljs-comment">$&</span>');
-        // Keywords
-        escaped = escaped.replace(/\b(function|return|if|else|for|while|const|let|var|import|export|from|class|def|async|await|try|catch|finally|throw|new|switch|case|break|continue|default|typeof|instanceof|void|delete|in|of|rule|strings|condition|meta|and|or|not|true|false|null|undefined|None|True|False)\b/g, '<span class="hljs-keyword">$&</span>');
-        // Numbers
-        escaped = escaped.replace(/\b(\d+(\.\d+)?|0x[0-9a-fA-F]+)\b/g, '<span class="hljs-number">$&</span>');
-        return escaped;
+        const escaped = esc(code);
+        const tokenRe = /("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\\r\n])*`|\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|\b(?:function|return|if|else|for|while|const|let|var|import|export|from|class|def|async|await|try|catch|finally|throw|new|switch|case|break|continue|default|typeof|instanceof|void|delete|in|of|rule|strings|condition|meta|and|or|not|true|false|null|undefined|None|True|False)\b|\b(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b)/g;
+        return escaped.replace(tokenRe, (m) => {
+            if (m[0] === '"' || m[0] === "'" || m[0] === '`') return `<span class="hljs-string">${m}</span>`;
+            if (m.startsWith('//') || m.startsWith('#') || m.startsWith('/*')) return `<span class="hljs-comment">${m}</span>`;
+            if (/^(?:0x|\d)/.test(m)) return `<span class="hljs-number">${m}</span>`;
+            return `<span class="hljs-keyword">${m}</span>`;
+        });
     }
 
     function highlightCode(code, lang) {
@@ -283,9 +307,9 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
         return simpleSyntaxHighlight(code, lang);
     }
 
-    function saveToStorage() {
+    function saveToStorage(skipAutosave = false) {
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            const snapshot = {
                 title: state.title,
                 markdown: state.markdown,
                 view: state.view,
@@ -293,15 +317,24 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                 theme: state.theme,
                 font: state.font,
                 syncScroll: state.syncScroll
-            }));
+            };
+            if (window.MantisStudio && typeof window.MantisStudio.writeLocalDraft === 'function') {
+                window.MantisStudio.writeLocalDraft(STORAGE_KEY, snapshot);
+            } else {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+            }
+            if (!skipAutosave && window.MantisStudio && typeof window.MantisStudio.scheduleAutosave === 'function') {
+                window.MantisStudio.scheduleAutosave('markdown');
+            }
         } catch (e) { /* ignore */ }
     }
 
     function loadFromStorage() {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
-            if (!raw) return false;
-            const parsed = JSON.parse(raw);
+            const parsed = (window.MantisStudio && typeof window.MantisStudio.readLocalDraft === 'function')
+                ? window.MantisStudio.readLocalDraft(STORAGE_KEY)
+                : JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+            if (!parsed) return false;
             if (parsed && typeof parsed.markdown === 'string') {
                 state.title = parsed.title || state.title;
                 state.markdown = parsed.markdown;
@@ -322,17 +355,13 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
             if (callback) callback();
             return;
         }
+        if (document.querySelector('script[data-mantis-marked]')) {
+            if (callback) setTimeout(callback, 150);
+            return;
+        }
         const script = document.createElement('script');
+        script.dataset.mantisMarked = '1';
         script.src = MARKED_LOCAL;
-        script.onerror = () => {
-            const cdn = document.createElement('script');
-            cdn.src = MARKED_CDN;
-            cdn.onload = () => {
-                state.markedReady = true;
-                if (callback) callback();
-            };
-            document.head.appendChild(cdn);
-        };
         script.onload = () => {
             state.markedReady = true;
             if (callback) callback();
@@ -349,8 +378,13 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
             if (callback) callback();
             return;
         }
+        if (document.querySelector('script[data-mantis-hljs]')) {
+            if (callback) setTimeout(callback, 150);
+            return;
+        }
         const script = document.createElement('script');
-        script.src = HLJS_CDN;
+        script.dataset.mantisHljs = '1';
+        script.src = 'vendor/highlight.min.js';
         script.onload = () => {
             state.hljsReady = true;
             if (callback) callback();
@@ -408,7 +442,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
         out = out.replace(/^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*\n((?:>.*\n?)*)/gim, (match, type, content) => {
             const cleanContent = content.replace(/^>\s?/gm, '');
             const alertType = type.toLowerCase();
-            return `<div class="md-alert md-alert-${alertType}"><div class="md-alert-title"><i class="fa-solid fa-circle-info"></i> ${type.toUpperCase()}</div><div>${fallbackParseMarkdown(cleanContent)}</div></div>\n`;
+            return `<div class="md-alert md-alert-${alertType}"><div class="md-alert-title"><span class="material-symbols-outlined" aria-hidden="true">info</span> ${type.toUpperCase()}</div><div>${fallbackParseMarkdown(cleanContent)}</div></div>\n`;
         });
         out = out.replace(/^(?:>[ \t]?)(.+)$/gm, '<blockquote>$1</blockquote>');
         out = out.replace(/<\/blockquote>\n<blockquote>/g, '\n');
@@ -427,8 +461,8 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
         out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
         out = out.replace(/_([^_]+)_/g, '<em>$1</em>');
         out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-        out = out.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" style="max-width:100%;border-radius:8px;" />');
-        out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+        out = out.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, u) => `<img src="${esc(safeUrl(u))}" alt="${esc(alt)}" />`);
+        out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, u) => `<a href="${esc(safeUrl(u))}" target="_blank" rel="noopener noreferrer">${label}</a>`);
         out = out.replace(/((?:\|[^\n]+\|\n?)+)/g, (match) => {
             const lines = match.trim().split('\n').filter(Boolean);
             if (lines.length < 2) return match;
@@ -458,13 +492,13 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
             if (item.lang === 'mermaid') {
                 mermaidBlockCounter++;
                 const mId = 'md-mermaid-' + mermaidBlockCounter;
-                return `<div class="md-mermaid-wrap" data-mermaid-code="${encodeURIComponent(item.code.trim())}"><div id="${mId}" class="md-mermaid-target"><div class="md-mermaid-loading"><i class="fa-solid fa-spinner fa-spin"></i> Rendering diagram...</div></div></div>`;
+                return `<div class="md-mermaid-wrap" data-mermaid-code="${encodeURIComponent(item.code.trim())}"><div id="${mId}" class="md-mermaid-target"><div class="md-mermaid-loading"><span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Rendering diagram...</div></div></div>`;
             }
             const highlighted = highlightCode(item.code, item.lang);
             return `<div class="md-code-block">
                 <div class="md-code-header">
-                    <span><i class="fa-solid fa-code" style="color:var(--md-accent);margin-right:6px;"></i>${esc(item.lang || "text")}</span>
-                    <button type="button" class="md-copy-code-btn" onclick="navigator.clipboard.writeText(decodeURIComponent('${encodeURIComponent(item.code)}')); this.innerHTML='<i class=\\\'fa-solid fa-check\\\'></i> Copied!'; setTimeout(()=>this.innerHTML='<i class=\\\'fa-regular fa-copy\\\'></i> Copy', 1500);"><i class="fa-regular fa-copy"></i> Copy</button>
+                    <span><span class="material-symbols-outlined" style="color:var(--md-accent);margin-right:6px;" aria-hidden="true">code</span>${esc(item.lang || "text")}</span>
+                    <button type="button" class="md-copy-code-btn" data-md-copy-code="${encodeURIComponent(item.code)}"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Copy</button>
                 </div>
                 <pre class="md-code-pre"><code class="hljs language-${esc(item.lang || "text")}">${highlighted}</code></pre>
             </div>`;
@@ -474,6 +508,9 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
 
     function renderMarkdownToHtml(md) {
         mermaidBlockCounter = 0;
+        if (!isSanitizerAvailable()) {
+            return renderFailClosedPlainText(md);
+        }
         if (state.markedReady && typeof window.marked !== 'undefined') {
             try {
                 const renderer = new window.marked.Renderer();
@@ -484,14 +521,14 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                     if (lang === 'mermaid') {
                         mermaidBlockCounter++;
                         const mId = 'md-mermaid-' + mermaidBlockCounter;
-                        return `<div class="md-mermaid-wrap" data-mermaid-code="${encodeURIComponent(text.trim())}"><div id="${mId}" class="md-mermaid-target"><div class="md-mermaid-loading"><i class="fa-solid fa-spinner fa-spin"></i> Rendering diagram...</div></div></div>`;
+                        return `<div class="md-mermaid-wrap" data-mermaid-code="${encodeURIComponent(text.trim())}"><div id="${mId}" class="md-mermaid-target"><div class="md-mermaid-loading"><span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Rendering diagram...</div></div></div>`;
                     }
 
                     const highlighted = highlightCode(text, lang);
                     return `<div class="md-code-block">
                         <div class="md-code-header">
-                            <span><i class="fa-solid fa-code" style="color:var(--md-accent);margin-right:6px;"></i>${esc(lang || "text")}</span>
-                            <button type="button" class="md-copy-code-btn" onclick="navigator.clipboard.writeText(decodeURIComponent('${encodeURIComponent(text)}')); this.innerHTML='<i class=\\\'fa-solid fa-check\\\'></i> Copied!'; setTimeout(()=>this.innerHTML='<i class=\\\'fa-regular fa-copy\\\'></i> Copy', 1500);"><i class="fa-regular fa-copy"></i> Copy</button>
+                            <span><span class="material-symbols-outlined" style="color:var(--md-accent);margin-right:6px;" aria-hidden="true">code</span>${esc(lang || "text")}</span>
+                            <button type="button" class="md-copy-code-btn" data-md-copy-code="${encodeURIComponent(text)}"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Copy</button>
                         </div>
                         <pre class="md-code-pre"><code class="hljs language-${esc(lang || "text")}">${highlighted}</code></pre>
                     </div>`;
@@ -503,14 +540,14 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                 // Convert GitHub alert syntax
                 parsed = parsed.replace(/<blockquote>\s*<p>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*<br\s*\/?>([\s\S]*?)<\/blockquote>/gi, (m, type, body) => {
                     const alertType = type.toLowerCase();
-                    return `<div class="md-alert md-alert-${alertType}"><div class="md-alert-title"><i class="fa-solid fa-circle-info"></i> ${type.toUpperCase()}</div><div>${body}</div></div>`;
+                    return `<div class="md-alert md-alert-${alertType}"><div class="md-alert-title"><span class="material-symbols-outlined" aria-hidden="true">info</span> ${type.toUpperCase()}</div><div>${body}</div></div>`;
                 });
-                return parsed;
+                return sanitizeHtml(parsed);
             } catch (err) {
                 console.warn('Marked parse failed, using fallback:', err);
             }
         }
-        return fallbackParseMarkdown(md);
+        return sanitizeHtml(fallbackParseMarkdown(md));
     }
 
     async function renderMermaidBlocks(container) {
@@ -565,7 +602,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                     console.warn('Mermaid render error for block', i, err);
                     target.innerHTML = `<div class="md-mermaid-error">
                         <div style="font-weight:700;margin-bottom:4px;display:flex;align-items:center;gap:6px;">
-                            <i class="fa-solid fa-triangle-exclamation"></i> Mermaid Syntax Diagnostic
+                            <span class="material-symbols-outlined" aria-hidden="true">warning</span> Mermaid Syntax Diagnostic
                         </div>
                         <div style="font-size:0.75rem;opacity:0.9;">${esc(err.message || 'Diagram syntax error')}</div>
                         <pre class="md-code-pre" style="margin-top:8px;padding:8px 12px;font-size:0.75rem;background:rgba(0,0,0,0.3);border-radius:6px;"><code>${esc(rawCode)}</code></pre>
@@ -580,8 +617,52 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
     function initMarkdownStudio() {
         const pane = document.getElementById('markdown-draw-pane');
         if (!pane) return;
+        if (pane.dataset.mdInitialized === '1') {
+            renderPreview();
+            return;
+        }
+        pane.dataset.mdInitialized = '1';
         loadFromStorage();
         renderShell(pane);
+        if (window.MantisStudio) {
+            window.MantisStudio.attachWorkspaceControls({
+                toolType: 'markdown',
+                container: pane.querySelector('.md-top-right'),
+                localStorageKey: STORAGE_KEY,
+                getTitle: () => state.title || 'Untitled Markdown Report',
+                getPayload: () => ({ title: state.title, markdown: state.markdown, view: state.view, theme: state.theme, font: state.font }),
+                applyDocument: (doc) => {
+                    const p = doc && doc.payload ? doc.payload : {};
+                    if (doc && doc.title) state.title = doc.title;
+                    if (typeof p.markdown === 'string') state.markdown = p.markdown;
+                    const ti = document.getElementById('md-title-input');
+                    if (ti) ti.value = state.title;
+                    const ed = document.getElementById('md-textarea');
+                    if (ed) ed.value = state.markdown;
+                    saveToStorage(true);
+                    updateLineNumbers();
+                    updateStats();
+                    renderPreview();
+                },
+            });
+        }
+        // Delegated code-block copy handler (replaces unsafe inline onclick)
+        pane.addEventListener('click', (e) => {
+            const btn = e.target.closest('.md-copy-code-btn[data-md-copy-code]');
+            if (!btn) return;
+            const raw = decodeURIComponent(btn.getAttribute('data-md-copy-code') || '');
+            const done = () => {
+                btn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">check</span> Copied!';
+                setTimeout(() => {
+                    btn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Copy';
+                }, 1500);
+            };
+            if (window.MantisStudio) {
+                window.MantisStudio.copyText(raw).then(done);
+            } else if (navigator.clipboard) {
+                navigator.clipboard.writeText(raw).then(done).catch(() => {});
+            }
+        });
         bindEvents(pane);
         updateLineNumbers();
         updateStats();
@@ -598,7 +679,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                 <header class="md-top">
                     <div class="md-top-left">
                         <div class="md-logo" title="MANTIS Markdown Studio">
-                            <i class="fa-brands fa-markdown"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">description</span>
                         </div>
                         <input type="text" class="md-title" id="md-title-input" value="${esc(state.title)}" title="Click to rename document" />
                         <span class="md-status" id="md-status-pill">LIVE BUFFER</span>
@@ -606,36 +687,36 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                     <div class="md-tools">
                         <div class="md-seg" role="tablist" aria-label="Editor View">
                             <button type="button" role="tab" data-md-view="code" class="${state.view === "code" ? "active" : ""}" title="Editor Only">
-                                <i class="fa-solid fa-code"></i><span>Editor</span>
+                                <span class="material-symbols-outlined" aria-hidden="true">code</span><span>Editor</span>
                             </button>
                             <button type="button" role="tab" data-md-view="split" class="${state.view === "split" ? "active" : ""}" title="Side-by-Side Split">
-                                <i class="fa-solid fa-table-columns"></i><span>Split</span>
+                                <span class="material-symbols-outlined" aria-hidden="true">view_column</span><span>Split</span>
                             </button>
                             <button type="button" role="tab" data-md-view="preview" class="${state.view === "preview" ? "active" : ""}" title="Rendered Preview">
-                                <i class="fa-solid fa-eye"></i><span>Preview</span>
+                                <span class="material-symbols-outlined" aria-hidden="true">visibility</span><span>Preview</span>
                             </button>
                         </div>
                     </div>
                     <div class="md-top-right">
                         <button type="button" class="md-tbtn" id="md-btn-presets" title="Browse Documentation Presets">
-                            <i class="fa-solid fa-wand-magic-sparkles" style="color:var(--md-accent);"></i>
+                            <span class="material-symbols-outlined" style="color:var(--md-accent);" aria-hidden="true">auto_awesome</span>
                             <span>Presets</span>
                         </button>
                         <div class="map-pop-wrap">
                             <button type="button" class="md-tbtn" id="md-btn-style-pop" title="Typography & Preview Style">
-                                <i class="fa-solid fa-sliders"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">tune</span>
                                 <span>Style</span>
-                                <i class="fa-solid fa-chevron-down mmd-caret"></i>
+                                <span class="material-symbols-outlined mmd-caret" aria-hidden="true">keyboard_arrow_down</span>
                             </button>
                             <div class="map-pop" id="md-style-pop">
                                 <div class="map-pop-sec">PREVIEW THEME</div>
                                 <div class="md-theme-toggle-pills" id="md-theme-pills">
                                     <button type="button" class="md-theme-pill ${state.theme === 'dark' ? 'active' : ''}" data-theme="dark">
-                                        <i class="fa-solid fa-moon"></i>
+                                        <span class="material-symbols-outlined" aria-hidden="true">dark_mode</span>
                                         <span>Dark</span>
                                     </button>
                                     <button type="button" class="md-theme-pill ${state.theme === 'white' ? 'active' : ''}" data-theme="white">
-                                        <i class="fa-solid fa-sun"></i>
+                                        <span class="material-symbols-outlined" aria-hidden="true">light_mode</span>
                                         <span>White</span>
                                     </button>
                                 </div>
@@ -644,7 +725,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                                     <select id="md-select-font" class="md-style-select">
                                         ${FONTS.map(f => `<option value="${f.id}" ${state.font === f.id ? "selected" : ""}>${f.label}</option>`).join("")}
                                     </select>
-                                    <i class="fa-solid fa-chevron-down md-select-chevron"></i>
+                                    <span class="material-symbols-outlined md-select-chevron" aria-hidden="true">keyboard_arrow_down</span>
                                 </div>
                                 <div class="map-pop-sec" style="margin-top:10px;">SCROLL BEHAVIOR</div>
                                 <label class="md-toggle-item">
@@ -655,31 +736,31 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                         </div>
                         <div class="map-pop-wrap">
                             <button type="button" class="md-tbtn md-primary" id="md-btn-export-pop">
-                                <i class="fa-solid fa-arrow-down-to-bracket"></i>
+                                <span class="material-symbols-outlined" aria-hidden="true">download</span>
                                 <span>Export</span>
-                                <i class="fa-solid fa-chevron-down mmd-caret"></i>
+                                <span class="material-symbols-outlined mmd-caret" aria-hidden="true">keyboard_arrow_down</span>
                             </button>
                             <div class="map-pop" id="md-export-pop">
                                 <div class="map-pop-sec">DOCUMENT & PDF</div>
                                 <button type="button" class="map-pop-item" id="md-export-pdf">
-                                    <i class="fa-solid fa-file-pdf" style="color:#f87171;"></i>Print / Save as PDF
+                                    <span class="material-symbols-outlined" style="color:#f87171;" aria-hidden="true">picture_as_pdf</span>Print / Save as PDF
                                 </button>
                                 <button type="button" class="map-pop-item" id="md-export-md">
-                                    <i class="fa-brands fa-markdown" style="color:#ffcc00;"></i>Download Markdown (.md)
+                                    <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">description</span>Download Markdown (.md)
                                 </button>
                                 <button type="button" class="map-pop-item" id="md-export-html">
-                                    <i class="fa-solid fa-file-code" style="color:#10b981;"></i>Download HTML (.html)
+                                    <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">code</span>Download HTML (.html)
                                 </button>
                                 <div class="map-pop-sec" style="margin-top:6px;">CLIPBOARD</div>
                                 <button type="button" class="map-pop-item" id="md-copy-md">
-                                    <i class="fa-solid fa-copy" style="color:#ffcc00;"></i>Copy Markdown Text
+                                    <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">content_copy</span>Copy Markdown Text
                                 </button>
                                 <button type="button" class="map-pop-item" id="md-copy-html">
-                                    <i class="fa-solid fa-code" style="color:#fbbf24;"></i>Copy Rendered HTML
+                                    <span class="material-symbols-outlined" style="color:#fbbf24;" aria-hidden="true">code</span>Copy Rendered HTML
                                 </button>
                                 <div class="map-pop-sec" style="margin-top:6px;">IMPORT</div>
                                 <button type="button" class="map-pop-item" id="md-import-file-btn">
-                                    <i class="fa-solid fa-folder-open" style="color:#94a3b8;"></i>Open .md File...
+                                    <span class="material-symbols-outlined" style="color:#94a3b8;" aria-hidden="true">folder_open</span>Open .md File...
                                 </button>
                             </div>
                         </div>
@@ -687,34 +768,34 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                     </div>
                 </header>
                 <div class="md-format-bar">
-                    <button type="button" class="md-fbtn" data-action="h1" title="Heading 1 (#)"><i class="fa-solid fa-heading"></i><sub style="font-size:9px;">1</sub></button>
-                    <button type="button" class="md-fbtn" data-action="h2" title="Heading 2 (##)"><i class="fa-solid fa-heading"></i><sub style="font-size:9px;">2</sub></button>
-                    <button type="button" class="md-fbtn" data-action="h3" title="Heading 3 (###)"><i class="fa-solid fa-heading"></i><sub style="font-size:9px;">3</sub></button>
+                    <button type="button" class="md-fbtn" data-action="h1" title="Heading 1 (#)"><span class="material-symbols-outlined" aria-hidden="true">title</span><sub style="font-size:9px;">1</sub></button>
+                    <button type="button" class="md-fbtn" data-action="h2" title="Heading 2 (##)"><span class="material-symbols-outlined" aria-hidden="true">title</span><sub style="font-size:9px;">2</sub></button>
+                    <button type="button" class="md-fbtn" data-action="h3" title="Heading 3 (###)"><span class="material-symbols-outlined" aria-hidden="true">title</span><sub style="font-size:9px;">3</sub></button>
                     <span class="md-fsep"></span>
-                    <button type="button" class="md-fbtn" data-action="bold" title="Bold (Ctrl+B)"><i class="fa-solid fa-bold"></i></button>
-                    <button type="button" class="md-fbtn" data-action="italic" title="Italic (Ctrl+I)"><i class="fa-solid fa-italic"></i></button>
-                    <button type="button" class="md-fbtn" data-action="strike" title="Strikethrough (~~)"><i class="fa-solid fa-strikethrough"></i></button>
+                    <button type="button" class="md-fbtn" data-action="bold" title="Bold (Ctrl+B)"><span class="material-symbols-outlined" aria-hidden="true">format_bold</span></button>
+                    <button type="button" class="md-fbtn" data-action="italic" title="Italic (Ctrl+I)"><span class="material-symbols-outlined" aria-hidden="true">format_italic</span></button>
+                    <button type="button" class="md-fbtn" data-action="strike" title="Strikethrough (~~)"><span class="material-symbols-outlined" aria-hidden="true">strikethrough_s</span></button>
                     <span class="md-fsep"></span>
-                    <button type="button" class="md-fbtn" data-action="code-inline" title="Inline Code (\`)"><i class="fa-solid fa-code"></i></button>
-                    <button type="button" class="md-fbtn" data-action="code-block" title="Code Block (\`\`\`)"><i class="fa-solid fa-file-code"></i></button>
-                    <button type="button" class="md-fbtn" data-action="quote" title="Quote (>)"><i class="fa-solid fa-quote-left"></i></button>
+                    <button type="button" class="md-fbtn" data-action="code-inline" title="Inline Code (\`)"><span class="material-symbols-outlined" aria-hidden="true">code</span></button>
+                    <button type="button" class="md-fbtn" data-action="code-block" title="Code Block (\`\`\`)"><span class="material-symbols-outlined" aria-hidden="true">code</span></button>
+                    <button type="button" class="md-fbtn" data-action="quote" title="Quote (>)"><span class="material-symbols-outlined" aria-hidden="true">format_quote</span></button>
                     <span class="md-fsep"></span>
-                    <button type="button" class="md-fbtn" data-action="link" title="Insert Link (Ctrl+K)"><i class="fa-solid fa-link"></i></button>
-                    <button type="button" class="md-fbtn" data-action="image" title="Insert Image (![alt](url))"><i class="fa-regular fa-image"></i></button>
-                    <button type="button" class="md-fbtn" data-action="table" title="Insert Table"><i class="fa-solid fa-table"></i></button>
+                    <button type="button" class="md-fbtn" data-action="link" title="Insert Link (Ctrl+K)"><span class="material-symbols-outlined" aria-hidden="true">link</span></button>
+                    <button type="button" class="md-fbtn" data-action="image" title="Insert Image (![alt](url))"><span class="material-symbols-outlined" aria-hidden="true">image</span></button>
+                    <button type="button" class="md-fbtn" data-action="table" title="Insert Table"><span class="material-symbols-outlined" aria-hidden="true">table</span></button>
                     <span class="md-fsep"></span>
-                    <button type="button" class="md-fbtn" data-action="task" title="Task / Checklist Item (- [ ])"><i class="fa-regular fa-square-check"></i></button>
-                    <button type="button" class="md-fbtn" data-action="ul" title="Bulleted List (-)"><i class="fa-solid fa-list-ul"></i></button>
-                    <button type="button" class="md-fbtn" data-action="ol" title="Numbered List (1.)"><i class="fa-solid fa-list-ol"></i></button>
-                    <button type="button" class="md-fbtn" data-action="hr" title="Horizontal Divider (---)"><i class="fa-solid fa-minus"></i></button>
+                    <button type="button" class="md-fbtn" data-action="task" title="Task / Checklist Item (- [ ])"><span class="material-symbols-outlined" aria-hidden="true">check_box</span></button>
+                    <button type="button" class="md-fbtn" data-action="ul" title="Bulleted List (-)"><span class="material-symbols-outlined" aria-hidden="true">format_list_bulleted</span></button>
+                    <button type="button" class="md-fbtn" data-action="ol" title="Numbered List (1.)"><span class="material-symbols-outlined" aria-hidden="true">format_list_numbered</span></button>
+                    <button type="button" class="md-fbtn" data-action="hr" title="Horizontal Divider (---)"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
                     <span class="md-fsep"></span>
-                    <button type="button" class="md-fbtn" data-action="alert-note" title="Alert Note" style="color:#ffcc00;"><i class="fa-solid fa-circle-info"></i></button>
-                    <button type="button" class="md-fbtn" data-action="alert-warn" title="Alert Warning" style="color:#fbbf24;"><i class="fa-solid fa-triangle-exclamation"></i></button>
+                    <button type="button" class="md-fbtn" data-action="alert-note" title="Alert Note" style="color:#ffcc00;"><span class="material-symbols-outlined" aria-hidden="true">info</span></button>
+                    <button type="button" class="md-fbtn" data-action="alert-warn" title="Alert Warning" style="color:#fbbf24;"><span class="material-symbols-outlined" aria-hidden="true">warning</span></button>
                 </div>
                 <div class="md-workspace" id="md-workspace">
                     <section class="md-editor" id="md-editor-panel" style="--md-split:${state.split}%;">
                         <div class="md-editor-header">
-                            <span><i class="fa-solid fa-terminal" style="color:var(--md-accent);margin-right:6px;"></i>MARKDOWN SOURCE</span>
+                            <span><span class="material-symbols-outlined" style="color:var(--md-accent);margin-right:6px;" aria-hidden="true">terminal</span>MARKDOWN SOURCE</span>
                             <span id="md-editor-cursor-pos">Ln 1, Col 1</span>
                         </div>
                         <div class="md-editor-body">
@@ -725,9 +806,9 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                     <div class="md-divider" id="md-divider" title="Drag to resize editor & preview (Double-click to reset 50/50)"></div>
                     <section class="md-preview ${THEMES.find(t => t.id === state.theme)?.previewClass || "theme-cyber-dark"}" id="md-preview-panel">
                         <div class="md-preview-header">
-                            <span><i class="fa-solid fa-book-open" style="color:var(--md-accent);margin-right:6px;"></i>LIVE DOCUMENT PREVIEW</span>
+                            <span><span class="material-symbols-outlined" style="color:var(--md-accent);margin-right:6px;" aria-hidden="true">menu_book</span>LIVE DOCUMENT PREVIEW</span>
                             <div style="display:flex;align-items:center;gap:10px;">
-                                <button type="button" class="md-copy-code-btn" id="md-btn-copy-preview" title="Copy all rendered preview text to clipboard" style="padding:2px 8px;font-size:0.68rem;"><i class="fa-regular fa-copy"></i> Copy Preview</button>
+                                <button type="button" class="md-copy-code-btn" id="md-btn-copy-preview" title="Copy all rendered preview text to clipboard" style="padding:2px 8px;font-size:0.68rem;"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Copy Preview</button>
                                 <span id="md-preview-stats">READY</span>
                             </div>
                         </div>
@@ -753,13 +834,13 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                     <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:#090e17;">
                         <div>
                             <div style="font-weight:700;font-size:0.95rem;color:#f8fafc;display:flex;align-items:center;gap:8px;">
-                                <i class="fa-solid fa-wand-magic-sparkles" style="color:var(--md-accent);"></i>
+                                <span class="material-symbols-outlined" style="color:var(--md-accent);" aria-hidden="true">auto_awesome</span>
                                 <span>Markdown Presets</span>
                             </div>
                             <div style="font-size:0.75rem;color:#64748b;margin-top:2px;">Cyber Threat Intel, DFIR & Engineering Templates</div>
                         </div>
                         <button type="button" class="dd-close-btn" id="md-btn-close-presets" style="background:none;border:none;color:#94a3b8;font-size:16px;cursor:pointer;">
-                            <i class="fa-solid fa-xmark"></i>
+                            <span class="material-symbols-outlined" aria-hidden="true">close</span>
                         </button>
                     </div>
                     <div style="flex:1;overflow-y:auto;padding:16px;" class="dark-scroll">
@@ -1000,9 +1081,9 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                 try {
                     const text = doc.innerText || doc.textContent || '';
                     await navigator.clipboard.writeText(text);
-                    btnCopyPreview.innerHTML = '<i class="fa-solid fa-check" style="color:#22c55e;"></i> Copied!';
+                    btnCopyPreview.innerHTML = '<span class="material-symbols-outlined" style="color:#22c55e;" aria-hidden="true">check</span> Copied!';
                     setTimeout(() => {
-                        btnCopyPreview.innerHTML = '<i class="fa-regular fa-copy"></i> Copy Preview';
+                        btnCopyPreview.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Copy Preview';
                     }, 1800);
                 } catch (err) {
                     console.warn('Copy preview failed:', err);
@@ -1186,9 +1267,19 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
     function renderPreview() {
         const doc = document.getElementById('md-doc');
         if (!doc) return;
+        const safe = isSanitizerAvailable();
+        ['md-export-pdf', 'md-export-html', 'md-copy-html'].forEach((id) => {
+            const btn = document.getElementById(id);
+            if (btn) {
+                btn.disabled = !safe;
+                btn.title = safe ? '' : 'Disabled: HTML sanitizer (DOMPurify) is unavailable';
+            }
+        });
         const html = renderMarkdownToHtml(state.markdown);
         doc.innerHTML = html;
-        renderMermaidBlocks(doc);
+        if (safe) {
+            renderMermaidBlocks(doc);
+        }
     }
 
     function downloadMarkdownFile() {
@@ -1205,13 +1296,18 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
     }
 
     function exportPdfDocument() {
+        if (!isSanitizerAvailable()) {
+            if (window.MantisStudio) window.MantisStudio.notify('PDF export disabled: HTML sanitizer (DOMPurify) is unavailable.', 'error');
+            return;
+        }
         const doc = document.getElementById('md-doc');
         if (!doc) return;
 
         // Clone doc and remove any copy buttons so they never appear in print/PDF
         const clone = doc.cloneNode(true);
         clone.querySelectorAll('.md-copy-code-btn, button').forEach(b => b.remove());
-        const docHtml = clone.innerHTML;
+        const docHtml = sanitizeHtml(clone.innerHTML);
+        if (docHtml === null) return;
 
         const title = state.title || 'MANTIS Report';
         const printWindow = window.open('', '_blank');
@@ -1224,10 +1320,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
 <head>
 <meta charset="utf-8">
 <title>${esc(title)}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<link href="${new URL("assets/fonts/workspace-fonts.css", document.baseURI).href}" rel="stylesheet">
 <style>
   @page { margin: 20mm 15mm; size: A4; }
   body {
@@ -1298,29 +1391,40 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
     }
 
     function downloadHtmlReport() {
+        if (!isSanitizerAvailable()) {
+            if (window.MantisStudio) window.MantisStudio.notify('HTML export disabled: HTML sanitizer (DOMPurify) is unavailable.', 'error');
+            return;
+        }
         const safeTitle = (state.title || 'document').replace(/[^a-zA-Z0-9_\-\.]/g, '_');
-        const docHtml = document.getElementById('md-doc') ? document.getElementById('md-doc').innerHTML : '';
+        const doc = document.getElementById('md-doc');
+        let docHtml = '';
+        if (doc) {
+            const clone = doc.cloneNode(true);
+            clone.querySelectorAll('.md-copy-code-btn, button').forEach(b => b.remove());
+            docHtml = sanitizeHtml(clone.innerHTML);
+            if (docHtml === null) return;
+        }
+        const isLight = state.theme === 'white';
         const fullHtml = `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <title>${esc(state.title)}</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 <style>
-  body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; background: #070b12; color: #e2e8f0; line-height: 1.7; padding: 40px; }
-  .container { max-width: 860px; margin: 0 auto; background: #090e17; padding: 40px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.1); }
-  h1, h2, h3 { color: #f8fafc; font-weight: 700; }
-  h1 { border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 0.3em; }
-  table { width: 100%; border-collapse: collapse; margin: 20px 0; border: 1px solid rgba(255,255,255,0.1); }
-  th, td { padding: 8px 12px; border: 1px solid rgba(255,255,255,0.08); }
-  th { background: rgba(255,255,255,0.05); }
+  body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; background: ${isLight ? '#f8fafc' : '#070b12'}; color: ${isLight ? '#1e293b' : '#e2e8f0'}; line-height: 1.7; padding: 40px; }
+  .container { max-width: 860px; margin: 0 auto; background: ${isLight ? '#ffffff' : '#090e17'}; padding: 40px; border-radius: 12px; border: 1px solid ${isLight ? '#e2e8f0' : 'rgba(255,255,255,0.1)'}; }
+  h1, h2, h3 { color: ${isLight ? '#0f172a' : '#f8fafc'}; font-weight: 700; }
+  h1 { border-bottom: 1px solid ${isLight ? '#e2e8f0' : 'rgba(255,255,255,0.1)'}; padding-bottom: 0.3em; }
+  table { width: 100%; border-collapse: collapse; margin: 20px 0; border: 1px solid ${isLight ? '#cbd5e1' : 'rgba(255,255,255,0.1)'}; }
+  th, td { padding: 8px 12px; border: 1px solid ${isLight ? '#e2e8f0' : 'rgba(255,255,255,0.08)'}; }
+  th { background: ${isLight ? '#f1f5f9' : 'rgba(255,255,255,0.05)'}; }
   code, pre { font-family: 'JetBrains Mono', monospace !important; }
-  code { background: rgba(255,255,255,0.08); color: #ffcc00; padding: 2px 6px; border-radius: 4px; }
-  pre { background: #05080f; padding: 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); overflow-x: auto; }
-  blockquote { border-left: 4px solid #ffcc00; padding: 8px 16px; background: rgba(255,204,0,0.05); }
-  .md-alert { border-left: 4px solid #ffcc00; padding: 12px 16px; border-radius: 8px; background: rgba(255,204,0,0.08); margin: 1em 0; }
-  .md-alert-title { font-weight: 700; color: #ffcc00; margin-bottom: 4px; }
-  a { color: #ffcc00; text-decoration: none; }
+  code { background: ${isLight ? '#f1f5f9' : 'rgba(255,255,255,0.08)'}; color: ${isLight ? '#0f172a' : '#ffcc00'}; padding: 2px 6px; border-radius: 4px; }
+  pre { background: ${isLight ? '#f8fafc' : '#05080f'}; padding: 14px; border-radius: 8px; border: 1px solid ${isLight ? '#e2e8f0' : 'rgba(255,255,255,0.1)'}; overflow-x: auto; }
+  blockquote { border-left: 4px solid ${isLight ? '#0284c7' : '#ffcc00'}; padding: 8px 16px; background: ${isLight ? '#f0f9ff' : 'rgba(255,204,0,0.05)'}; }
+  .md-alert { border-left: 4px solid ${isLight ? '#0284c7' : '#ffcc00'}; padding: 12px 16px; border-radius: 8px; background: ${isLight ? '#f0f9ff' : 'rgba(255,204,0,0.08)'}; margin: 1em 0; }
+  .md-alert-title { font-weight: 700; color: ${isLight ? '#0284c7' : '#ffcc00'}; margin-bottom: 4px; }
+  a { color: ${isLight ? '#0284c7' : '#ffcc00'}; text-decoration: none; }
 </style>
 </head>
 <body>
@@ -1352,9 +1456,15 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
     }
 
     function copyHtml() {
+        if (!isSanitizerAvailable()) {
+            if (window.MantisStudio) window.MantisStudio.notify('HTML copy disabled: HTML sanitizer (DOMPurify) is unavailable.', 'error');
+            return;
+        }
         const doc = document.getElementById('md-doc');
         if (!doc) return;
-        navigator.clipboard.writeText(doc.innerHTML).then(() => {
+        const safeHtml = sanitizeHtml(doc.innerHTML);
+        if (safeHtml === null) return;
+        navigator.clipboard.writeText(safeHtml).then(() => {
             const pill = document.getElementById('md-status-pill');
             if (pill) {
                 const prev = pill.textContent;

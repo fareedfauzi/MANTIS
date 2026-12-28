@@ -30,6 +30,7 @@ from intel_query import (
     normalize_ip,
     normalize_url,
 )
+from ai_provider_normalizers import AI_WITHHELD_NOTE, ai_confirmed, article_for_ai, without_restricted, yara_for_ai
 from misp_query import query_misp_ioc
 from yara_repos import engine_status as yara_engine_status
 from yara_repos import get_rule_source as yara_get_rule_source
@@ -57,7 +58,8 @@ def _ok(tool: str, data: Any, warnings: List[str] = None, evidence: List[Dict[st
         "ok": True,
         "tool": tool,
         "tool_version": TOOL_VERSION,
-        "data": redact(data),
+        # The caller is an AI client, so providers whose terms do not clearly allow this are left out.
+        "data": redact(without_restricted([data])[0]) if without_restricted([data]) else {"withheld": AI_WITHHELD_NOTE},
         "evidence": evidence or [],
         "warnings": warnings or [],
         "errors": [],
@@ -144,7 +146,6 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             keys.get("abusech", ""),
             keys.get("otx", ""),
             tip_key=keys.get("tip", ""),
-            cb_key=keys.get("cyberbriefing", ""),
             rwlive_key=keys.get("ransomware_live", ""),
             triage_key=keys.get("triage", ""),
             ha_key=keys.get("hybrid_analysis", ""),
@@ -157,7 +158,6 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             pulsedive_key=keys.get("pulsedive", ""),
             fofa_key=keys.get("fofa", ""),
             validin_key=keys.get("validin", ""),
-            twitter_key=keys.get("twitter", ""),
             github_key=keys.get("github", ""),
             dnsdumpster_key=keys.get("dnsdumpster", ""),
             leakix_key=keys.get("leakix", ""),
@@ -178,7 +178,6 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             keys.get("abusech", ""),
             keys.get("otx", ""),
             tip_key=keys.get("tip", ""),
-            cb_key=keys.get("cyberbriefing", ""),
             threatbook_key=keys.get("threatbook", ""),
             triage_key=keys.get("triage", ""),
             ha_key=keys.get("hybrid_analysis", ""),
@@ -191,7 +190,6 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             pulsedive_key=keys.get("pulsedive", ""),
             fofa_key=keys.get("fofa", ""),
             validin_key=keys.get("validin", ""),
-            twitter_key=keys.get("twitter", ""),
             github_key=keys.get("github", ""),
             abuseipdb_key=keys.get("abuseipdb", ""),
             greynoise_key=keys.get("greynoise", ""),
@@ -213,7 +211,6 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             keys.get("abusech", ""),
             keys.get("otx", ""),
             tip_key=keys.get("tip", ""),
-            cb_key=keys.get("cyberbriefing", ""),
             triage_key=keys.get("triage", ""),
             ha_key=keys.get("hybrid_analysis", ""),
             silentpush_key=keys.get("silentpush", ""),
@@ -238,7 +235,6 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             keys.get("otx", ""),
             triage_key=keys.get("triage", ""),
             tip_key=keys.get("tip", ""),
-            cb_key=keys.get("cyberbriefing", ""),
             ha_key=keys.get("hybrid_analysis", ""),
             malshare_key=keys.get("malshare", ""),
             silentpush_key=keys.get("silentpush", ""),
@@ -247,7 +243,6 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             fofa_key=keys.get("fofa", ""),
             validin_key=keys.get("validin", ""),
             urlscan_key=keys.get("urlscan", ""),
-            twitter_key=keys.get("twitter", ""),
             github_key=keys.get("github", ""),
             misp_url=misp.get("url", ""),
             misp_key=misp.get("key", ""),
@@ -266,7 +261,6 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             tip_key=keys.get("tip", ""),
             malshare_key=keys.get("malshare", ""),
             rwlive_key=keys.get("ransomware_live", ""),
-            cb_key=keys.get("cyberbriefing", ""),
             ha_key=keys.get("hybrid_analysis", ""),
             urlscan_key=keys.get("urlscan", ""),
             silentpush_key=keys.get("silentpush", ""),
@@ -277,7 +271,6 @@ def tool_ioc_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
             pulsedive_key=keys.get("pulsedive", ""),
             fofa_key=keys.get("fofa", ""),
             validin_key=keys.get("validin", ""),
-            twitter_key=keys.get("twitter", ""),
             github_key=keys.get("github", ""),
             dnsdumpster_key=keys.get("dnsdumpster", ""),
             sources=sources,
@@ -318,7 +311,20 @@ def tool_cti_search(args: Dict[str, Any]) -> Dict[str, Any]:
     category = str(args.get("category") or "").strip()
     data = cti_query.query_cti_articles(query, limit=limit, category=category)
     evidence = [{"id": f"mantis:cti:{item.get('id')}", "source": item.get("source", "CTI Articles"), "title": item.get("title", "")} for item in data.get("results", [])[:20]]
-    return _ok("mantis.v1.cti_search", data, evidence=evidence)
+    return _ok("mantis.v1.cti_search", _local_records(article_for_ai(data)), warnings=_article_note(), evidence=evidence)
+
+
+def _article_note() -> List[str]:
+    return [] if ai_confirmed("cti_articles") else ["Article texts are left out until an administrator confirms the terms of the publishers (MANTIS_AI_TERMS_CONFIRMED=cti_articles)."]
+
+
+def _local_records(value: Any) -> Any:
+    """Publishers of articles are no lookup providers, although some have the same name. So _ok gets the name in another field."""
+    if isinstance(value, list):
+        return [_local_records(v) for v in value]
+    if isinstance(value, dict):
+        return {("publisher" if k == "source" else k): _local_records(v) for k, v in value.items()}
+    return value
 
 
 def _html_to_text(value: str) -> str:
@@ -341,16 +347,20 @@ def tool_cti_article_get(args: Dict[str, Any]) -> Dict[str, Any]:
     out["content_text"] = content_text[: max(1000, min(int(args.get("max_content_chars") or 20000), 80000))]
     if not include_html:
         out.pop("content_html", None)
-    return _ok("mantis.v1.cti_article_get", _limit(out), evidence=[{"id": f"mantis:cti:{article_id}", "source": data.get("source", "CTI Articles"), "url": data.get("url", "")}])
+    return _ok("mantis.v1.cti_article_get", _limit(_local_records(article_for_ai(out))), warnings=_article_note(), evidence=[{"id": f"mantis:cti:{article_id}", "source": data.get("source", "CTI Articles"), "url": data.get("url", "")}])
 
 
 def tool_extract_iocs(args: Dict[str, Any]) -> Dict[str, Any]:
     text = str(args.get("text") or "")
     if not text and args.get("article_id"):
-        article = tool_cti_article_get({"article_id": args.get("article_id"), "max_content_chars": MAX_TEXT_CHARS})
-        if not article.get("ok"):
-            return article
-        text = article.get("data", {}).get("content_text", "")
+        # Only the extracted indicators leave this function, not the text.
+        try:
+            article = cti_query.details(int(args.get("article_id")))
+        except (TypeError, ValueError):
+            return _err("mantis.v1.extract_iocs", "article_id must be an integer")
+        if article.get("error"):
+            return _err("mantis.v1.extract_iocs", article["error"])
+        text = _html_to_text(article.get("content_html", ""))
     text = text[:MAX_TEXT_CHARS]
     if not text.strip():
         return _err("mantis.v1.extract_iocs", "text or article_id is required")
@@ -406,7 +416,7 @@ def tool_yara_rule_search(args: Dict[str, Any]) -> Dict[str, Any]:
         for idx, item in enumerate((data.get("items") or data.get("rules") or [])[:20])
         if isinstance(item, dict)
     ]
-    return _ok("mantis.v1.yara_rule_search", data, evidence=evidence)
+    return _ok("mantis.v1.yara_rule_search", yara_for_ai(data), evidence=evidence)
 
 
 def tool_yara_rule_get(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -418,7 +428,7 @@ def tool_yara_rule_get(args: Dict[str, Any]) -> Dict[str, Any]:
     data = yara_get_rule_source(repo, name, namespace)
     if data.get("error"):
         return _err("mantis.v1.yara_rule_get", data.get("error"))
-    return _ok("mantis.v1.yara_rule_get", _limit(data), evidence=[{"id": f"mantis:yara:{repo}:{name}", "source": "YARA", "title": name}])
+    return _ok("mantis.v1.yara_rule_get", _limit(yara_for_ai(data)), evidence=[{"id": f"mantis:yara:{repo}:{name}", "source": "YARA", "title": name}])
 
 
 def tool_similarity_dashboard(args: Dict[str, Any]) -> Dict[str, Any]:

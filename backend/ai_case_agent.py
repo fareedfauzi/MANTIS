@@ -3,7 +3,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from ai_pivot_registry import PIVOT_REGISTRY, get_supported_pivot_types
-from ai_provider_normalizers import classify_noise
+from ai_provider_normalizers import classify_noise, without_restricted
 from ai_service import AIProvider, _settings_raw, get_settings
 
 
@@ -112,6 +112,7 @@ def discover_candidate_pivots(case: Dict[str, Any], max_candidates: int = 5, *, 
     import logging
     from ai_service import _settings_available, parse_structured_json
 
+    case = without_restricted(case)
     settings = _settings_raw(scope_id=scope_id)
     if not _settings_available(settings):
         return _deterministic_candidate_pivots(case, max_candidates=max_candidates)
@@ -276,6 +277,7 @@ def analyze_case_hypotheses(case: Dict[str, Any], *, scope_id: Optional[str] = N
     import logging
     from ai_service import _settings_available, parse_structured_json
 
+    case = without_restricted(case)
     settings = _settings_raw(scope_id=scope_id)
     ai_ready = _settings_available(settings)
     provider = AIProvider(settings) if ai_ready else None
@@ -414,6 +416,7 @@ def plan_agent_next_step(
     """
     from ai_service import _settings_available, parse_structured_json
 
+    case = without_restricted(case)
     settings = _settings_raw(scope_id=scope_id)
     if not _settings_available(settings):
         return {"decision": "stop", "stop_reason": "MANTIS AI is not configured."}

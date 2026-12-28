@@ -18,6 +18,7 @@ Design notes (verified against the official repository, Sep 2026):
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -25,6 +26,8 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 import requests
+
+from local_dataset import dataset
 
 logger = logging.getLogger("mantis.galaxy")
 
@@ -101,6 +104,22 @@ MISP_GALAXY_CATEGORIES: Dict[str, Dict[str, str]] = {
         "file": "tds.json", "label": "TDS",
         "short": "TDS", "group": "malware-tools", "entity": "Malware / Tool",
     },
+    "backdoor": {
+        "file": "backdoor.json", "label": "Backdoor",
+        "short": "Backdoor", "group": "malware-tools", "entity": "Malware / Tool",
+    },
+    "banker": {
+        "file": "banker.json", "label": "Banking Trojan",
+        "short": "Banking Trojan", "group": "malware-tools", "entity": "Malware / Tool",
+    },
+    "stealer": {
+        "file": "stealer.json", "label": "Stealer",
+        "short": "Stealer", "group": "malware-tools", "entity": "Malware / Tool",
+    },
+    "wiper": {
+        "file": "wiper.json", "label": "Wiper",
+        "short": "Wiper", "group": "malware-tools", "entity": "Malware / Tool",
+    },
     # --- Malpedia section ---
     "malpedia-win": {
         "file": "malpedia-win.json", "label": "Malpedia Windows",
@@ -111,8 +130,8 @@ MISP_GALAXY_CATEGORIES: Dict[str, Dict[str, str]] = {
         "short": "Linux", "group": "malware-tools", "entity": "Malware / Tool",
     },
     "malpedia-osx": {
-        "file": "malpedia-osx.json", "label": "Malpedia Macos",
-        "short": "Macos", "group": "malware-tools", "entity": "Malware / Tool",
+        "file": "malpedia-osx.json", "label": "Malpedia macOS",
+        "short": "macOS", "group": "malware-tools", "entity": "Malware / Tool",
     },
     "malpedia-apk": {
         "file": "malpedia-apk.json", "label": "Malpedia Android",
@@ -139,10 +158,6 @@ GALAXY_GROUP_SCOPES = {
 # walks the whole cache dir) but not exposed as UI categories.
 MISP_GALAXY_EXTRA_FILES = [
     "mitre-attack-pattern.json",
-    "backdoor.json",
-    "banker.json",
-    "stealer.json",
-    "wiper.json",
 ]
 
 # NOTE: "malware.json" is intentionally absent: it does not exist in the
@@ -240,6 +255,7 @@ def _load_malpedia_cluster(category: str, refresh: bool) -> Optional[Dict[str, A
                     "uuid": family.get("uuid") or str(uuid.uuid5(uuid.NAMESPACE_URL, details_url)),
                     "description": family.get("description") or "",
                     "meta": {
+                        "common_name": str(family.get("common_name") or "").strip(),
                         "synonyms": [name for name in names if name != family_id],
                         "refs": [details_url, *_as_list(family.get("urls"))],
                     },
@@ -276,22 +292,41 @@ def _load_malpedia_cluster(category: str, refresh: bool) -> Optional[Dict[str, A
         return clusters[category]
 
 
-def load_galaxy(category: str, refresh: bool = False) -> List[Dict[str, Any]]:
+def _file_time(category: str) -> float:
+    try:
+        return os.path.getmtime(os.path.join(DATA_DIR, MISP_GALAXY_CATEGORIES[category]["file"]))
+    except OSError:
+        return 0.0
+
+
+def _still_good(category: str, cached: Optional[Dict[str, Any]], offline: bool) -> bool:
+    """A lookup of IOC Search never downloads, so it keeps an old copy until the file on disk is newer."""
+    if not cached:
+        return False
+    loaded = cached.get("loaded_at", 0)
+    return _file_time(category) <= loaded if offline else (time.time() - loaded) < CACHE_TTL_SECONDS
+
+
+def load_galaxy(category: str, refresh: bool = False, offline: bool = False) -> List[Dict[str, Any]]:
     """Return raw ``values`` entries for a category (local cache first).
 
     Prefers the on-disk cache and fetches from the category's upstream source
-    on a cache miss or explicit refresh.
+    on a cache miss or explicit refresh. With ``offline`` it never fetches, also
+    when nothing is stored, and does not remember that nothing was there.
     Never raises: returns [] when unavailable.
     """
     if category not in MISP_GALAXY_CATEGORIES:
         return []
     filename = MISP_GALAXY_CATEGORIES[category]["file"]
-    now = time.time()
     with _cache_lock:
         cached = _galaxy_cache.get(category)
-        if cached and not refresh and (now - cached.get("loaded_at", 0)) < CACHE_TTL_SECONDS:
-            return cached["values"]
-    if category in MALPEDIA_CATEGORIES:
+    if not refresh and _still_good(category, cached, offline):
+        return cached["values"]
+    if offline:
+        data = _read_local_file(filename)
+        if data is None:
+            return cached["values"] if cached else []
+    elif category in MALPEDIA_CATEGORIES:
         data = _load_malpedia_cluster(category, refresh)
     else:
         data = None if refresh else _read_local_file(filename)
@@ -313,23 +348,63 @@ def load_galaxy(category: str, refresh: bool = False) -> List[Dict[str, Any]]:
 
 def normalized_galaxy(category: str) -> List[Dict[str, Any]]:
     """Return normalized records for a category, cached alongside raw values."""
+    return [dict(v) for v in _normalized(category)["values"]]
+
+
+def _normalized(category: str, offline: bool = False) -> Dict[str, Any]:
+    """Shared records of a category with the text to search in, one for each record. Callers copy what they change."""
     if category not in MISP_GALAXY_CATEGORIES:
-        return []
-    now = time.time()
+        return {"values": [], "haystacks": []}
     with _cache_lock:
         cached = _galaxy_normalized_cache.get(category)
-        if cached and (now - cached.get("loaded_at", 0)) < CACHE_TTL_SECONDS:
-            return [dict(v) for v in cached["values"]]
-    values = load_galaxy(category)
+    if _still_good(category, cached, offline):
+        return cached
+    values = load_galaxy(category, offline=offline)
     normalized = []
     for item in values:
         n = normalize_entry(category, item)
         if n:
             normalized.append(n)
+    haystacks = [" ".join([
+        n.get("description", ""),
+        " ".join(n.get("country", [])),
+        " ".join(str(v) for vals in n.get("external_ids", {}).values() for v in vals),
+        " ".join(str(v) for v in n.get("meta", {}).values() if isinstance(v, (str, int))),
+    ]).lower() for n in normalized]
+    record = {"values": normalized, "haystacks": haystacks, "loaded_at": time.time()}
     with _cache_lock:
-        if category not in MALPEDIA_CATEGORIES or category in _galaxy_cache:
-            _galaxy_normalized_cache[category] = {"values": normalized, "loaded_at": time.time()}
-    return [dict(v) for v in normalized]
+        if category in _galaxy_cache or category not in MALPEDIA_CATEGORIES and not offline:
+            _galaxy_normalized_cache[category] = record
+    return record
+
+
+_by_uuid: Dict[str, Any] = {"stamp": None, "names": {}}
+
+
+def _uuid_names() -> Dict[str, Dict[str, str]]:
+    """Name and category of every stored record by UUID, so that a stored relationship can be read."""
+    records = {category: _normalized(category, offline=True) for category in MISP_GALAXY_CATEGORIES}
+    stamp = tuple(r.get("loaded_at", 0) for r in records.values())
+    if _by_uuid["stamp"] != stamp:
+        names: Dict[str, Dict[str, str]] = {}
+        for category, record in records.items():
+            for entry in record["values"]:
+                if entry.get("uuid"):
+                    names.setdefault(entry["uuid"].lower(), {"name": entry["name"], "category": category, "group": entry["group"], "label": entry["galaxy_label"]})
+        _by_uuid.update(stamp=stamp, names=names)
+    return _by_uuid["names"]
+
+
+STALE_HOURS = 14 * 24
+
+
+def galaxy_dataset(categories: List[str]) -> Dict[str, Any]:
+    """Which of these catalogs are stored, and how old they are."""
+    times = {c: _file_time(c) for c in categories}
+    stored = [t for t in times.values() if t]
+    records = sum(len(_normalized(c, offline=True)["values"]) for c in categories)
+    missing = [MISP_GALAXY_CATEGORIES[c]["label"] for c, t in times.items() if not t]
+    return dataset(min(stored, default=0), records, STALE_HOURS, state="partial" if missing and stored else "", catalogs=len(categories), catalogs_stored=len(stored), missing=missing)
 
 
 def refresh_galaxy(category: str) -> bool:
@@ -349,6 +424,12 @@ def refresh_galaxy(category: str) -> bool:
         _galaxy_cache[category] = {"values": values, "loaded_at": time.time()}
         _galaxy_normalized_cache.pop(category, None)
     return True
+
+
+def cache_stamp(category: str) -> float:
+    """Load time of a category, so derived indexes know when to rebuild."""
+    with _cache_lock:
+        return (_galaxy_cache.get(category) or {}).get("loaded_at", 0)
 
 
 def clear_galaxy_cache() -> None:
@@ -466,6 +547,10 @@ MATCH_LABELS = {
 }
 
 
+def _squashed(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text.lower())
+
+
 def _rank_entry(name: str, aliases: List[str], text: str, uuid: str, query: str):
     q = query.lower()
     nl = name.lower()
@@ -476,6 +561,14 @@ def _rank_entry(name: str, aliases: List[str], text: str, uuid: str, query: str)
     for a in aliases:
         if q == a.lower():
             return 2, a
+    # "cobalt-strike" and "Cobalt Strike" are the same words. Similar names stay different.
+    plain = _squashed(q)
+    if len(plain) > 3:
+        if plain == _squashed(name):
+            return 1, name
+        for a in aliases:
+            if plain == _squashed(a):
+                return 2, a
     if nl.startswith(q):
         return 3, name
     for a in aliases:
@@ -505,10 +598,11 @@ def _clamp_offset(offset: int) -> int:
         return 0
 
 
-def _match_galaxy(category: str, q: str) -> List[Dict[str, Any]]:
+def _match_galaxy(category: str, q: str, offline: bool = False) -> List[Dict[str, Any]]:
     """Full ranked match list for one Galaxy (no slicing)."""
-    normalized = normalized_galaxy(category)
+    record = _normalized(category, offline)
     if not q:
+        normalized = [dict(v) for v in record["values"]]
         normalized.sort(key=lambda e: e["name"].lower())
         for n in normalized:
             n["match_rank"] = 8
@@ -517,13 +611,7 @@ def _match_galaxy(category: str, q: str) -> List[Dict[str, Any]]:
         return normalized
     scored = []
     seen: set = set()
-    for n in normalized:
-        haystack = " ".join([
-            n.get("description", ""),
-            " ".join(n.get("country", [])),
-            " ".join(str(v) for vals in n.get("external_ids", {}).values() for v in vals),
-            " ".join(str(v) for v in n.get("meta", {}).values() if isinstance(v, (str, int))),
-        ]).lower()
+    for n, haystack in zip(record["values"], record["haystacks"]):
         rank = _rank_entry(n["name"], n.get("aliases", []), haystack, n.get("uuid", ""), q)
         if rank is not None:
             dup_key = (n.get("uuid", ""), n["name"].lower())
@@ -531,6 +619,7 @@ def _match_galaxy(category: str, q: str) -> List[Dict[str, Any]]:
                 continue  # exact duplicate within the same Galaxy
             seen.add(dup_key)
             rank_no, matched_value = rank
+            n = dict(n)
             n["match_rank"] = rank_no
             n["matched_on"] = MATCH_LABELS[rank_no]
             n["matched_value"] = matched_value
@@ -539,7 +628,7 @@ def _match_galaxy(category: str, q: str) -> List[Dict[str, Any]]:
     return scored
 
 
-def search_galaxy(category: str, query: str, limit: int = 100, offset: int = 0) -> Dict[str, Any]:
+def search_galaxy(category: str, query: str, limit: int = 100, offset: int = 0, offline: bool = False) -> Dict[str, Any]:
     """Search one Galaxy. Empty query browses (name-sorted, capped)."""
     if category not in MISP_GALAXY_CATEGORIES:
         return {"category": category, "query": query, "total": 0, "results": [],
@@ -547,8 +636,8 @@ def search_galaxy(category: str, query: str, limit: int = 100, offset: int = 0) 
     limit = _clamp_limit(limit)
     offset = _clamp_offset(offset)
     q = (query or "").strip()
-    scored = _match_galaxy(category, q)
-    if category in MALPEDIA_CATEGORIES and not scored:
+    scored = _match_galaxy(category, q, offline)
+    if category in MALPEDIA_CATEGORIES and not scored and not offline:
         with _cache_lock:
             cached = _galaxy_cache.get(category)
             if not cached or time.time() - cached["loaded_at"] >= CACHE_TTL_SECONDS:
@@ -560,7 +649,7 @@ def search_galaxy(category: str, query: str, limit: int = 100, offset: int = 0) 
 
 
 def search_multiple_galaxies(categories: List[str], query: str,
-                             limit: int = 100, offset: int = 0) -> Dict[str, Any]:
+                             limit: int = 100, offset: int = 0, offline: bool = False) -> Dict[str, Any]:
     """Search several Galaxies. Records stay independent per source Galaxy.
 
     Only exact duplicates from the SAME galaxy+UUID are collapsed. When one
@@ -574,7 +663,7 @@ def search_multiple_galaxies(categories: List[str], query: str,
     merged: List[Dict[str, Any]] = []
     seen: set = set()
     for cat in valid:
-        for n in _match_galaxy(cat, q):
+        for n in _match_galaxy(cat, q, offline):
             key = (cat, n.get("uuid", ""), n.get("name", "").lower())
             if key in seen:
                 continue  # exact duplicate from the same Galaxy
@@ -589,10 +678,30 @@ def search_multiple_galaxies(categories: List[str], query: str,
         n["possible_related"] = bool(others)
         if others:
             n["related_galaxies"] = others
-    merged.sort(key=lambda e: (e.get("match_rank", 8), e["name"].lower()))
+    merged.sort(key=lambda e: (e.get("match_rank", 8), e["name"].lower(), e["category"]))
     return {"query": (query or "").strip(), "categories": valid,
             "total": len(merged), "limit": limit, "offset": offset,
             "results": merged[offset:offset + limit]}
+
+
+def lookup_scope(scope: str, query: str, limit: int = 200) -> Dict[str, Any]:
+    """Search for IOC Search. It reads only stored catalogs, also when none was ever downloaded."""
+    categories = categories_for_scope(scope) or []
+    if not (query or "").strip():
+        return {"query": "", "scope": scope, "total": 0, "results": [], "dataset": galaxy_dataset(categories)}
+    out = search_multiple_galaxies(categories, query, limit=limit, offline=True)
+    names = _uuid_names()
+    for entry in out["results"]:
+        # A UUID identifies one record. Without a stored record the relationship keeps its number only.
+        related, known = entry.get("related") or [], []
+        for r in related:
+            target = names.get(str(r["dest-uuid"]).lower())
+            if target:
+                known.append({**target, "uuid": r["dest-uuid"], "type": r["type"], "tags": r["tags"][:5]})
+        entry["relationships"] = known[:100]
+        entry["relationships_total"], entry["relationships_unresolved"] = len(related), len(related) - len(known)
+        entry.pop("related", None)
+    return {**out, "scope": scope, "dataset": galaxy_dataset(categories)}
 
 
 def search_scope(scope: str, query: str, limit: int = 100, offset: int = 0) -> Dict[str, Any]:

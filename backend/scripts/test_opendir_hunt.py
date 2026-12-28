@@ -4,7 +4,6 @@ Run:  cd backend && python3 -m unittest scripts.test_opendir_hunt -v
 The end-to-end crawl uses a local http.server on 127.0.0.1 with the test-only
 allow_private seam; production code paths keep private addresses blocked.
 """
-import datetime as dt
 import http.server
 import os
 import socketserver
@@ -12,15 +11,24 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
 
 BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BACKEND)
 _TMP = tempfile.mkdtemp(prefix="opendir-test-")
 os.environ["MANTIS_OPENDIR_DB"] = os.path.join(_TMP, "opendir.db")
-os.environ.setdefault("MANTIS_OPENDIR_WATCH", "0")
 
 import opendir_hunt as od  # noqa: E402
+
+_LIVE = od.DB_PATH
+
+
+def setUpModule():
+    """Another test file can import the module first, so the variable alone does not protect the real database."""
+    od.DB_PATH, od._db_ready = os.path.join(_TMP, "opendir.db"), False
+
+
+def tearDownModule():
+    od.DB_PATH, od._db_ready = _LIVE, False
 
 APACHE_PAGE = """<html><head><title>Index of /pub</title></head><body><h1>Index of /pub</h1>
 <table><tr><th><a href="?C=N;O=D">Name</a></th><th><a href="?C=M;O=A">Last modified</a></th></tr>
@@ -99,136 +107,37 @@ class TestDetection(unittest.TestCase):
         self.assertEqual(od.parse_size("2024-03-02 11:00 12,345"), 12345)
 
 
-class TestScoring(unittest.TestCase):
-    def test_explainable_reasons_and_threshold(self):
-        files = [{"name": "loader.exe", "is_dir": False}, {"name": "run.ps1", "is_dir": False},
-                 {"name": "c.json", "is_dir": False}]
-        s = od.score_directory(files, "tools")
-        rules = {r["rule"] for r in s["reasons"]}
-        self.assertIn("suspicious_filename", rules)
-        self.assertIn("executable_and_script", rules)
-        self.assertIn("executable_and_config", rules)
-        self.assertEqual(s["score"], sum(r["points"] for r in s["reasons"]))
-        self.assertEqual(s["classification"], "medium")
+class TestProviderQueries(unittest.TestCase):
+    """BUG-32: a global hunt without a text sent an empty search. The built-in patterns are used instead."""
 
-    def test_score_capped_and_high(self):
-        files = [{"name": "stealer.exe", "is_dir": False, "modified_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
-                 {"name": "payload.ps1", "is_dir": False}, {"name": "loader.dll", "is_dir": False},
-                 {"name": "backup.zip", "is_dir": False}, {"name": "x.json", "is_dir": False}]
-        s = od.score_directory(files, "stealer_drop")
-        self.assertLessEqual(s["score"], 100)
-        self.assertEqual(s["classification"], "high")
+    def test_built_in_patterns_are_one_search_where_the_syntax_has_or(self):
+        self.assertEqual(od.provider_queries("fofa", "global"), ['title="Index of /" || title="Directory listing for /" || body="Parent Directory"'])
+        self.assertEqual(len(od.provider_queries("zoomeye", "global")), 1)
+        censys, = od.provider_queries("censys", "global")
+        self.assertIn('host.services.endpoints.http.html_title: "Index of /" or ', censys)
+        self.assertEqual(od.provider_queries("shodan", "global"), ['http.title:"Index of /"', 'http.title:"Directory listing for /"', 'http.html:"Parent Directory"'])
 
-    def test_directories_are_not_counted_as_files(self):
-        s = od.score_directory([{"name": "loader.exe", "is_dir": True}], "x")
-        self.assertEqual(s["counts"]["files"], 0)
-        self.assertEqual(s["score"], 0)
+    def test_text_of_a_global_hunt_is_sent_unchanged(self):
+        self.assertEqual(od.provider_queries("shodan", "global", 'http.title:"x"'), ['http.title:"x"'])
 
+    def test_keyword_is_searched_on_listing_pages_and_quoted(self):
+        self.assertEqual(od.provider_queries("fofa", "keyword", 'a" || ip="1'), ['title="Index of /" && body="a\\" || ip=\\"1"'])
+        self.assertEqual(od.provider_queries("shodan", "keyword", "tool.zip"), ['http.title:"Index of /" http.html:"tool.zip"'])
 
-class TestProviders(unittest.TestCase):
-    def test_fofa_does_not_request_restricted_timestamp_field(self):
-        class Resp:
-            status_code = 200
+    def test_country_reaches_every_provider(self):
+        for name in od.PROVIDERS:
+            for text in od.provider_queries(name, "global", "", "DE"):
+                self.assertIn("DE", text)
+        self.assertEqual(od.provider_queries("fofa", "global", 'a="1" || b="2"', "DE"), ['(a="1" || b="2") && country="DE"'])
 
-            def json(self):
-                return {"error": False, "results": [], "fields": ["link", "host", "ip", "port", "protocol", "title", "country"]}
-
-        with patch.object(od.requests, "request", return_value=Resp()) as request:
-            self.assertEqual(od.FofaAdapter(api_key="test-key").search("title_index_of")["results"], [])
-        self.assertNotIn("lastupdatetime", request.call_args.kwargs["params"]["fields"])
-
-    def test_403_reports_permission_error_instead_of_invalid_key(self):
-        class Resp:
-            status_code = 403
-            text = '{"message":"Access denied for this plan"}'
-
-            def json(self):
-                return {"message": "Access denied for this plan"}
-
-        with patch.object(od.requests, "request", return_value=Resp()):
-            out = od.run_provider_search("zoomeye", "title_index_of", api_key="test-key")
-        self.assertEqual(out["error_kind"], "http_error")
-        self.assertIn("Access denied for this plan", out["error"])
-
-    def test_fofa_and_shodan_syntax(self):
-        self.assertEqual(od._fofa_expr("title_index_of"), 'title="Index of /"')
-        self.assertIn('&&', od._fofa_expr("body_name_and_modified"))
-        self.assertEqual(od._shodan_expr("title_index_of"), 'http.title:"Index of /"')
-        self.assertIn('http.html:"Parent Directory"', od._shodan_expr("body_parent_directory"))
-
-    def test_censys_syntax_uses_v3_fields(self):
-        self.assertEqual(od._censys_expr("title_index_of"), 'services.http.response.html_title: "Index of /"')
-
-    def test_zoomeye_refuses_boolean_combo_rather_than_guess(self):
-        self.assertIsNone(od._zoomeye_expr("body_name_and_modified"))
-        with self.assertRaises(od.ProviderError) as ctx:
-            od.ZoomEyeAdapter(api_key="k").translate_query("body_name_and_modified")
-        self.assertEqual(ctx.exception.kind, "unsupported_query")
-
-    def test_missing_key_is_reported_not_raised(self):
-        for k in ("FOFA_API_KEY", "MANTIS_FOFA_KEY", "IOCINTEL_FOFA_KEY", "FOFA_KEY"):
-            os.environ.pop(k, None)
-        out = od.run_provider_search("fofa", "title_index_of", api_key="")
-        self.assertFalse(out["ok"])
-        self.assertEqual(out["error_kind"], "missing_key")
-
-    def test_censys_requires_org_id(self):
-        os.environ.pop("CENSYS_ORG_ID", None)
-        os.environ.pop("CENSYS_ORGANIZATION_ID", None)
-        out = od.run_provider_search("censys", "title_index_of", api_key="pat")
-        self.assertEqual(out["error_kind"], "missing_config")
+    def test_empty_search_and_unknown_provider_send_nothing(self):
+        self.assertEqual(od.run_provider_search("shodan", " ", "k")["error_kind"], "unsupported_query")
+        self.assertEqual(od.run_provider_search("other", "x", "k")["error_kind"], "missing_config")
 
     def test_provider_status_never_returns_key(self):
         st = od.provider_status({"shodan": "SECRET-VALUE-123"})
         self.assertTrue(any(p["provider"] == "shodan" and p["configured"] for p in st))
         self.assertNotIn("SECRET-VALUE-123", repr(st))
-
-
-class TestGlobalDiscoveryPatterns(unittest.TestCase):
-    """BUG-32: a global hunt with no query sent an empty provider query, so
-    Shodan answered HTTP 400 "Empty search query" and the job found nothing,
-    although the UI promises built-in open-directory patterns."""
-
-    def test_global_without_query_expands_to_builtin_patterns(self):
-        self.assertEqual(od._discovery_patterns("global", ""), list(od.GLOBAL_PATTERNS))
-        self.assertEqual(od._discovery_patterns("global", "   "), list(od.GLOBAL_PATTERNS))
-
-    def test_explicit_query_is_used_verbatim(self):
-        self.assertEqual(od._discovery_patterns("global", "http.title:\"hacked\""), ['http.title:"hacked"'])
-
-    def test_every_global_pattern_is_a_known_neutral_pattern(self):
-        self.assertTrue(od.GLOBAL_PATTERNS)
-        for pattern in od.GLOBAL_PATTERNS:
-            self.assertIn(pattern, od.NEUTRAL_PATTERNS)
-            self.assertTrue(od._fofa_expr(pattern))
-            self.assertTrue(od._shodan_expr(pattern))
-            self.assertTrue(od._censys_expr(pattern))
-
-    def test_shodan_rejects_an_empty_expression_before_the_request(self):
-        with self.assertRaises(od.ProviderError) as ctx:
-            od.ShodanAdapter(api_key="k").search("")
-        self.assertEqual(ctx.exception.kind, "invalid_query")
-
-    def test_provider_error_body_is_surfaced(self):
-        class Resp:
-            status_code = 400
-            text = '{"error": "Empty search query"}'
-
-            def json(self):
-                return {"error": "Empty search query"}
-
-        detail = od._error_detail(Resp())
-        self.assertIn("Empty search query", detail)
-
-        class Plain:
-            status_code = 500
-            text = "upstream exploded\nsecond line"
-
-            def json(self):
-                raise ValueError("not json")
-
-        self.assertIn("upstream exploded", od._error_detail(Plain()))
-        self.assertNotIn("\n", od._error_detail(Plain()))
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):
@@ -349,7 +258,7 @@ class TestEndToEnd(unittest.TestCase):
             conn.commit()
             row = conn.execute("SELECT * FROM opendir_directories WHERE url=?", (url,)).fetchone()
             self.assertEqual(row["status"], od.STATUS_VERIFIED)
-            self.assertGreater(row["interest_score"], 0)
+            self.assertTrue(row["ip"])
             self.assertTrue(conn.execute("SELECT 1 FROM opendir_files WHERE name='loader.exe' AND removed_at IS NULL").fetchone())
             # Second scan where loader.exe disappears -> marked removed, not deleted.
             os.remove(os.path.join(self.srv.root, "pub", "loader.exe"))
@@ -367,6 +276,8 @@ class TestEndToEnd(unittest.TestCase):
             od.create_job("targeted", "file:///etc/", [], {}, "u1")
         with self.assertRaises(ValueError):
             od.create_job("global", "x", ["nope"], {}, "u1")
+        with self.assertRaisesRegex(ValueError, "Confirm"):
+            od.create_job("targeted", "http://203.0.113.5/", [], {}, "u1")
 
 
 class TestWatchDiff(unittest.TestCase):
@@ -399,7 +310,7 @@ class TestMigrationIdempotent(unittest.TestCase):
         conn = od.db()
         v = [r["version"] for r in conn.execute("SELECT version FROM opendir_schema_migrations ORDER BY version")]
         conn.close()
-        self.assertEqual(v, [1, 2])
+        self.assertEqual(v, [1, 2, 3])
 
 
 if __name__ == "__main__":

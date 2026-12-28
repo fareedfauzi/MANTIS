@@ -9,11 +9,11 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("MANTIS_DATA_DIR", tempfile.mkdtemp())
-os.environ.setdefault("MANTIS_OPENDIR_WATCH", "0")
 
 
 class TestSigmaConditionSandbox(unittest.TestCase):
@@ -267,7 +267,8 @@ class TestTgSchemaBootstrap(unittest.TestCase):
                 self.assertEqual(tg_intel._job_token("nope"), "")
                 self.assertIsNone(tg_intel._get_bot("nope"))
                 out = tg_intel.stop_bot("nope", paused=True)
-                self.assertIn("stopped", out)
+                # An unknown target is no success. The check of the owner needs this answer too.
+                self.assertEqual(out, {"error": "Target not found"})
                 tg_intel.prune_old_messages(90)
             finally:
                 tg_intel.TG_DB_PATH = original
@@ -439,8 +440,11 @@ class TestOutboundTimeoutDefault(unittest.TestCase):
         self.mod = http_defaults
         self.saved = {k: os.environ.pop(k, None) for k in ("MANTIS_HTTP_DEFAULTS", "MANTIS_HTTP_TIMEOUT")}
         self.mod.uninstall()
+        self.original = None
 
     def tearDown(self):
+        if self.original:  # otherwise uninstall() would leave the recorder in requests for all later tests
+            self.mod._ORIGINAL_SEND = self.original
         self.mod.uninstall()
         for key, value in self.saved.items():
             os.environ.pop(key, None)
@@ -452,7 +456,7 @@ class TestOutboundTimeoutDefault(unittest.TestCase):
         import requests
         self.assertTrue(self.mod.install())
         seen = {}
-        original = self.mod._ORIGINAL_SEND
+        self.original = self.mod._ORIGINAL_SEND
         self.mod._ORIGINAL_SEND = lambda sess, req, **kw: seen.update(kw) or "sent"
         return requests, seen
 
@@ -482,14 +486,18 @@ class TestCryptoPageFanOut(TestInfrastructurePageFanOut.__bases__[0]):
     """BUG-26: the crypto page made up to 100 remote detail calls serially."""
 
     def setUp(self):
-        import ransomware_monitor
-        self.mod = ransomware_monitor
-        self._ransomlook = ransomware_monitor._ransomlook
+        # The page moved to ransomware_intel, which keeps every answer and asks for eight groups at a time.
+        import ransomware_intel
+        self.mod = ransomware_intel
         self.calls = []
+        for name, value in {"_saved": lambda *a: (None, ""), "_keep": lambda *a: "2026-12-20T00:00:00Z", "_own_wallets": lambda: []}.items():
+            patcher = unittest.mock.patch.object(ransomware_intel, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def tearDown(self):
-        self.mod._ransomlook = self._ransomlook
-        os.environ.pop("MANTIS_CRYPTO_PAGE_BUDGET_S", None)
+    def _built(self, upstream):
+        with unittest.mock.patch.object(self.mod, "_request", lambda base, path, **kw: upstream(path)):
+            return self.mod._build_wallets(False)
 
     def test_slow_upstream_is_bounded_by_the_budget(self):
         def _ransomlook(path, params=None, ttl=600):
@@ -501,14 +509,12 @@ class TestCryptoPageFanOut(TestInfrastructurePageFanOut.__bases__[0]):
                 return {"by_chain": {"btc": [{"address": "bc1x", "tx_count": 1}]}}
             return [{"name": f"g{i}"} for i in range(40)]
 
-        self.mod._ransomlook = _ransomlook
-        os.environ["MANTIS_CRYPTO_PAGE_BUDGET_S"] = "4"
         started = time.monotonic()
-        out = self.mod.crypto_page({})
+        out = self._built(_ransomlook)
         elapsed = time.monotonic() - started
-        self.assertIn("crypto_addresses", out)
-        self.assertLess(elapsed, 20, f"crypto page ran {elapsed:.1f}s despite a 4s budget")
-        self.assertGreater(len(self.calls), 1, "detail requests should run in parallel")
+        self.assertEqual(out["groups"], 40)
+        self.assertLess(elapsed, 8, f"40 groups of 0.4 s took {elapsed:.1f}s, so they were not read in parallel")
+        self.assertEqual(len(self.calls), 40, "each group is asked once")
 
     def test_rows_keep_their_shape(self):
         def _ransomlook(path, params=None, ttl=600):
@@ -516,10 +522,8 @@ class TestCryptoPageFanOut(TestInfrastructurePageFanOut.__bases__[0]):
                 return {"by_chain": {"btc": [{"address": "bc1x", "tx_count": 3}]}}
             return [{"name": "lockbit"}]
 
-        self.mod._ransomlook = _ransomlook
-        out = self.mod.crypto_page({})
-        self.assertEqual(out["crypto_addresses"][0]["currency"], "btc")
-        self.assertEqual(out["crypto_addresses"][0]["group"], "lockbit")
+        row, = self._built(_ransomlook)["wallets"].values()
+        self.assertEqual((row["address"], row["chain"], row["group_names"], row["transactions"]), ("bc1x", "btc", ["lockbit"], 3))
 
 
 class TestCtiSchemaMigration(unittest.TestCase):
@@ -608,9 +612,9 @@ class TestStoredProviderKeysReachQueries(unittest.TestCase):
         self.assertEqual(missing, set(), f"stored keys never reach these fields: {sorted(missing)}")
 
     def test_ui_short_ids_are_aliased(self):
-        stored = {"vt": "k1", "ha": "k2", "cb": "k3", "rwlive": "k4",
+        stored = {"vt": "k1", "ha": "k2", "rwlive": "k4",
                   "x_official": "k5", "misp_key": "k6", "tip": "k7", "abusech": "k8"}
-        cases = {"virustotal": "k1", "hybrid_analysis": "k2", "cybercure": "k3",
+        cases = {"virustotal": "k1", "hybrid_analysis": "k2",
                  "ransomware_live": "k4", "twitter": "k5", "misp": "k6",
                  "tip": "k7", "abusech": "k8"}
         for provider, expected in cases.items():

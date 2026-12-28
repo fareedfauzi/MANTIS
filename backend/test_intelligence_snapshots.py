@@ -34,13 +34,9 @@ class IntelligenceSnapshotTests(unittest.TestCase):
         live = {"items": [{"id": "actor-1"}]}
         with tempfile.TemporaryDirectory() as folder, patch.object(
             persistent_snapshot, "DATA_DIR", folder
-        ), patch.object(ktip_actor_snapshots, "query_tip_actors", return_value=live):
-            ktip_actor_snapshots.actors("test-token", force_refresh=True)
-        # Keep the temporary directory alive for both calls.
-        with tempfile.TemporaryDirectory() as folder, patch.object(
-            persistent_snapshot, "DATA_DIR", folder
         ):
-            persistent_snapshot.save("kaspersky_threat_actors", {"kind": "actors", "identity": "all"}, live)
+            with patch.object(ktip_actor_snapshots, "query_tip_actors", return_value=live):
+                ktip_actor_snapshots.actors("test-token", force_refresh=True)
             with patch.object(ktip_actor_snapshots, "query_tip_actors", return_value={"error": "offline"}):
                 fallback = ktip_actor_snapshots.actors("test-token", force_refresh=True)
         self.assertEqual(fallback["_snapshot"]["mode"], "stale")

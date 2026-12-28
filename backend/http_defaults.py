@@ -18,8 +18,12 @@ Environment:
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import hashlib
 import logging
 import os
+from urllib.parse import urlsplit
 
 logger = logging.getLogger("http_defaults")
 
@@ -28,6 +32,26 @@ DEFAULT_READ_S = 60.0
 
 _INSTALLED = False
 _ORIGINAL_SEND = None
+_LOG: contextvars.ContextVar = contextvars.ContextVar("outbound_requests", default=None)
+
+
+@contextlib.contextmanager
+def recorded():
+    """Lists every request that leaves MANTIS in this context: host and result, never an address, a header or a key.
+
+    Worker threads that copy the context write to the same list. Yields None when `install()` is not active, because nothing is counted then."""
+    entries = [] if _INSTALLED else None
+    token = _LOG.set(entries)
+    try:
+        yield entries
+    finally:
+        _LOG.reset(token)
+
+
+def _note(entries, request, ok) -> None:
+    body = request.body if isinstance(request.body, (bytes, str)) else b""
+    same = hashlib.sha256(b"|".join(part.encode("utf-8", "replace") if isinstance(part, str) else part for part in (str(request.method), str(request.url), body))).hexdigest()
+    entries.append({"host": (urlsplit(str(request.url)).hostname or "").lower(), "ok": ok, "same": same})
 
 
 def default_timeout() -> tuple:
@@ -69,7 +93,17 @@ def install() -> bool:
     def send_with_default(self, request, **kwargs):
         if kwargs.get("timeout") is None and _enabled():
             kwargs["timeout"] = default_timeout()
-        return _ORIGINAL_SEND(self, request, **kwargs)
+        entries = _LOG.get()
+        if entries is None:
+            return _ORIGINAL_SEND(self, request, **kwargs)
+        try:
+            answer = _ORIGINAL_SEND(self, request, **kwargs)
+        except Exception:
+            _note(entries, request, False)
+            raise
+        first = answer.history[0] if answer.history else answer  # each redirect comes through here as its own request
+        _note(entries, request, first.status_code < 400 or first.status_code == 404)  # 404 is the answer "no record"
+        return answer
 
     requests.Session.send = send_with_default
     _INSTALLED = True

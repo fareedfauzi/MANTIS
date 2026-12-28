@@ -669,8 +669,24 @@ def query_misp_actors_and_malware(text_corpus: List[str], data_dir: Optional[Pat
         "agent", "client", "server", "system", "service", "windows", "microsoft",
         "google", "apple", "linux", "test", "demo", "setup", "update", "patch",
         "runner", "sample", "helper", "loader", "builder", "cleaner", "token",
-        "password", "payload", "module", "string", "beacon", "session", "config"
+        "password", "payload", "module", "string", "beacon", "session", "config",
+        "global", "local", "default", "common", "generic", "unknown", "standard",
+        "public", "private", "shared", "native", "kernel", "driver", "memory",
+        "process", "thread", "handle", "object", "socket", "packet", "buffer",
+        "stream", "crypto", "cipher", "random", "format", "parser", "engine",
+        "plugin", "script", "binary", "target", "master", "worker", "bridge",
+        "portal", "matrix", "vector", "shadow", "phantom", "shield", "hunter",
+        "watcher", "monitor", "scanner", "tracker", "collector", "manager",
+        "control", "console", "runtime", "library", "wrapper", "package",
+        "archive", "install", "upgrade", "restore", "backup", "export", "import",
+        "report", "status", "result", "output", "device", "network", "domain",
+        "address", "account", "profile", "message", "request", "response",
+        "command", "execute", "channel", "context", "desktop", "explorer",
+        "utility", "toolbox", "toolkit", "global\\", "mutex", "event", "mutexes",
     }
+    ACTOR_GALAXIES = {"threat_actor", "microsoft_activity_group", "tidal_group"}
+    # Build per-element lowercase sets to detect whether a match occurs in multiple independent artifacts
+    corpus_items = [str(c or "").lower() for c in text_corpus if c]
 
     for g_type, path in galaxy_files:
         if not path.is_file():
@@ -687,21 +703,38 @@ def query_misp_actors_and_malware(text_corpus: List[str], data_dir: Optional[Pat
 
                 names_to_check = [name] + [s for s in synonyms if len(s) >= 4]
                 matched_term = None
+                hit_count = 0
                 for candidate in names_to_check:
                     cand_lower = candidate.lower().strip()
                     if cand_lower in GENERIC_STOP_WORDS or len(cand_lower) < 4:
                         continue
-                    # Boundary check for names
-                    if re.search(rf"\b{re.escape(cand_lower)}\b", combined_text):
+                    # Strip common malpedia OS prefixes (e.g., "win.global" -> "global") and check stop words
+                    bare = cand_lower.split(".", 1)[-1] if "." in cand_lower else cand_lower
+                    if bare in GENERIC_STOP_WORDS:
+                        continue
+                    # Single short lowercase word (< 6 chars) without digits/punctuation is too ambiguous on its own
+                    if len(cand_lower) < 6 and cand_lower.isalpha():
+                        continue
+                    pat = re.compile(rf"\b{re.escape(cand_lower)}\b")
+                    if pat.search(combined_text):
+                        hit_count = sum(1 for c in corpus_items if pat.search(c))
                         matched_term = candidate
                         break
 
                 if matched_term and name not in seen_names:
                     seen_names.add(name)
+                    is_specific_name = (
+                        len(matched_term) >= 8
+                        or any(ch.isdigit() for ch in matched_term)
+                        or any(ch in matched_term for ch in ("-", "_", ".", " "))
+                    )
                     results.append({
                         "name": name,
                         "galaxy_type": g_type,
+                        "entity_class": "threat_actor" if g_type in ACTOR_GALAXIES else "malware_family",
                         "matched_term": matched_term,
+                        "hit_count": hit_count,
+                        "corroborated": bool(hit_count >= 2 and is_specific_name),
                         "description": item.get("description") or "",
                         "country": meta.get("country") or "",
                         "sponsor": meta.get("cfr-suspected-state-sponsor") or "",
@@ -849,7 +882,7 @@ def query_all_threat_intelligence(
                 futures["urlhaus_payload"] = executor.submit(_safe_call, iq.query_urlhaus_payload, sha256, abusech_key)
             for u in target_urls[:2]:
                 if hasattr(iq, "query_urlhaus_url"):
-                    futures[f"urlhaus_url_{u[:30]}"] = executor.submit(_safe_call, iq.query_urlhaus_url, u)
+                    futures[f"urlhaus_url_{u[:30]}"] = executor.submit(_safe_call, iq.query_urlhaus_url, u, abusech_key)
 
             # YARAify
             if target_hash and hasattr(iq, "query_yaraify_hash"):
@@ -899,18 +932,18 @@ def query_all_threat_intelligence(
                         continue
 
                     # Parse ORKL CTI
-                    if tag == "orkl" and data.get("data"):
-                        for item in data["data"]:
+                    if tag == "orkl" and data.get("reports"):
+                        for item in data["reports"]:
                             results["article_matches"].append({
                                 "title": item.get("title", "ORKL CTI Report"),
-                                "url": f"https://orkl.eu/library/reports/{item.get('id', '')}",
+                                "url": next(iter(item.get("references") or []), ""),
                                 "source": "ORKL CTI",
                                 "matched_type": "keyword",
                                 "matched_value": sample_name,
-                                "published_at": item.get("published_at", ""),
-                                "excerpt": item.get("description", "") or item.get("title", ""),
+                                "published_at": item.get("published", ""),
+                                "excerpt": item.get("title", ""),
                             })
-                        results["sources_coverage"]["ORKL CTI"] = f"{len(data['data'])} reports matched"
+                        results["sources_coverage"]["ORKL CTI"] = f"{len(data['reports'])} reports matched"
                     elif tag == "orkl":
                         results["sources_coverage"]["ORKL CTI"] = "Queried (0 hits)"
 
@@ -937,13 +970,13 @@ def query_all_threat_intelligence(
                                 "source": "TweetFeed",
                                 "type": rec.get("type") or "IOC",
                                 "value": rec.get("value") or str(rec),
-                                "category": rec.get("threat_type", "Malicious"),
-                                "confidence": "high",
-                                "first_seen": rec.get("date", ""),
+                                "category": ", ".join(rec.get("tags") or []) or "Reported on X",
+                                "confidence": "not stated",
+                                "first_seen": rec.get("first_seen", ""),
                             })
-                        results["sources_coverage"]["TweetFeed"] = f"{len(data['records'])} tweets"
+                        results["sources_coverage"]["TweetFeed"] = f"{len(data['records'])} records"
                     elif tag.startswith("tweetfeed") and "TweetFeed" not in results["sources_coverage"]:
-                        results["sources_coverage"]["TweetFeed"] = "Queried (clean)"
+                        results["sources_coverage"]["TweetFeed"] = "Queried (no record)"
 
                     # Parse ThreatFox
                     if tag.startswith("threatfox") and data.get("query_status") == "ok":
@@ -980,18 +1013,19 @@ def query_all_threat_intelligence(
                         results["sources_coverage"]["MalwareBazaar"] = "Queried"
 
                     # Parse URLhaus
-                    if tag.startswith("urlhaus") and (data.get("query_status") == "ok" or data.get("urls")):
-                        u_list = data.get("urls", [])
+                    if tag.startswith("urlhaus") and data.get("normalized", {}).keys() - {"source"}:
+                        found = data["normalized"]
+                        u_list = found.get("urls") or ([found["record"]] if found.get("record") else [])
                         for u in u_list[:3]:
                             results["feed_matches"].append({
                                 "source": "URLhaus",
                                 "type": "url",
                                 "value": u.get("url", ""),
-                                "category": u.get("threat", "Malicious URL"),
+                                "category": u.get("threat") or "Malicious URL",
                                 "confidence": "high",
-                                "first_seen": u.get("dateadded", ""),
+                                "first_seen": u.get("first_seen") or u.get("date_added", ""),
                             })
-                        results["sources_coverage"]["URLhaus"] = f"{len(u_list)} active links"
+                        results["sources_coverage"]["URLhaus"] = f"{len(u_list)} reported URLs"
                     elif tag.startswith("urlhaus") and "URLhaus" not in results["sources_coverage"]:
                         results["sources_coverage"]["URLhaus"] = "Queried"
 
@@ -1049,23 +1083,23 @@ def query_all_threat_intelligence(
                         results["sources_coverage"]["ThreatActorUsernames"] = "Queried (0 handles)"
 
                     # Parse Ransomware.live & RansomLook
-                    if tag == "ransomlook" and data.get("results"):
-                        for r in data["results"][:2]:
+                    if tag == "ransomlook" and data.get("victims"):
+                        for r in data["victims"][:2]:
                             results["ransomware_intel"].append({
-                                "group": r.get("group_name", "Ransomware Group"),
+                                "group": r.get("group", "Not stated"),
                                 "category": "Darkweb Leak Site",
-                                "finding": f"Post Title: {r.get('post_title', '')} | Disclosed: {r.get('discovered', '')}",
+                                "finding": f"Victim claim: {r.get('name', '')} | Discovered: {r.get('discovered', '')}",
                             })
-                        results["sources_coverage"]["RansomLook.io"] = f"{len(data['results'])} posts"
+                        results["sources_coverage"]["RansomLook.io"] = f"{len(data['victims'])} claims"
                     elif tag == "ransomlook":
                         results["sources_coverage"]["RansomLook.io"] = "Queried"
 
-                    if tag == "rwlive_group" and (data.get("name") or data.get("group")):
-                        grp = data.get("name") or data.get("group") or "Ransomware Group"
+                    if tag == "rwlive_group" and data.get("groups"):
+                        grp = data["groups"][0].get("name") or "Not stated"
                         results["ransomware_intel"].append({
                             "group": grp,
                             "category": "Ransomware Trackers",
-                            "finding": f"Documented extortion group: {grp} (Victims recorded: {data.get('victim_count', 'N/A')})",
+                            "finding": f"Documented extortion group: {grp} (Victims recorded: {data['groups'][0].get('victim_count', 'N/A')})",
                         })
                         results["sources_coverage"]["Ransomware.live"] = "Documented group match"
                     elif tag == "rwlive_group":
@@ -1266,15 +1300,29 @@ def score_attribution(
         evidence_matrix["opsec_human"]["points"] = 10
 
     # 6. External Reporting & Vendor Concordance
+    # Separate malware family matches from threat actor matches and distinguish corroborated vs weak string-only hits.
+    actor_matches = [m for m in misp_matches if m.get("entity_class") == "threat_actor" or m.get("galaxy_type") in {"threat_actor", "microsoft_activity_group", "tidal_group"}]
+    malware_matches = [m for m in misp_matches if m not in actor_matches]
+    corroborated_misp = [m for m in misp_matches if m.get("corroborated") or article_matches]
+
     ext_obs = []
     if article_matches:
         ext_obs.append(f"{len(article_matches)} corroborating CTI technical writeups identified")
-    if misp_matches:
-        ext_obs.append(f"{len(misp_matches)} threat actor / malware galaxy profiles matched ({', '.join(m['name'] for m in misp_matches[:3])})")
+    if corroborated_misp:
+        ext_obs.append(f"{len(corroborated_misp)} corroborated galaxy profiles matched ({', '.join(m['name'] for m in corroborated_misp[:3])})")
+    elif misp_matches:
+        ext_obs.append(f"{len(misp_matches)} uncorroborated text-only galaxy match(es) — insufficient for standalone attribution")
     if ext_obs:
         evidence_matrix["external_reporting"]["observations"] = ext_obs
-        evidence_matrix["external_reporting"]["score"] = "Strong" if (article_matches and misp_matches) else "Moderate"
-        evidence_matrix["external_reporting"]["points"] = 20 if evidence_matrix["external_reporting"]["score"] == "Strong" else 10
+        if article_matches and corroborated_misp:
+            evidence_matrix["external_reporting"]["score"] = "Strong"
+            evidence_matrix["external_reporting"]["points"] = 20
+        elif article_matches or corroborated_misp:
+            evidence_matrix["external_reporting"]["score"] = "Moderate"
+            evidence_matrix["external_reporting"]["points"] = 10
+        else:
+            evidence_matrix["external_reporting"]["score"] = "Weak"
+            evidence_matrix["external_reporting"]["points"] = 0
 
     # Contradictions & Deception Checks
     contradictions = []
@@ -1282,27 +1330,53 @@ def score_attribution(
         contradictions.append("Thin artifact density: sample lacks extracted host or network indicators.")
     if len(feed_matches) > 0 and not article_matches:
         contradictions.append("Commodity indicator risk: matched in automated feeds but absent from in-depth CTI publications.")
+    if misp_matches and not corroborated_misp:
+        contradictions.append("Uncorroborated name collision: galaxy string match lacks independent CTI, YARA, or multi-artifact corroboration.")
+
+    # Direct attribution evidence gate: unrelated generic binary indicators (APIs, registry keys, PDB)
+    # cannot establish High/Moderate attribution confidence for a named threat actor without direct corroboration.
+    has_yara = bool(indicators.get("yara_matches"))
+    has_direct_attribution_evidence = bool(article_matches or (corroborated_misp and (has_yara or feed_matches)))
+    has_any_corroborated_identity = bool(article_matches or corroborated_misp or has_yara or feed_matches)
 
     total_score = sum(cat["points"] for cat in evidence_matrix.values())
     if contradictions:
         total_score = max(10, total_score - (15 * len(contradictions)))
+    if not has_direct_attribution_evidence:
+        total_score = min(total_score, 40 if has_any_corroborated_identity else 18)
     total_score = min(100, max(0, total_score))
 
-    if total_score >= 75 and len(contradictions) == 0:
+    if total_score >= 75 and len(contradictions) == 0 and has_direct_attribution_evidence:
         band = "High Confidence"
-    elif total_score >= 45:
+    elif total_score >= 45 and has_direct_attribution_evidence:
         band = "Moderate Confidence"
-    elif total_score >= 20:
+    elif total_score >= 20 and has_any_corroborated_identity:
         band = "Low Confidence"
     else:
         band = "Inconclusive / Uncorrelated"
 
-    # Hypotheses
-    primary_hypothesis = "Unknown Threat Actor / Commodity Tooling"
-    if misp_matches:
-        top_m = misp_matches[0]
-        sponsor = f" ({top_m['sponsor']})" if top_m.get("sponsor") else ""
-        primary_hypothesis = f"{top_m['name']}{sponsor}"
+    # Keep malware family identification distinct from threat actor attribution.
+    corroborated_actors = [m for m in actor_matches if m.get("corroborated") or article_matches]
+    corroborated_malware = [m for m in malware_matches if m.get("corroborated") or article_matches or has_yara]
+
+    malware_family_hypothesis = "Unknown / Unclassified"
+    if corroborated_malware:
+        malware_family_hypothesis = corroborated_malware[0]["name"]
+    elif has_yara:
+        y0 = indicators["yara_matches"][0]
+        malware_family_hypothesis = str(y0.get("rule") or y0 if isinstance(y0, dict) else y0)
+
+    threat_actor_hypothesis = "Unknown / Unattributed"
+    if corroborated_actors:
+        top_a = corroborated_actors[0]
+        sponsor = f" ({top_a['sponsor']})" if top_a.get("sponsor") else ""
+        threat_actor_hypothesis = f"{top_a['name']}{sponsor}"
+
+    primary_hypothesis = "Inconclusive / Unknown (Insufficient Corroborating Evidence)"
+    if corroborated_actors:
+        primary_hypothesis = threat_actor_hypothesis
+    elif corroborated_malware:
+        primary_hypothesis = f"Suspected Malware Family: {malware_family_hypothesis} (Actor Unattributed)"
     elif article_matches:
         primary_hypothesis = f"Threat Cluster associated with '{article_matches[0]['title'][:50]}...'"
     elif feed_matches:
@@ -1318,6 +1392,8 @@ def score_attribution(
         "confidence_score": total_score,
         "confidence_band": band,
         "primary_hypothesis": primary_hypothesis,
+        "threat_actor_hypothesis": threat_actor_hypothesis,
+        "malware_family_hypothesis": malware_family_hypothesis,
         "alternative_hypotheses": alternatives,
         "evidence_matrix": evidence_matrix,
         "contradictions": contradictions,

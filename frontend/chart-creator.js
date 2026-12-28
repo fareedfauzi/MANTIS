@@ -9,7 +9,7 @@
     'use strict';
 
     const STORAGE_KEY = 'mantis_chart_creator_v1';
-    const PALETTE = ['#f5c518', '#4fa3ff', '#ff6b6b', '#3ddc97', '#c792ea', '#ff9f43', '#22d3ee', '#f472b6', '#a3e635', '#94a3b8'];
+    const PALETTE = window.MantisCharts.PALETTE;
 
     const TYPES = [
         { id: 'bar', label: 'Bar', kind: 'category' },
@@ -58,12 +58,23 @@
     }
 
     function save() {
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) { toast('Could not save chart locally: ' + e.message, true); }
+        try {
+            if (window.MantisStudio && typeof window.MantisStudio.writeLocalDraft === 'function') {
+                window.MantisStudio.writeLocalDraft(STORAGE_KEY, state);
+            } else {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+            }
+            if (window.MantisStudio && typeof window.MantisStudio.scheduleAutosave === 'function') {
+                window.MantisStudio.scheduleAutosave('chart');
+            }
+        } catch (e) { toast('Could not save chart locally: ' + e.message, true); }
     }
 
     function load() {
         try {
-            const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+            const raw = (window.MantisStudio && typeof window.MantisStudio.readLocalDraft === 'function')
+                ? window.MantisStudio.readLocalDraft(STORAGE_KEY)
+                : JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
             if (raw && Array.isArray(raw.charts)) state = raw;
         } catch (e) { /* keep defaults */ }
         if (!state.charts.length) {
@@ -99,38 +110,44 @@
 
     function colorFor(chart, idx) { return chart.seriesColors[idx] || PALETTE[idx % PALETTE.length]; }
 
-    function buildConfig(chart) {
+    function buildConfig(chart, light = false) {
+        const text = light ? '#172033' : '#cbd5e1';
+        const muted = light ? '#334155' : '#94a3b8';
         const t = typeInfo(chart.type);
         const rows = chart.rows.filter((r) => r.some((v) => String(v).trim() !== ''));
         const num = (v) => { const n = parseNumber(v); return Number.isFinite(n) ? n : null; };
-        const legend = { display: !!chart.legend, labels: { color: '#cbd5e1' } };
-        const title = { display: true, text: chart.title, color: '#f8fafc', font: { size: 16, weight: '600', family: "'Plus Jakarta Sans', system-ui, sans-serif" } };
+        const legend = { display: !!chart.legend, labels: { color: text, usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 16 } };
+        const title = { display: true, text: chart.title, color: light ? '#172033' : '#f8fafc', font: { size: 16, weight: '600', family: "'Plus Jakarta Sans', system-ui, sans-serif" } };
         const cfg = { type: 'bar', data: { labels: [], datasets: [] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend, title } } };
-        const axisColor = { color: '#94a3b8' }, grid = { color: 'rgba(148,163,184,0.15)' };
+        const axisColor = { color: muted, padding: 6 }, grid = { color: 'rgba(148,163,184,0.12)', drawTicks: false };
+        // Labels stay as typed; only numbers are shortened (10K, 2M).
+        const valueAxis = { ticks: { ...axisColor, callback: v => window.MantisCharts.compact(v) }, grid, border: { display: false } };
+        const labelAxis = { ticks: axisColor, grid: { display: false }, border: { display: false } };
+        const axes = (stacked) => chart.type === 'barh' ? { x: valueAxis, y: labelAxis } : { x: { ...labelAxis, stacked }, y: { ...valueAxis, stacked } };
 
         if (t.kind === 'category') {
             cfg.data.labels = rows.map((r) => r[0]);
             const series = chart.headers.slice(1);
             cfg.data.datasets = series.map((name, j) => {
                 const c = colorFor(chart, j);
-                return { label: name, data: rows.map((r) => num(r[j + 1])), backgroundColor: c + 'cc', borderColor: c, borderWidth: 2, tension: 0.3, fill: chart.type === 'area' ? true : false };
+                return { label: name, data: rows.map((r) => num(r[j + 1])), backgroundColor: ['area', 'radar'].includes(chart.type) ? c + '26' : c, borderColor: c, borderWidth: ['bar', 'barh', 'stacked'].includes(chart.type) ? 0 : 2, borderRadius: 4, maxBarThickness: 48, tension: 0, fill: chart.type === 'area' ? true : false };
             });
             if (chart.type === 'bar' || chart.type === 'stacked') cfg.type = 'bar';
             if (chart.type === 'barh') { cfg.type = 'bar'; cfg.options.indexAxis = 'y'; }
             if (chart.type === 'line' || chart.type === 'area') cfg.type = 'line';
             if (chart.type === 'radar') cfg.type = 'radar';
-            if (chart.type === 'stacked') { cfg.options.scales = { x: { stacked: true, ticks: axisColor, grid }, y: { stacked: true, ticks: axisColor, grid } }; }
-            else if (chart.type !== 'radar') { cfg.options.scales = { x: { ticks: axisColor, grid }, y: { ticks: axisColor, grid } }; }
-            if (chart.type === 'radar') cfg.options.scales = { r: { ticks: axisColor, grid, pointLabels: { color: '#cbd5e1' } } };
+            if (chart.type === 'stacked') { cfg.options.scales = axes(true); }
+            else if (chart.type !== 'radar') { cfg.options.scales = axes(false); }
+            if (chart.type === 'radar') cfg.options.scales = { r: { ticks: axisColor, grid, pointLabels: { color: text } } };
         } else if (t.kind === 'slice') {
-            cfg.type = chart.type;
+            cfg.type = chart.type === 'polar' ? 'polarArea' : chart.type;
             cfg.data.labels = rows.map((r) => r[0]);
             cfg.data.datasets = [{
                 label: chart.headers[1] || 'Value',
                 data: rows.map((r) => num(r[1])),
-                backgroundColor: rows.map((_, i) => colorFor(chart, i) + 'cc'),
-                borderColor: rows.map((_, i) => colorFor(chart, i)),
-                borderWidth: 1,
+                backgroundColor: rows.map((_, i) => colorFor(chart, i)),
+                borderColor: light ? '#ffffff' : '#0f172a',
+                borderWidth: 2,
             }];
             if (chart.type === 'polar') cfg.options.scales = { r: { ticks: { display: false }, grid } };
         } else if (t.kind === 'xy') {
@@ -140,7 +157,7 @@
                 data: rows.map((r) => ({ x: num(r[0]), y: num(r[1]) })).filter((p) => p.x !== null && p.y !== null),
                 backgroundColor: colorFor(chart, 0) + 'cc', borderColor: colorFor(chart, 0), pointRadius: 5,
             }];
-            cfg.options.scales = { x: { title: { display: true, text: chart.headers[0] || 'X', color: '#94a3b8' }, ticks: axisColor, grid }, y: { title: { display: true, text: chart.headers[1] || 'Y', color: '#94a3b8' }, ticks: axisColor, grid } };
+            cfg.options.scales = { x: { title: { display: true, text: chart.headers[0] || 'X', color: muted }, ticks: valueAxis.ticks, grid, border: { display: false } }, y: { title: { display: true, text: chart.headers[1] || 'Y', color: muted }, ticks: valueAxis.ticks, grid, border: { display: false } } };
         } else {
             cfg.type = 'bubble';
             cfg.data.datasets = [{
@@ -149,7 +166,7 @@
                     .filter((p) => p.x !== null && p.y !== null),
                 backgroundColor: colorFor(chart, 0) + '99', borderColor: colorFor(chart, 0),
             }];
-            cfg.options.scales = { x: { title: { display: true, text: chart.headers[0] || 'X', color: '#94a3b8' }, ticks: axisColor, grid }, y: { title: { display: true, text: chart.headers[1] || 'Y', color: '#94a3b8' }, ticks: axisColor, grid } };
+            cfg.options.scales = { x: { title: { display: true, text: chart.headers[0] || 'X', color: muted }, ticks: valueAxis.ticks, grid, border: { display: false } }, y: { title: { display: true, text: chart.headers[1] || 'Y', color: muted }, ticks: valueAxis.ticks, grid, border: { display: false } } };
         }
         return cfg;
     }
@@ -180,7 +197,7 @@
         const box = $('cc-issues');
         if (!box) return;
         box.innerHTML = issues.length
-            ? issues.slice(0, 8).map((m) => `<div class="cc-issue"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(m)}</div>`).join('') +
+            ? issues.slice(0, 8).map((m) => `<div class="cc-issue"><span class="material-symbols-outlined" aria-hidden="true">warning</span> ${esc(m)}</div>`).join('') +
               (issues.length > 8 ? `<div class="cc-issue">…and ${issues.length - 8} more</div>` : '')
             : '';
     }
@@ -203,10 +220,19 @@
         $('cc-title').value = chart.title;
         $('cc-type').innerHTML = TYPES.map((t) => `<option value="${t.id}" ${t.id === chart.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
         $('cc-legend').checked = !!chart.legend;
-        const seriesCount = Math.max(0, chart.headers.length - 1);
+        const tInfo = typeInfo(chart.type);
+        const nonEmptyRows = chart.rows.filter((r) => r.some((v) => String(v).trim() !== ''));
+        let colorLabels = [];
+        if (tInfo.kind === 'slice') {
+            colorLabels = nonEmptyRows.map((r, i) => r[0] || ('Slice ' + (i + 1)));
+        } else if (tInfo.kind === 'xy' || tInfo.kind === 'xyz') {
+            colorLabels = [chart.headers[1] || 'Series 1'];
+        } else {
+            colorLabels = chart.headers.slice(1).map((h, j) => h || ('Series ' + (j + 1)));
+        }
         const sw = $('cc-colors');
         sw.innerHTML = '';
-        for (let j = 0; j < seriesCount; j++) {
+        colorLabels.forEach((lbl, j) => {
             const wrap = document.createElement('label');
             wrap.className = 'cc-color';
             const input = document.createElement('input');
@@ -214,10 +240,10 @@
             input.value = colorFor(chart, j);
             input.dataset.ccSeries = String(j);
             const span = document.createElement('span');
-            span.textContent = chart.headers[j + 1] || 'Series ' + (j + 1);
+            span.textContent = lbl;
             wrap.append(input, span);
             sw.appendChild(wrap);
-        }
+        });
     }
 
     function renderTable() {
@@ -227,7 +253,7 @@
         const head = chart.headers.map((h, j) => `<th><input class="cc-input cc-head" data-cc-head="${j}" value="${esc(h)}" aria-label="Column ${j + 1} name"></th>`).join('');
         const body = chart.rows.map((r, i) => `<tr>${chart.headers.map((_, j) =>
             `<td><input class="cc-input" data-cc-r="${i}" data-cc-c="${j}" value="${esc(r[j] == null ? '' : r[j])}"></td>`).join('')}
-            <td class="cc-rowdel"><button type="button" class="cc-icon-btn" data-cc-delrow="${i}" title="Delete row"><i class="fa-solid fa-xmark"></i></button></td></tr>`).join('');
+            <td class="cc-rowdel"><button type="button" class="cc-icon-btn" data-cc-delrow="${i}" title="Delete row"><span class="material-symbols-outlined" aria-hidden="true">close</span></button></td></tr>`).join('');
         wrap.innerHTML = `<table class="cc-table"><thead><tr>${head}<th class="cc-rowdel"></th></tr></thead><tbody>${body}</tbody></table>`;
     }
 
@@ -297,6 +323,9 @@
         if (c.headers.length <= 2) { toast('A chart needs at least one value column.', true); return; }
         c.headers.pop();
         c.rows.forEach((r) => r.pop());
+        if (Array.isArray(c.seriesColors) && c.seriesColors.length > c.headers.length - 1) {
+            c.seriesColors = c.seriesColors.slice(0, c.headers.length - 1);
+        }
         touch(); renderSettings(); renderTable(); renderChart();
     }
 
@@ -339,15 +368,32 @@
         toast('Data imported.');
     }
 
-    function exportPng() {
-        const canvas = $('cc-canvas');
-        if (!chartInstance) { toast('Nothing to export yet.', true); return; }
+    function renderExport(background, width = 1600, height = 960) {
+        const chart = getActive();
+        if (!chart || !window.Chart || !validate(chart).dataRows.length) return null;
         const out = document.createElement('canvas');
-        out.width = canvas.width; out.height = canvas.height;
-        const ctx = out.getContext('2d');
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, out.width, out.height);
-        ctx.drawImage(canvas, 0, 0);
+        out.width = width;
+        out.height = height;
+        const config = buildConfig(chart, background !== 'dark');
+        Object.assign(config.options, { responsive: false, animation: false, devicePixelRatio: 1, layout: { padding: 24 } });
+        config.plugins = [{
+            id: 'mantis-export-background',
+            beforeDraw({ ctx, width, height }) {
+                window.MantisCanvasCore.fillBackground(ctx, width, height, background);
+            }
+        }];
+        const rendered = new window.Chart(out, config);
+        const picture = document.createElement('canvas');
+        picture.width = width;
+        picture.height = height;
+        picture.getContext('2d').drawImage(out, 0, 0);
+        rendered.destroy();
+        return picture;
+    }
+
+    function exportPng() {
+        const out = renderExport($('cc-png-background').value);
+        if (!out) { toast('Nothing to export yet.', true); return; }
         out.toBlob((blob) => {
             if (!blob) { toast('PNG export failed.', true); return; }
             downloadBlob(blob, safeName(getActive().title) + '.png');
@@ -433,7 +479,7 @@
                     <aside class="cc-drawer">
                         <div class="cc-drawer-head">
                             <span class="cc-eyebrow">Charts</span>
-                            <button type="button" id="cc-new" class="cc-btn cc-btn-primary cc-new-btn"><i class="fa-solid fa-plus"></i> New</button>
+                            <button type="button" id="cc-new" class="cc-btn cc-btn-primary cc-new-btn"><span class="material-symbols-outlined" aria-hidden="true">add</span> New</button>
                         </div>
                         <div id="cc-chart-list" class="cc-chart-list"></div>
                     </aside>
@@ -441,16 +487,18 @@
                         <div class="cc-toolbar">
                             <input id="cc-title" class="cc-input cc-title-input" aria-label="Chart title" placeholder="Untitled chart">
                             <div class="cc-toolbar-group">
-                                <button type="button" id="cc-dup" class="cc-btn" title="Duplicate chart"><i class="fa-regular fa-copy"></i> Duplicate</button>
+                                <button type="button" id="cc-dup" class="cc-btn" title="Duplicate chart"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Duplicate</button>
                             </div>
                             <span class="cc-toolbar-sep"></span>
                             <div class="cc-toolbar-group">
-                                <button type="button" id="cc-png" class="cc-btn" title="Download PNG"><i class="fa-solid fa-image"></i> PNG</button>
-                                <button type="button" id="cc-csv" class="cc-btn" title="Download CSV"><i class="fa-solid fa-file-csv"></i> CSV</button>
+                                <select id="cc-png-background" class="cc-input" aria-label="PNG background"><option value="dark">Dark</option><option value="white">White</option><option value="transparent">Transparent</option></select>
+                                <button type="button" id="cc-png" class="cc-btn" title="Download PNG"><span class="material-symbols-outlined" aria-hidden="true">image</span> PNG</button>
+                                <button type="button" id="cc-csv" class="cc-btn" title="Download CSV"><span class="material-symbols-outlined" aria-hidden="true">table_view</span> CSV</button>
                             </div>
                             <span class="cc-toolbar-sep"></span>
-                            <button type="button" id="cc-del" class="cc-btn cc-btn-danger" title="Delete chart"><i class="fa-regular fa-trash-can"></i></button>
+                            <button type="button" id="cc-del" class="cc-btn cc-btn-danger" title="Delete chart"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button>
                         </div>
+                        <div class="cc-workspace"></div>
                         <div class="cc-body">
                             <div class="cc-editor">
                                 <div class="cc-panel">
@@ -463,15 +511,15 @@
                                     <div class="cc-panel-head"><h4>Data</h4></div>
                                     <div class="cc-table-scroll" id="cc-table-wrap"></div>
                                     <div class="cc-row-btns">
-                                        <button type="button" id="cc-add-row" class="cc-btn cc-btn-sm"><i class="fa-solid fa-plus"></i> Row</button>
-                                        <button type="button" id="cc-add-col" class="cc-btn cc-btn-sm"><i class="fa-solid fa-plus"></i> Column</button>
-                                        <button type="button" id="cc-del-col" class="cc-btn cc-btn-sm"><i class="fa-solid fa-minus"></i> Column</button>
+                                        <button type="button" id="cc-add-row" class="cc-btn cc-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">add</span> Row</button>
+                                        <button type="button" id="cc-add-col" class="cc-btn cc-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">add</span> Column</button>
+                                        <button type="button" id="cc-del-col" class="cc-btn cc-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">remove</span> Column</button>
                                     </div>
                                     <details class="cc-import">
                                         <summary>Paste or import CSV / tab-separated data</summary>
                                         <p class="cc-muted">First row = column headers. Replaces the current table.</p>
                                         <textarea id="cc-import-text" class="cc-input" rows="5" placeholder="Label,Count&#10;Phishing,42&#10;Ransomware,17"></textarea>
-                                        <button type="button" id="cc-import" class="cc-btn cc-btn-sm"><i class="fa-solid fa-file-import"></i> Import</button>
+                                        <button type="button" id="cc-import" class="cc-btn cc-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">upload_file</span> Import</button>
                                     </details>
                                     <div id="cc-issues"></div>
                                 </div>
@@ -480,7 +528,7 @@
                                 <div class="cc-stage">
                                     <div class="cc-stage-head"><span class="cc-eyebrow">Preview</span><span class="cc-stage-meta" id="cc-stage-meta"></span></div>
                                     <div class="cc-canvas-wrap">
-                                        <div id="cc-empty" class="cc-empty"><i class="fa-solid fa-chart-simple"></i><strong>No data yet</strong><span>Add rows in the table or paste CSV to see your chart.</span></div>
+                                        <div id="cc-empty" class="cc-empty"><span class="material-symbols-outlined" aria-hidden="true">bar_chart</span><strong>No data yet</strong><span>Add rows in the table or paste CSV to see your chart.</span></div>
                                         <canvas id="cc-canvas"></canvas>
                                     </div>
                                 </div>
@@ -488,6 +536,31 @@
                         </div>
                     </section>
                 </div>`;
+            if (window.MantisStudio) {
+                const host = pane.querySelector('.cc-workspace');
+                if (host) {
+                    window.MantisStudio.attachWorkspaceControls({
+                        toolType: 'chart',
+                        getFigure: () => renderExport('white', 1000, 600),
+                        container: host,
+                        localStorageKey: STORAGE_KEY,
+                        getTitle: () => (getActive() && getActive().title) || 'Untitled Chart',
+                        getPayload: () => ({ charts: state.charts, activeId: state.activeId }),
+                        applyDocument: (doc) => {
+                            const p = doc && doc.payload ? doc.payload : {};
+                            if (Array.isArray(p.charts) && p.charts.length) {
+                                state.charts = p.charts;
+                                state.activeId = p.activeId || p.charts[0].id;
+                            } else if (p.headers && p.rows) {
+                                const active = getActive();
+                                if (active) Object.assign(active, p, { title: doc.title || active.title });
+                            }
+                            save();
+                            refreshAll();
+                        },
+                    });
+                }
+            }
             bindOnce();
         }
         refreshAll();

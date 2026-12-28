@@ -1,6 +1,8 @@
 import ipaddress
+import os
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from ai_pivot_policy import (
     CA_AND_CERT_DOMAINS,
@@ -15,11 +17,182 @@ from intel_query import is_domain, is_hash, is_ip, is_url, normalize_domain, nor
 
 
 from ioc_utils import DOMAIN_RE, HASH_RE, IP_RE, URL_RE
+from vt_stats import completed_engines
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
 
 ACTOR_KEYS = {"actor", "actors", "adversary", "adversaries", "threat_actor", "threat_actors", "apt", "group", "groups"}
 MALWARE_KEYS = {"malware", "malware_family", "malware_families", "family", "families", "signature", "suggested_threat_label"}
 REPORT_KEYS = {"pulse", "pulses", "report", "reports", "article", "articles", "title", "name"}
+
+
+# Commercial intelligence whose license does not clearly allow processing by an AI service. The user can still read it in MANTIS.
+# FOFA, ZoomEye, Netlas and LeakIX: their terms do not mention AI services. FOFA forbids to show its content elsewhere, and LeakIX data is confidential.
+# ORKL collects reports of other publishers and states no terms for them. OpenPhish allows personal use only.
+# Censys, DNSDumpster, Driftnet, Etugen, URLScan.io and both web archives: nothing in their terms allows it. abuse.ch forbids to improve AI products with URLhaus data without consent.
+_WITHHELD_RE = re.compile(r"(tip|crowdstrike_(falcon_)?intel(ligence)?|recorded_future_intel|gti(_.*)?|opendir_hunt|fofa|zoomeye|netlas|leakix(_subdomains)?|silent_?push|validin(_pdns)?|censys|dnsdumpster|driftnet|etugen|phishstats|(dyn_)?openphish(_.*)?|orkl(_cti)?(_library)?|threatcluster(_.*)?|misp(_(intelligence|instance|lookup))?|threat_?actor_?usernames|crt_?sh(_.*)?|ripe(stat)?(_.*)?|ransom_?look(_io)?|rwlive|ransomware_?live(_pro)?|ransom_yara_explorer|ransomware_monitor_yara|twitter(_x)?|twitterapi(_io)?|tweet_?feed|urlscan(_io)?|urlhaus|archive|internet_archive|wayback(_machine)?|common_?crawl|kaspersky|(ktip|kaspersky_(tip|dangerous|malicious|phishing|botnet))(_.*)?)")
+_WITHHELD_RESULTS = {"tip", "crowdstrike_intel", "recorded_future_intel", "gti", "gti_assessment", "fofa", "zoomeye", "netlas", "leakix", "leakix_subdomains", "silentpush", "validin", "censys", "dnsdumpster", "driftnet", "etugen", "phishstats", "openphish", "orkl", "threatcluster", "misp", "threatactorusernames", "urlscan", "urlhaus", "commoncrawl", "crtsh", "ripe", "ransomlook", "rwlive", "ransom_yara_explorer", "twitter", "tweetfeed"}
+# Lookups with a NetAPI account are not under CC BY 4.0 like its public lists (https://netapi.com/tos/, 4.2 and 4.3). They are in lookups that were saved before.
+_NETAPI_ACCOUNT = ("enrichment", "reverse_ip")  # names of these providers in a lookup result
+_SOURCE_FIELDS = ("source", "provider", "evidence_source", "source_id", "source_label", "feed")
+# Sources whose terms for AI services nobody has verified yet, or that need the consent of the publisher. They stay out of AI requests
+# until an administrator names them in MANTIS_AI_TERMS_CONFIRMED, for example "virustotal,shodan". The sources above cannot be confirmed there.
+AI_UNCONFIRMED = {
+    "virustotal": r"vt|virus_?total", "alienvault": r"otx|alien_?vault(_otx)?", "abuseipdb": r"abuse_?ipdb", "greynoise": r"grey_?noise", "shodan": r"shodan",
+    "pulsedive": r"pulsedive", "threatbook": r"threatbook(_community)?", "hybrid-analysis": r"hybrid_analysis", "triage": r"triage(_sandbox)?|tria_ge", "malshare": r"mal_?share",
+    "github": r"github(_(code|repos|repositories|threat_intel_repos))?", "sans": r"sans(_isc)?|dshield(_.*)?", "malware_news": r"malware_news(_.*)?",
+    "threatfox": r"threat_?fox(_.*)?|feodo(_tracker)?|sslbl", "malwarebazaar": r"malware_?bazaar(_.*)?", "yaraify": r"yaraify(_.*)?",
+    "x_monitor": r"x_monitor(ing)?", "cti_articles": r"cti_(articles?|mentions|article_mentions)", "rss_intel": r"rss_intel|local_rss(_mentions)?", "yara_forge": r"yara_forge|local_yara(_rules)?"}
+_AI_UNCONFIRMED_RE = {source: re.compile(names) for source, names in AI_UNCONFIRMED.items()}
+AI_WITHHELD_NOTE = "Not sent to the AI service: the license of this provider does not clearly allow it."
+
+
+def _named_in(variable: str) -> set:
+    return {name.strip().lower().replace("hybrid_analysis", "hybrid-analysis") for name in os.environ.get(variable, "").split(",") if name.strip()}
+
+
+def ai_confirmed(source: str) -> bool:
+    """True when the administrator confirmed that AI services may process this source of AI_UNCONFIRMED."""
+    return source in _named_in("MANTIS_AI_TERMS_CONFIRMED")
+
+
+# ---- Files that leave MANTIS, and cases that several people read ----
+# This permission is separate from the one for AI services. Only sources whose license allows passing the data on are open.
+# NetAPI lists and RansomLook: CC BY 4.0. TweetFeed: CC0. AOF Intelligence: MIT. MISP Galaxy: CC0 or BSD.
+EXPORT_OPEN = frozenset({"netapi", "ransomlook", "tweetfeed", "offensive_ai_intel", "misp_galaxy"})
+# Sources that an administrator can name in MANTIS_EXPORT_TERMS_CONFIRMED. All other sources stay closed, also unknown ones.
+EXPORT_CONFIRMABLE = frozenset({*AI_UNCONFIRMED, "reputation_feeds", "threat_actor_knowledge", "malware_tools_knowledge", "vulnerability_intel"})
+
+
+# Reputation feeds by ID that name such a license: StevenBlack (MIT), NetAPI (CC BY 4.0), IPsum (Unlicense), TweetFeed (CC0), mthcht (MIT), Carbon Black (MIT), AOF (MIT).
+_OPEN_FEED_RE = re.compile(r"(?i)stevenblack|netapi_(ip|domains)_active|offensive_ai_intel|dyn_(ipsum|tweetfeed\.live|mthcht|carbonblack)_[a-z0-9]+")
+
+
+def feed_may_export(feed_id: Any) -> bool:
+    """Whether records of this reputation feed may leave MANTIS. A feed without a named license stays closed."""
+    return bool(_OPEN_FEED_RE.fullmatch(str(feed_id or ""))) or may_export("reputation_feeds") and not re.match(r"(?i)kaspersky|(dyn_)?(openphish|threatcluster)", str(feed_id or ""))
+
+
+def may_export(source: Any) -> bool:
+    """Whether records of this source, by ID or by label, may leave MANTIS. A permission for AI services does not count here."""
+    name = re.sub(r"[^a-z0-9]+", "_", str(source or "").lower()).strip("_")
+    if name in EXPORT_OPEN:
+        return True
+    if not name or _WITHHELD_RE.fullmatch(name):
+        return False
+    known = next((key for key, names in _AI_UNCONFIRMED_RE.items() if names.fullmatch(name)), name)
+    return known in EXPORT_CONFIRMABLE and known in _named_in("MANTIS_EXPORT_TERMS_CONFIRMED")
+
+
+# Sources that an administrator can name in MANTIS_STORAGE_TERMS_CONFIRMED, because the own contract allows saving their records.
+STORE_CONFIRMABLE = EXPORT_CONFIRMABLE | {"fofa", "zoomeye", "netlas", "censys", "silentpush", "driftnet", "validin", "etugen", "urlscan", "crtsh", "ripe"}
+
+
+def may_store(source: Any, workstation: bool) -> bool:
+    """Whether MANTIS may save records of this source in an investigation. Independent of the permissions for exports and for AI services.
+
+    Open licenses: always. On a workstation, also sources without a known restriction, because the results stay on the computer of the analyst who asked.
+    Restricted sources (_WITHHELD_RE), and every other source on a Team Server, need a confirmation. Unknown sources and Kaspersky TIP stay closed."""
+    name = re.sub(r"[^a-z0-9]+", "_", str(source or "").lower()).strip("_")
+    if name in EXPORT_OPEN:
+        return True
+    known = next((key for key, names in _AI_UNCONFIRMED_RE.items() if names.fullmatch(name)), name)
+    if known not in STORE_CONFIRMABLE:
+        return False
+    return known in _named_in("MANTIS_STORAGE_TERMS_CONFIRMED") or workstation and not _WITHHELD_RE.fullmatch(name)
+
+
+def article_text_allowed(article: Any) -> bool:
+    """Whether AI services may read the text of an article: all texts are confirmed, or its address is on a site in MANTIS_AI_ARTICLE_DOMAINS."""
+    if ai_confirmed("cti_articles"):
+        return True
+    try:
+        host = (urlsplit(str((article or {}).get("url") or "")).hostname or "").lower() if isinstance(article, dict) else ""
+    except ValueError:
+        return False
+    return bool(host) and any("." in site and (host == site or host.endswith("." + site)) for site in _named_in("MANTIS_AI_ARTICLE_DOMAINS"))
+
+
+def is_withheld(source: Any) -> bool:
+    """Every provider named in _WITHHELD_RE, and those of AI_UNCONFIRMED that nobody confirmed. An antivirus verdict named Kaspersky inside another provider's answer has no source field."""
+    if not isinstance(source, str):
+        return False
+    name = re.sub(r"[^a-z0-9]+", "_", source.lower()).strip("_")
+    return bool(_WITHHELD_RE.fullmatch(name)) or any(names.fullmatch(name) and not ai_confirmed(key) for key, names in _AI_UNCONFIRMED_RE.items())
+
+
+def article_for_ai(value: Any) -> Any:
+    """Articles without their text. Title, publisher, date, link and extracted indicators stay. The text needs a confirmed license."""
+    if article_text_allowed(value):
+        return value
+    if isinstance(value, list):
+        return [article_for_ai(v) for v in value]
+    if isinstance(value, dict):
+        return {k: article_for_ai(v) for k, v in value.items() if k not in ("excerpt", "content_text", "content_html", "article_text", "text", "description")}
+    return value
+
+
+def yara_for_ai(value: Any) -> Any:
+    """Rules without their text and strings. Rules that analysts wrote in MANTIS (repository "custom") are complete, unless the metadata limits the sharing."""
+    if isinstance(value, list):
+        return [yara_for_ai(v) for v in value]
+    if isinstance(value, dict):
+        rights = value.get("rights")
+        own = not (isinstance(rights, dict) and rights.get("restricted")) and (ai_confirmed("yara_forge") or str(value.get("repository") or value.get("repo") or value.get("repo_id") or "") == "custom")
+        return dict(value) if own else {k: yara_for_ai(v) for k, v in value.items() if k not in ("source", "content", "strings", "condition", "matched_value")}
+    return value
+
+
+def without_restricted(value: Any, depth: int = 0) -> Any:
+    """A copy without records whose source is withheld, at any depth. The original stays unchanged."""
+    if depth > 60:
+        return None
+    if isinstance(value, list):
+        return [without_restricted(v, depth + 1) for v in value if not (isinstance(v, dict) and _restricted_record(v))]
+    if isinstance(value, dict):
+        if value.get("_restrictions"):  # a tagged record of enterprise_providers
+            return {"withheld": AI_WITHHELD_NOTE}
+        if value.get("provider") == "netapi":
+            value = {k: v for k, v in value.items() if k not in _NETAPI_ACCOUNT}
+        out = {k: {"withheld": AI_WITHHELD_NOTE} if isinstance(v, dict) and v and (_withheld_result(k) or _restricted_record(v)) or isinstance(v, list) and v and (_withheld_result(k) or k == "archive" and isinstance(v[0], list)) else without_restricted(v, depth + 1) for k, v in value.items()}
+        if isinstance(out.get("findings"), dict):  # keyed by provider
+            out["findings"] = {k: {"withheld": AI_WITHHELD_NOTE} if is_withheld(k) else v for k, v in out["findings"].items()}
+        return out
+    return value
+
+
+def has_restrictions(value: Any, depth: int = 0) -> bool:
+    """Whether a tagged commercial record is anywhere in this value."""
+    if depth > 60:
+        return True
+    if isinstance(value, dict):
+        return bool(value.get("_restrictions")) or any(has_restrictions(v, depth + 1) for v in value.values())
+    return isinstance(value, list) and any(has_restrictions(v, depth + 1) for v in value)
+
+
+def _withheld_result(key: str) -> bool:
+    """Whether this key of a lookup result holds the answer of a withheld provider."""
+    return key in _WITHHELD_RESULTS or key in {"vt", "otx", "abuseipdb_block", "cti_mentions", "github_repos", *AI_UNCONFIRMED} and is_withheld(key)
+
+
+def _restricted_record(row: Dict[str, Any]) -> bool:
+    """A record that several providers contributed to is withheld when one of them is, because its fields do not say who stated them."""
+    def named(entry: Any) -> bool:
+        return is_withheld(entry) or isinstance(entry, dict) and any(is_withheld(entry.get(f)) for f in (*_SOURCE_FIELDS, "name", "id"))
+    return bool(row.get("_restrictions")) or any(is_withheld(row.get(f)) for f in _SOURCE_FIELDS) or any(named(entry) for f in ("sources", "providers", "evidence") if isinstance(row.get(f), list) for entry in row[f])
+
+
+# Pages with data of an own organization, credentials or private messages. The browser leaves their text out (data-ai-withheld).
+# This is the second lock, for an old page in a browser and for direct requests.
+AI_CLOSED_PAGES = re.compile(r"(?i)aem|credential-stealer|breach-watcher|opendir|tg-[a-z-]+")
+_CLOSED_PAGE_KEYS = ("page", "query", "findings", "providers", "artifacts", "context_meta")  # the last IOC search and its results, which have rules of their own
+
+
+def withhold_restricted(context: Any) -> Any:
+    """The page context without records of the withheld providers, and without the content of closed pages."""
+    if isinstance(context, dict) and AI_CLOSED_PAGES.fullmatch(str(context.get("page") or "").strip()):
+        meta = context.get("context_meta") if isinstance(context.get("context_meta"), dict) else {}
+        context = {**{k: context[k] for k in _CLOSED_PAGE_KEYS if k in context}, "context_meta": {**meta, "page_withheld": True}}
+    return without_restricted(context)
 
 
 def normalize_case_findings(context: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
@@ -40,8 +213,24 @@ def normalize_provider(source: str, data: Any, root: Optional[Dict[str, str]] = 
     source = str(source or "source").strip() or "source"
     root = root or {}
     out = {"observations": [], "claims": [], "relationships": []}
-    _extract_artifacts(data, source, out)
     lowered = source.lower()
+    # The strings and metadata of a rule say what it looks for, not what was observed.
+    if is_withheld(source) or lowered in {"yara_forge", "local_yara", "local yara rules"}:
+        return out
+    data = without_restricted(data)
+    if lowered in {"github", "github_repos"} and isinstance(data, dict) and isinstance(data.get("items"), list):
+        # Git object IDs and links to GitHub itself are not observed hashes, URLs or domains.
+        own = {"sha", "short_sha", "api_url", "url", "repository_url", "path", "name", "title"}
+        data = {**data, "items": [{k: v for k, v in item.items() if k not in own} if isinstance(item, dict) else item for item in data["items"]],
+                # A file name such as notes.md would read as a domain.
+                "relationships": [{**r, "source": next((i.get("repository") or "" for i in data["items"] if isinstance(i, dict) and i.get("path") == r.get("source")), r.get("source"))} for r in data.get("relationships") or [] if isinstance(r, dict) and r.get("relation") != "contains"]}
+    if lowered == "triage":
+        data = public_sandbox_data(data)
+    if lowered == "yaraify" and isinstance(data, dict):
+        _normalize_yaraify(source, data, out)
+        # Metadata of local rules is not something the provider observed.
+        data = {k: v for k, v in data.items() if k != "local_rules"}
+    _extract_artifacts(data, source, out)
     if lowered in {"alienvault", "alienvault_otx", "otx"}:
         _normalize_otx(source, data, root, out)
     elif lowered in {"threatfox"}:
@@ -50,27 +239,23 @@ def normalize_provider(source: str, data: Any, root: Optional[Dict[str, str]] = 
         _normalize_malwarebazaar(source, data, root, out)
     elif lowered in {"virustotal", "vt"}:
         _normalize_virustotal(source, data, root, out)
-    elif lowered in {"urlhaus"}:
-        _normalize_urlhaus(source, data, root, out)
     elif lowered in {"triage", "triage_sandbox"}:
         _normalize_sandbox(source, data, root, out)
     elif lowered in {"hybrid-analysis", "hybrid_analysis"}:
         _normalize_sandbox(source, data, root, out)
-    elif lowered in {"urlscan", "urlscan.io"}:
-        _normalize_urlscan(source, data, root, out)
     elif lowered in {"abuseipdb"}:
         _normalize_abuseipdb(source, data, root, out)
     elif lowered in {"greynoise"}:
         _normalize_greynoise(source, data, root, out)
     elif lowered in {"netapi"}:
         _normalize_netapi(source, data, root, out)
-    elif lowered in {"offensive_ai_intel", "offensive ai intelligence"}:
+    elif lowered in {"offensive_ai_intel", "offensive ai intelligence", "aof intelligence"}:
         _normalize_offensive_ai_intel(source, data, root, out)
-    elif lowered in {"shodan", "censys", "fofa", "validin", "silentpush", "driftnet"}:
+    elif lowered in {"shodan"}:
         _normalize_infra(source, data, root, out)
     elif lowered in {"pulsedive"}:
         _normalize_pulsedive(source, data, root, out)
-    elif lowered in {"malware_news", "cti_articles", "cti_mentions", "rss_intel", "orkl", "cb"}:
+    elif lowered in {"malware_news", "cti_articles", "cti_mentions", "rss_intel", "cb"}:
         _normalize_reporting(source, data, root, out)
     elif lowered in {"binary_lab", "omni_idb", "omniidb"}:
         _normalize_binary_lab(source, data, root, out)
@@ -197,7 +382,7 @@ def _normalize_virustotal(source: str, data: Any, root: Dict[str, str], out: Dic
     stats = attrs.get("last_analysis_stats") if isinstance(attrs.get("last_analysis_stats"), dict) else attrs.get("stats") if isinstance(attrs.get("stats"), dict) else {}
     if stats:
         malicious = _int(stats.get("malicious")) + _int(stats.get("suspicious"))
-        total = sum(_int(v) for v in stats.values())
+        total = completed_engines(stats)
         if total:
             _add_observation(out, "detection_summary", f"{malicious}/{total}", source, f"VirusTotal reports {malicious}/{total} engines as malicious or suspicious.", "provider_summary", stats)
     classification = _first_dict(attrs, ["popular_threat_classification"])
@@ -290,7 +475,9 @@ def _normalize_otx(source: str, data: Any, root: Dict[str, str], out: Dict[str, 
 
 
 def _normalize_threatfox(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:
-    for row in _rows(data)[:50]:
+    # Text matches are other indicators, so their malware is no claim about this one.
+    broader = {str(x) for x in (data.get("broader_ids") or [])} if isinstance(data, dict) else set()
+    for row in [r for r in _rows(data) if str(r.get("id")) not in broader][:50]:
         malware = _clean(row.get("malware") or row.get("malware_printable") or row.get("malware_alias"))
         if malware:
             _add_claim(out, "malware", malware, source, f"ThreatFox associates the IOC with malware/tool {malware}.", "curated_ioc", row)
@@ -333,74 +520,98 @@ def _normalize_malwarebazaar(source: str, data: Any, root: Dict[str, str], out: 
             _add_observation(out, "filename", filename, source, f"MalwareBazaar filename: {filename}.", "sample_repository", filename)
 
 
-def _normalize_urlhaus(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:
-    for row in _rows(data)[:50]:
-        threat = _clean(row.get("threat"))
-        if threat:
-            _add_observation(out, "threat_type", threat, source, f"URLhaus classifies URL threat as {threat}.", "curated_url", row)
-        malware = _clean(row.get("signature") or row.get("malware"))
-        if malware:
-            _add_claim(out, "malware", malware, source, f"URLhaus associates payload/malware context {malware}.", "curated_url", row)
+def local_rule_references(data: Any) -> List[Dict[str, Any]]:
+    local = data.get("local_rules") if isinstance(data, dict) else None
+    rows = local.get("references") if isinstance(local, dict) else None
+    return [r for r in rows if isinstance(r, dict) and r.get("rule")] if isinstance(rows, list) else []
+
+
+def _normalize_yaraify(source: str, data: Dict[str, Any], out: Dict[str, List[Dict[str, Any]]]) -> None:
+    from intel_query import yaraify_summary
+    for rule in yaraify_summary(data)["rules"][:40]:
+        place = "the file" if rule["where"] == "file" else "a file unpacked from it"
+        _add_observation(out, "yara_rule", rule["name"], source, f"YARAify reports that YARA rule {rule['name']} matched {place}.", "provider_detection", rule)
+    for rule in local_rule_references(data)[:20]:
+        text = f"Local YARA rule {rule['rule']} names this hash in its metadata field {rule.get('field')}. This is a reference by the rule author, not a detection, and no local scan was run."
+        _add_observation(out, "yara_rule_reference", rule["rule"], "Local YARA rules", text, "metadata_reference",
+                         {k: rule.get(k) for k in ("repository", "rule", "field", "hash", "family")})
+
+
+def public_sandbox_data(data: Any) -> Any:
+    """A sandbox answer without private analyses and ransom notes, which can name a victim. Those stay out of AI requests."""
+    if isinstance(data, dict) and isinstance(data.get("normalized"), list):
+        data = {**data, "normalized": [{k: v for k, v in n.items() if k != "ransom_notes"} if isinstance(n, dict) else n for n in data["normalized"]]}
+    rows = data.get("data") if isinstance(data, dict) else None
+    hidden = {str(r.get("id") or "") for r in rows if isinstance(r, dict) and r.get("private") is True} if isinstance(rows, list) else set()
+    if not hidden:
+        return data
+    reports = data.get("normalized") if isinstance(data.get("normalized"), list) else []
+    return {**data, "data": [r for r in rows if not (isinstance(r, dict) and str(r.get("id") or "") in hidden)],
+            "normalized": [n for n in reports if isinstance(n, dict) and str((n.get("sample") or {}).get("id") or "") not in hidden]}
+
+
+def _sandbox_analyses(source: str, data: Any) -> List[Dict[str, Any]]:
+    """Analyses of Triage or Hybrid Analysis in one form. A missing score stays None."""
+    if not isinstance(data, dict):
+        return []
+    norm, found = data.get("normalized"), []
+    if source.lower() == "triage":
+        for n in norm if isinstance(norm, list) else []:
+            if isinstance(n, dict):
+                sample, malware = n.get("sample") or {}, n.get("malware") or {}
+                found.append({"id": sample.get("id"), "score": sample.get("score"), "scale": 10, "verdict": "", "families": malware.get("families") or [], "file": (n.get("hashes") or {}).get("sha256"),
+                              "signals": [x.get("name") or x.get("label") for x in n.get("signatures") or [] if isinstance(x, dict)] + list(n.get("ttps") or []) + list(malware.get("tags") or [])})
+    elif isinstance(norm, dict):
+        overall = norm.get("assessment") or {}
+        if overall.get("verdict") or overall.get("threat_score") is not None:
+            found.append({"id": "", "score": overall.get("threat_score"), "scale": 100, "verdict": overall.get("verdict"), "families": overall.get("families") or [overall.get("vx_family")], "file": (norm.get("sample") or {}).get("sha256"), "signals": overall.get("tags") or []})
+        for r in norm.get("reports") or []:
+            if isinstance(r, dict):
+                found.append({"id": r.get("id"), "score": r.get("threat_score"), "scale": 100, "verdict": r.get("verdict"), "families": [r.get("vx_family")], "file": r.get("sha256"), "signals": [], "environment": r.get("environment")})
+    return found
 
 
 def _normalize_sandbox(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:
-    for row in _rows(data)[:60]:
-        family = _clean(row.get("family") or row.get("malware_family") or row.get("verdict") or row.get("classification"))
-        if family and family.lower() not in {"malicious", "suspicious", "clean", "unknown"}:
-            _add_claim(out, "malware", family, source, f"{source} sandbox reports malware/tool family {family}.", "sandbox_behavior", row)
-            _add_relation(out, root, "sandbox_family", {"type": "malware", "value": family}, source, row)
-        score = _clean(row.get("score") or row.get("threat_score") or row.get("verdict"))
-        if score:
-            _add_observation(out, "sandbox_verdict", score, source, f"{source} sandbox verdict/score: {score}.", "sandbox_behavior", row)
-    for key in ("signatures", "tags", "ttps", "mitre", "network", "processes"):
-        for item in _find_lists_by_key(data, {key})[:4]:
-            for value in item[:40]:
-                if isinstance(value, dict):
-                    label = _clean(value.get("name") or value.get("signature") or value.get("technique") or value.get("id"))
-                else:
-                    label = _clean(value)
-                if label:
-                    _add_observation(out, "behavior", label, source, f"{source} behavior signal: {label}.", "sandbox_behavior", value)
-
-
-def _normalize_urlscan(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:
-    for row in _rows(data)[:50]:
-        page = row.get("page") if isinstance(row.get("page"), dict) else {}
-        task = row.get("task") if isinstance(row.get("task"), dict) else {}
-        verdicts = row.get("verdicts") if isinstance(row.get("verdicts"), dict) else {}
-        url = _clean(page.get("url") or task.get("url") or row.get("url"))
-        if url:
-            _add_observation(out, "url", url, source, "URLScan observed a submitted or loaded URL.", "passive_web", row)
-            _add_relation(out, root, "loads_url", {"type": "url", "value": url}, source, row)
-        domain = _clean(page.get("domain") or row.get("domain"))
-        if domain:
-            _add_observation(out, "domain", domain, source, "URLScan observed a page domain.", "passive_web", row)
-        malicious = verdicts.get("malicious") if isinstance(verdicts, dict) else None
-        if malicious is not None:
-            _add_observation(out, "web_verdict", "malicious" if malicious else "not_malicious", source, "URLScan verdict was recorded.", "passive_web", verdicts)
+    for run in _sandbox_analyses(source, data)[:60]:
+        name = f"{source} analysis {run['id']}" if run["id"] else f"{source} file overview"
+        for family in filter(None, map(_clean, run["families"])):
+            _add_claim(out, "malware", family, source, f"{name} names malware/tool family {family}.", "sandbox_behavior", run)
+            _add_relation(out, root, "sandbox_family", {"type": "malware", "value": family}, source, run)
+        rating = ", ".join(filter(None, [f"verdict {run['verdict']}" if run["verdict"] else "", f"score {run['score']}/{run['scale']}" if run["score"] is not None else ""]))
+        if rating:
+            where = f" in {run['environment']}" if run.get("environment") else ""
+            _add_observation(out, "sandbox_verdict", rating, source, f"{name}{where}: {rating}. This is the provider's own rating. A low score is no proof that the file is benign, and repeated runs of one file are not independent.", "sandbox_behavior", run)
+        for label in filter(None, (_clean(x) for x in run["signals"][:40])):
+            _add_observation(out, "behavior", label, source, f"{source} behavior signal: {label}.", "sandbox_behavior", {"analysis": run["id"], "signal": label})
 
 
 def _normalize_abuseipdb(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:
     normalized = _first_dict(data, ["normalized"]) or (data if isinstance(data, dict) else {})
-    score = _clean(normalized.get("abuse_confidence_score") or normalized.get("abuseConfidenceScore"))
-    if score:
-        _add_observation(out, "reputation_score", score, source, f"AbuseIPDB abuse confidence score is {score}.", "reputation", normalized)
+    # Report comments are free text by unknown users and can contain log data, so they are left out.
+    facts = {k: v for k, v in normalized.items() if k not in {"recent_reports", "reports", "raw", "relationships"}}
+    score = next((normalized[k] for k in ("score", "abuse_confidence_score", "abuseConfidenceScore") if normalized.get(k) is not None), None)
+    days = normalized.get("max_age_days")
+    if score is not None:
+        score = _clean(score) or str(score)
+        _add_observation(out, "reputation_score", score, source, f"AbuseIPDB abuse confidence score is {score}{f' for the last {days} days' if days else ''}.", "reputation", facts)
     total = _clean(normalized.get("total_reports") or normalized.get("totalReports"))
     if total:
-        _add_observation(out, "report_count", total, source, f"AbuseIPDB reports count is {total}.", "reputation", normalized)
+        _add_observation(out, "report_count", total, source, f"AbuseIPDB users filed {total} unverified report(s).", "reputation", facts)
 
 
 def _normalize_greynoise(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:
     row = data if isinstance(data, dict) else {}
+    if row.get("lookup_status"):
+        return
     classification = _clean(row.get("classification"))
     noise = row.get("noise")
     riot = row.get("riot")
     if classification:
         _add_observation(out, "noise_classification", classification, source, f"GreyNoise classifies the IP as {classification}.", "noise_context", row)
     if noise is not None:
-        _add_observation(out, "internet_noise", str(bool(noise)).lower(), source, f"GreyNoise noise={bool(noise)}.", "noise_context", row)
+        _add_observation(out, "internet_noise", str(bool(noise)).lower(), source, "GreyNoise saw the IP scan the internet." if noise else "GreyNoise did not see the IP scan the internet.", "noise_context", row)
     if riot is not None:
-        _add_observation(out, "benign_service", str(bool(riot)).lower(), source, f"GreyNoise RIOT benign service={bool(riot)}.", "noise_context", row)
+        _add_observation(out, "benign_service", str(bool(riot)).lower(), source, "The IP belongs to a known business service (GreyNoise)." if riot else "The IP is not in the GreyNoise business service data.", "noise_context", row)
 
 
 def _normalize_infra(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:
@@ -419,10 +630,16 @@ def _normalize_infra(source: str, data: Any, root: Dict[str, str], out: Dict[str
 
 def _normalize_pulsedive(source: str, data: Any, root: Dict[str, str], out: Dict[str, List[Dict[str, Any]]]) -> None:
     row = data if isinstance(data, dict) else {}
-    risk = _clean(row.get("risk") or row.get("risk_recommended"))
+    norm = row.get("normalized") if isinstance(row.get("normalized"), dict) else {}
+    indicator = norm.get("indicator") if isinstance(norm.get("indicator"), dict) else {}
+    risk = _clean(indicator.get("risk") or row.get("risk") or row.get("risk_recommended"))
     if risk:
         _add_observation(out, "reputation_score", risk, source, f"Pulsedive risk is {risk}.", "reputation", row)
-    threat = _clean(row.get("threat") or row.get("threats"))
+    for item in _as_list(norm.get("threats"))[:20]:
+        name = _clean(item.get("name")) if isinstance(item, dict) else ""
+        if name:  # a dated link in Pulsedive, not a finding about the indicator itself
+            _add_observation(out, "historical_threat_association", name, source, f"Pulsedive once linked the indicator to {name}.", "external_provider", item)
+    threat = _clean(row.get("threat") or row.get("threats")) if not norm else ""
     if threat:
         _add_claim(out, "threat", threat, source, f"Pulsedive threat context includes {threat}.", "external_provider", row)
 
@@ -712,7 +929,8 @@ def _root(context: Dict[str, Any]) -> Dict[str, str]:
 def _provider_like_top_level(context: Dict[str, Any]) -> List[Tuple[str, Any]]:
     if not isinstance(context, dict):
         return []
-    skip = {"page", "title", "query", "providers", "artifacts", "context_meta", "visible_text", "findings", "intelligence", "intel_summary"}
+    skip = {"page", "title", "query", "providers", "artifacts", "context_meta", "visible_text", "findings", "intelligence", "intel_summary",
+            "sources_queried", "not_queried"}
     out = []
     for key, value in context.items():
         if key in skip or not isinstance(value, (dict, list)):

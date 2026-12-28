@@ -21,11 +21,13 @@ from intel_query import (
     refang_value,
 )
 
+from x_monitor import KNOWN_TLDS
+
 logger = logging.getLogger("mantis.cti.extract")
 
 # Bump when extraction rules change: the sync job re-extracts all stored
 # articles once per version so rule improvements apply retroactively.
-CTI_EXTRACT_VERSION = 3
+CTI_EXTRACT_VERSION = 4
 
 HASH_RE = re.compile(r"\b[a-fA-F0-9]{32}\b|\b[a-fA-F0-9]{40}\b"
                       r"|\b[a-fA-F0-9]{64}\b|\b[a-fA-F0-9]{96}\b|\b[a-fA-F0-9]{128}\b")
@@ -112,6 +114,11 @@ def _domain_ok(token: str, text: str = "", start: int = -1) -> str:
     if _looks_like_code_member(token, text=text, start=start):
         return ""
     if lowered.rsplit(".", 1)[-1] in TLD_SKIP:
+        return ""
+    if lowered in {"asp.net", "vb.net", "ado.net"}:
+        return ""
+    # Code such as "torch.where" also looks like a domain. A name the author defanged is always meant as one.
+    if text and lowered.rsplit(".", 1)[-1] not in KNOWN_TLDS:
         return ""
     if not is_domain(token):
         return ""

@@ -3,15 +3,13 @@
 
     const BASE = location.protocol === 'file:' ? 'http://127.0.0.1:9999' : location.origin;
     const KEY_NAMES = ['vt', 'silentpush', 'driftnet', 'urlscan', 'ha', 'shodan', 'censys', 'etugen', 'zoomeye', 'pulsedive', 'fofa', 'validin', 'netlas', 'abuseipdb', 'dnsdumpster', 'greynoise'];
-    const SEED_SOURCES = ['virustotal', 'silentpush', 'driftnet', 'shodan', 'censys', 'fofa', 'zoomeye', 'validin', 'etugen', 'urlscan', 'greynoise', 'ripe', 'crtsh', 'netlas'];
+    const SEED_SOURCES = ['virustotal', 'silentpush', 'driftnet', 'shodan', 'censys', 'fofa', 'validin', 'etugen', 'urlscan', 'greynoise', 'ripe', 'crtsh', 'netlas'];
     
     const state = {
         preview: null,
         result: null,
-        pane: 'queries',
         seed: '',
         request: null,
-        candidateFilters: { framework: '', source: '', country: '', evidence: '' },
         playbooks: {
             q: '',
             engine: 'all',
@@ -27,6 +25,12 @@
 
     const id = value => document.getElementById(value);
     const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+    const { safeUrl, progressHtml, stateHtml } = window.MantisUtils, results = window.InfraResults;
+    const number = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+    const canEdit = () => { const user = window.MantisAuth?.getUser?.(); return !user || window.MantisAuth.isAdmin(); };
+    let savedKeys = {};
+    // The newest catalog request wins. `catalogUser` changes with the signed-in person, so that late answers of the editor are dropped.
+    let catalogRequest = 0, catalogUser = 0, catalogSearchTimer = 0;
     const keys = () => Object.fromEntries(KEY_NAMES.map(name => [`${name}_key`, localStorage.getItem(`ioc_${name}_key`) || '']));
     const providers = () => [...document.querySelectorAll('.infra-provider-check:checked:not(:disabled)')].map(node => node.value);
     const seed = () => (id('ioc-input')?.value || '').trim();
@@ -42,23 +46,30 @@
         const node = id('infra-hunt-status');
         if (node) {
             node.className = `infra-hunt-status ${type}`.trim();
-            node.innerHTML = message;
+            node.textContent = message;
             node.style.display = message ? 'block' : 'none';
         }
     }
 
     function updateButtons() {
-        const isBusy = Boolean(state.request);
+        const isBusy = Boolean(state.request), kept = state.result || state.preview;
         const runButton = id('infra-hunt-run');
-        runButton.hidden = !state.preview && !state.result;
+        runButton.hidden = !state.preview || state.seed !== seed();
         runButton.disabled = isBusy || runButton.hidden;
+        const calls = state.result ? null : state.preview?.estimated_calls;
+        runButton.classList.toggle('primary', !state.result);
+        document.querySelector('.search-container')?.classList.toggle('has-infra-result', Boolean(kept || isBusy));
+        runButton.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">manage_search</span> ${state.result ? 'Search related hosts again' : 'Search related hosts'}${Number.isFinite(calls) ? ` <small>up to ${calls} ${calls === 1 ? 'request' : 'requests'}</small>` : ''}`;
+        const root = id('infra-hunt-workspace');
+        root.classList.toggle('is-loading', isBusy && Boolean(kept));
+        root.setAttribute('aria-busy', String(isBusy));
         const searchBtn = id('btn-search');
         if (searchBtn && document.body.classList.contains('infra-hunt-mode')) {
             searchBtn.disabled = isBusy;
             searchBtn.dataset.infraBusy = String(isBusy);
             searchBtn.innerHTML = isBusy
-                ? '<i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> Working&hellip;'
-                : '<i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Preview hunt';
+                ? '<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Working&hellip;'
+                : '<span class="material-symbols-outlined" aria-hidden="true">search</span> Investigate';
         }
     }
 
@@ -72,13 +83,24 @@
         };
     }
 
+    /** Keys that are saved on the server count too. The answer holds only yes or no for each engine. */
+    async function loadSavedKeys() {
+        try {
+            const data = await api('/api/infra-hunts/providers');
+            savedKeys = Object.fromEntries((data.providers || []).map(item => [item.id, item.configured === true]));
+        } catch (_) {
+            savedKeys = {};
+        }
+        refreshProviderBadges();
+    }
+
     function refreshProviderBadges() {
         const localKeys = keys();
         document.querySelectorAll('.infra-hunt-provider[data-provider]').forEach(label => {
             const provider = label.dataset.provider;
             const badge = label.querySelector('em');
             const check = label.querySelector('.infra-provider-check');
-            const configured = provider === 'greynoise' || Boolean(localKeys[`${provider}_key`]);
+            const configured = Boolean(localKeys[`${provider}_key`]) || savedKeys[provider] === true;
             label.classList.toggle('missing-key', !configured);
             if (check) {
                 if (!configured) {
@@ -92,62 +114,84 @@
                 }
             }
             if (badge) {
-                badge.textContent = configured ? (provider === 'greynoise' && !localKeys.greynoise_key ? 'Community' : '') : 'Key required';
-                badge.title = configured ? 'Engine ready for queries' : 'Add API key in Settings to enable this engine';
+                const row = configured && ((state.result || state.preview)?.coverage || []).find(item => item.phase === 'expansion' && item.provider === provider && item.status === 'no_query');
+                badge.textContent = !configured ? 'Key required' : row ? row.reason === 'legacy_fields' ? 'Outdated fields, not sent' : 'No search for this seed' : check?.checked ? 'Selected' : 'Not selected';
+                badge.title = configured ? '' : 'Add the API key in Settings to use this engine.';
             }
         });
-        id('infra-engine-count').textContent = `${providers().length} selected`;
+        const names = [...document.querySelectorAll('.infra-hunt-provider[data-provider]')].filter(label => providers().includes(label.dataset.provider)).map(label => label.querySelector('.infra-provider-name')?.textContent || label.dataset.provider);
+        const all = document.querySelectorAll('.infra-hunt-provider[data-provider]').length, missing = document.querySelectorAll('.infra-hunt-provider.missing-key').length;
+        id('infra-engine-count').textContent = `${names.length} of ${all} engines${missing ? `, ${missing} without a key` : ''}. ${number(id('infra-hunt-signal-count')?.value || 3)} values per search`;
+        id('infra-engine-count').title = names.join(', ');
     }
 
+    /** Draws the newest answer. The highest number of requests of the first lookup stays part of the total. */
+    function show(data, run, tab) {
+        const settings = id('infra-engine-count')?.closest?.('details');
+        if (settings) settings.open = false;
+        results.render(id('infra-hunt-workspace'), data, { seed: state.seed, run, tab, at: data.persistence?.searched_at || new Date().toISOString(),
+            before: run ? number((data.requests?.preview || state.preview?.requests)?.seed_max) : 0, earlier: run ? (data.requests?.preview || state.preview?.requests)?.actual : null });
+        refreshProviderBadges();
+    }
+
+    /** Looks up the seed. An earlier result of the same seed stays visible until the new one is there. */
     async function preview() {
         const value = seed();
-        if (!value) return status('Enter an infrastructure indicator to preview a hunt.', 'error');
+        if (!value) return status('Enter an infrastructure indicator to investigate.', 'error');
         if (!providers().length) {
             id('infra-engine-count').closest('details').open = true;
-            return status('Select at least one expansion engine in Hunt settings.', 'error');
+            return status('Select at least one engine in Search settings.', 'error');
         }
 
-        clearHunt();
-        id('infra-hunt-workspace').replaceChildren();
-        const request = new AbortController();
+        state.request?.abort();
+        const request = new AbortController(), earlier = state.seed === value && Boolean(state.preview);
         state.request = request;
+        if (!earlier) {
+            state.preview = state.result = null;
+            state.seed = value;
+            id('infra-hunt-workspace').innerHTML = `<div class="infra-loading">${progressHtml({ label: `Looking up ${results.shown(value)}`, detail: 'Asking the sources what they already know about this indicator.' })}</div>`;
+        }
         updateButtons();
-        status('Enriching indicator and preparing queries&hellip;', 'running');
+        status(earlier ? 'Looking up the seed again. The earlier result stays visible until then.' : '', 'running');
 
         try {
             const data = await api('/api/infra-hunts/preview', { method: 'POST', body: JSON.stringify(payload(value)), signal: request.signal });
             if (state.request !== request) return;
             state.preview = data;
-            state.seed = value;
-            state.pane = 'queries';
-            renderDashboard(data);
-            status('Preview ready. Review the queries or correlate candidates across the selected engines.');
+            state.result = null;
+            show(data, false, earlier ? '' : 'overview');
+            status('');
         } catch (error) {
-            if (state.request === request) status(`Preview failed: ${esc(error.message)}`, 'error');
+            if (state.request !== request) return;
+            if (earlier) status(`The lookup failed: ${error.message} The earlier result is still shown.`, 'error');
+            else {
+                id('infra-hunt-workspace').innerHTML = `<div class="infra-empty">${stateHtml('error', 'The lookup failed', `${error.message} This says nothing about the seed. Use Investigate to try again.`)}</div>`;
+                status('');
+            }
         } finally {
             finishRequest(request);
         }
     }
 
+    /** Searches the engines. The seed lookup stays visible until the answer is there, and also when the search fails. */
     async function run() {
         const value = seed();
         if (state.request || !state.preview || state.seed !== value) return;
-        if (!providers().length) return status('Select at least one expansion engine in Hunt settings.', 'error');
+        if (!providers().length) return status('Select at least one engine in Search settings.', 'error');
 
         const request = new AbortController();
         state.request = request;
         updateButtons();
-        status('Querying engines and scoring candidates&hellip;', 'running');
+        status('Searching the engines and comparing their records with the seed. The current result stays visible until then.', 'running');
 
         try {
             const data = await api('/api/infra-hunts/run', { method: 'POST', body: JSON.stringify(payload(value)), signal: request.signal });
             if (state.request !== request) return;
             state.result = data;
-            state.pane = 'candidates';
-            renderDashboard(data, true);
-            status('Correlation complete.');
+            show(data, true, 'relationships');
+            status('');
         } catch (error) {
-            if (state.request === request) status(`Correlation failed: ${esc(error.message)}`, 'error');
+            if (state.request === request) status(`The search for related hosts failed: ${error.message} The earlier result is still shown.`, 'error');
         } finally {
             finishRequest(request);
         }
@@ -159,61 +203,7 @@
         updateButtons();
     }
 
-    function getSignalLabel(kind) {
-        const mapping = {
-            'cert_serial': 'TLS Serial Number',
-            'cert_subject_dn': 'Subject Distinguished Name',
-            'cert_issuer_dn': 'Issuer Distinguished Name',
-            'cert_fingerprint_sha256': 'Cert SHA-256 Fingerprint',
-            'cert_fingerprint_sha1': 'Cert SHA-1 Fingerprint',
-            'jarm': 'JARM TLS Fingerprint',
-            'http_server': 'HTTP Server Header',
-            'http_title': 'HTML Page Title',
-            'http_status': 'HTTP Response Code',
-            'favicon_md5': 'Favicon MD5 Hash',
-            'favicon_mmh3': 'Favicon Murmur3 Hash',
-            'asn': 'Autonomous System (ASN)',
-            'autonomous_system': 'Routing AS Number',
-            'port': 'Exposed Service Port',
-            'ports': 'Open Ports List',
-            'hostname': 'Associated Hostname / PTR',
-            'san_domain': 'Subject Alternative Name (SAN)',
-            'reverse_dns': 'Reverse DNS Record',
-            'ip': 'Host IP Address'
-        };
-        return mapping[kind] || kind.replaceAll('_', ' ').toUpperCase();
-    }
-
-    function renderC2Matches(matches) {
-        if (!matches || !matches.length) return '';
-
-        return `
-        <div class="infra-c2-alerts">
-            ${matches.map(m => `
-                <div class="infra-c2-alert-card">
-                    <div class="infra-c2-alert-head">
-                        <i class="fa-solid fa-triangle-exclamation"></i>
-                        <div class="infra-c2-alert-text">
-                            <strong>🎯 Threat Attribution Match: ${esc(m.family)}</strong>
-                            <span>${esc(m.category)} · Matched via ${esc(m.matched_by)} (<code>${esc(m.matched_value)}</code>)</span>
-                            <p>${esc(m.description)}</p>
-                        </div>
-                        <span class="infra-confidence high">${esc(m.confidence)} CONFIDENCE</span>
-                    </div>
-                    ${(m.recommended_queries && m.recommended_queries.length) ? `
-                        <div class="infra-c2-subqueries">
-                            <span class="infra-subqueries-title"><i class="fa-solid fa-crosshairs"></i> Curated ${esc(m.family)} Hunting Queries:</span>
-                            <div class="infra-query-deck mini">
-                                ${m.recommended_queries.map(rq => renderSingleQueryCard(rq)).join('')}
-                            </div>
-                        </div>
-                    ` : ''}
-                </div>
-            `).join('')}
-        </div>`;
-    }
-
-    function renderSingleQueryCard(item, compactActions = false) {
+    function renderSingleQueryCard(item) {
         const provider = (item.engine || item.provider || '').toLowerCase();
         const isOpenDir = provider === 'etugen' && (
             item.focus === 'open_directory' || 
@@ -225,223 +215,39 @@
             (item.technique || '').toLowerCase().includes('open directory')
         );
         const providerName = isOpenDir ? 'ETUGEN (OPEN-DIR)' : provider.toUpperCase();
-        const signals = item.signals || [];
-        const strength = item.estimated_strength;
-        const extUrl = item.external_url || '';
+        const extUrl = safeUrl(item.external_url), sourceUrl = safeUrl(item.source_url);
         const notes = item.notes || '';
         const technique = item.technique || '';
         const family = item.family || '';
-        const isEtugen = provider === 'etugen';
 
         return `
-        <article class="infra-query-card ${compactActions ? 'catalog-query-card' : ''}" data-engine="${esc(provider)}">
+        <article class="infra-query-card catalog-query-card" data-engine="${esc(provider)}">
             <header>
                 <div class="infra-engine-info">
                     <span class="infra-engine-badge is-${esc(provider)}">${esc(providerName)}</span>
-                    ${isOpenDir ? `<span class="infra-opendir-badge"><i class="fa-solid fa-folder-open"></i> Open-Directory</span>` : ''}
+                    ${isOpenDir ? `<span class="infra-opendir-badge"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Open-Directory</span>` : ''}
                     ${family ? `<span class="infra-family-badge">${esc(family)}</span>` : ''}
                     ${technique ? `<span class="infra-mode-badge">${esc(technique)}</span>` : (!isOpenDir ? `<span class="infra-mode-badge">${esc((item.mode || 'Search').replaceAll('_', ' '))}</span>` : '')}
                 </div>
-                ${notes ? `<small class="infra-notes">${esc(notes)}</small>` : strength != null ? `<span class="infra-strength-badge">Signal score <strong>${esc(strength)}</strong></span>` : ''}
+                ${notes ? `<small class="infra-notes">${esc(notes)}</small>` : ''}
+                <small class="infra-notes">${sourceUrl ? 'Curated source linked' : 'Source not recorded'} · Passive reference query; matches require corroboration and do not confirm malicious infrastructure.</small>
             </header>
             <div class="infra-query-body">
                 <pre class="infra-query-code"><code>${esc(item.query)}</code></pre>
             </div>
-            ${signals.length ? `
-            <div class="infra-query-signals">
-                <span class="infra-signals-label">Supporting signals</span>
-                ${signals.map(s => `<span class="infra-hunt-chip" title="Weight ${esc(s.weight)}"><span>${esc(getSignalLabel(s.kind))}</span> <code>${esc(s.value)}</code></span>`).join('')}
-            </div>` : ''}
             <div class="infra-query-actions">
-                <button type="button" class="infra-hunt-btn query-copy-btn" data-copy-text="${esc(item.query)}" ${compactActions ? 'data-icon-only' : ''} aria-label="Copy query" title="Copy query">
-                    <i class="fa-solid fa-copy" aria-hidden="true"></i>${compactActions ? '' : ' Copy Query'}
+                <button type="button" class="infra-hunt-btn query-copy-btn" data-copy-text="${esc(item.query)}" data-icon-only aria-label="Copy query" title="Copy query">
+                    <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
                 </button>
                 ${extUrl ? `
                 <a href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer" class="infra-hunt-btn external-link" aria-label="Open query in ${esc(providerName)} (new tab)" title="Open in ${esc(providerName)} (new tab)">
-                    <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>${compactActions ? '' : ` Open in ${isEtugen ? (isOpenDir ? 'Etugen Trashpile' : 'Etugen Search') : (provider === 'zoomeye' ? 'ZoomEye' : esc(providerName))}`}
+                    <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
                 </a>` : ''}
-                ${compactActions && item.source_url ? `<a href="${esc(item.source_url)}" target="_blank" rel="noopener noreferrer" class="infra-hunt-btn external-link" aria-label="View fingerprint source (new tab)" title="Fingerprint source"><i class="fa-solid fa-book-open" aria-hidden="true"></i></a>` : ''}
-                ${compactActions && item.id ? `<button type="button" class="infra-hunt-btn" data-pb-edit="${esc(item.id)}" aria-label="Edit query" title="Edit query"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>` : ''}
+                ${sourceUrl ? `<a href="${esc(sourceUrl)}" target="_blank" rel="noopener noreferrer" class="infra-hunt-btn external-link" aria-label="View fingerprint source (new tab)" title="Fingerprint source"><span class="material-symbols-outlined" aria-hidden="true">menu_book</span></a>` : ''}
+                ${item.id ? `<button type="button" class="infra-hunt-btn" data-pb-case="${esc(item.id)}" aria-label="Add reference query to case" title="Add to Case"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>` : ''}
+                ${item.id && canEdit() ? `<button type="button" class="infra-hunt-btn" data-pb-edit="${esc(item.id)}" aria-label="Edit query" title="Edit query"><span class="material-symbols-outlined" aria-hidden="true">edit</span></button>` : ''}
             </div>
         </article>`;
-    }
-
-    function renderQueryDeck(queries, c2Matches = []) {
-        let alertHtml = renderC2Matches(c2Matches);
-
-        if (!queries || !queries.length) {
-            return alertHtml + '<div class="infra-hunt-empty"><i class="fa-solid fa-magnifying-glass-arrow-right" style="font-size:1.8rem;margin-bottom:10px;opacity:.5;"></i><div>No search queries could be composed from the seed signals. Try selecting more engines or using an IP/domain with exposed HTTP/TLS services.</div></div>';
-        }
-
-        return alertHtml + `<div class="infra-query-deck">${queries.map(item => renderSingleQueryCard(item)).join('')}</div>`;
-    }
-
-    function renderSignalsDeck(features) {
-        if (!features || !features.ranked || !features.ranked.length) {
-            return '<div class="infra-hunt-empty"><i class="fa-solid fa-fingerprint" style="font-size:1.8rem;margin-bottom:10px;opacity:.5;"></i><div>No distinctive fingerprints or metadata signals extracted from this seed.</div></div>';
-        }
-
-        const categories = features.categories || {};
-        const catConfig = [
-            { id: 'certificates', label: 'TLS & Certificate Fingerprints', icon: 'fa-shield-halved', color: '#4cc9f0' },
-            { id: 'web', label: 'Web & Application Signatures', icon: 'fa-globe', color: '#ffd166' },
-            { id: 'network', label: 'Network & Autonomous System (ASN)', icon: 'fa-network-wired', color: '#7209b7' },
-            { id: 'hosts', label: 'Associated Infrastructure & Hosts', icon: 'fa-server', color: '#06d6a0' }
-        ];
-
-        let html = '<div class="infra-signals-grid">';
-
-        catConfig.forEach(cat => {
-            const list = categories[cat.id] || [];
-            if (!list.length) return;
-
-            html += `
-            <div class="infra-signal-category">
-                <div class="infra-category-header">
-                    <i class="fa-solid ${cat.icon}" style="color: ${cat.color};"></i>
-                    <strong>${esc(cat.label)}</strong>
-                    <span class="infra-count-badge">${list.length}</span>
-                </div>
-                <div class="infra-signal-table-wrap" role="region" tabindex="0" aria-label="${esc(cat.label)}">
-                    <table class="infra-signal-table">
-                        <thead>
-                            <tr>
-                                <th scope="col" class="signal-name">Fingerprint</th>
-                                <th scope="col">Observed value</th>
-                                <th scope="col" class="signal-action">Copy</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            ${list.map(s => {
-                                const isDistinctive = s.distinctive || (s.weight && s.weight >= 2);
-                                const label = getSignalLabel(s.kind);
-                                return `
-                                <tr>
-                                    <td class="signal-name">
-                                        <div class="signal-kind-title">${esc(label)}</div>
-                                        <span class="infra-distinct-chip ${isDistinctive ? 'distinctive' : 'context'}">
-                                            ${isDistinctive ? 'Distinctive' : 'Contextual'}
-                                        </span>
-                                    </td>
-                                    <td class="signal-val">
-                                        <code class="infra-hunt-code">${esc(s.value)}</code>
-                                    </td>
-                                    <td class="signal-action">
-                                        <button type="button" class="infra-hunt-btn mini-btn" data-copy-text="${esc(s.value)}" aria-label="Copy ${esc(label)} value" title="Copy signal value">
-                                            <i class="fa-solid fa-copy" aria-hidden="true"></i>
-                                        </button>
-                                    </td>
-                                </tr>`;
-                            }).join('')}
-                        </tbody>
-                    </table>
-                </div>
-            </div>`;
-        });
-
-        html += '</div>';
-        return html;
-    }
-
-    function renderCandidates(candidates, isPreview = false) {
-        if (!candidates || !candidates.length) {
-            if (isPreview) {
-                return `
-                <div class="infra-hunt-empty">
-                    <i class="fa-solid fa-arrows-split-up-and-left" style="font-size:2rem;margin-bottom:12px;color:var(--accent);opacity:.7;"></i>
-                    <h4>Ready to correlate</h4>
-                    <p>Use <strong>Correlate candidates</strong> to search the selected engines and score overlapping infrastructure.</p>
-                </div>`;
-            }
-            return `
-            <div class="infra-hunt-empty">
-                <i class="fa-solid fa-circle-nodes" style="font-size:2rem;margin-bottom:12px;opacity:.5;"></i>
-                <h4>No correlated candidates</h4>
-                <p>No candidates met the correlation threshold. Open the <strong>Queries</strong> tab to pivot directly in your search engine.</p>
-            </div>`;
-        }
-
-        const intel = item => (item.offensive_ai_intel || []).flatMap(record => {
-            const aggregated = record.aggregated || {};
-            return [{frameworks: aggregated.frameworks || [], sources: (aggregated.sources || []).map(source => source.name || source.id),
-                country: aggregated.country || '', evidence: record.evidence_classifications || [], asn: aggregated.asn || '',
-                services: aggregated.services || [], curated: (record.curated_incidents || []).length > 0,
-                published: aggregated.feed_published_at || ''}];
-        });
-        const facets = key => [...new Set(candidates.flatMap(item => intel(item).flatMap(row => key === 'framework' ? row.frameworks : key === 'source' ? row.sources : key === 'evidence' ? row.evidence : [row.country])).filter(Boolean))].sort();
-        const filters = state.candidateFilters;
-        const visible = candidates.filter(item => {
-            const rows = intel(item);
-            return (!filters.framework || rows.some(row => row.frameworks.includes(filters.framework)))
-                && (!filters.source || rows.some(row => row.sources.includes(filters.source)))
-                && (!filters.country || rows.some(row => row.country === filters.country))
-                && (!filters.evidence || rows.some(row => row.evidence.includes(filters.evidence)));
-        });
-        const select = (key, label) => `<label>${label}<select data-oai-candidate-filter="${key}"><option value="">All</option>${facets(key).map(value => `<option ${filters[key] === value ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select></label>`;
-        return `
-        <div class="infra-candidates-wrap">
-            <div class="infra-candidates-toolbar">
-                <span class="infra-toolbar-title">Correlated infrastructure · ${visible.length}/${candidates.length}</span>
-                <div class="infra-export-actions">
-                    <button id="infra-export-json" class="infra-hunt-btn"><i class="fa-solid fa-file-code"></i> Export JSON</button>
-                    <button id="infra-export-csv" class="infra-hunt-btn"><i class="fa-solid fa-file-csv"></i> Export CSV</button>
-                </div>
-            </div>
-            ${candidates.some(item => intel(item).length) ? `<div class="infra-candidates-toolbar">${select('framework','Framework')}${select('source','Source')}${select('country','Country')}${select('evidence','Evidence type')}</div>` : ''}
-            <div class="infra-hunt-table-wrap dark-scroll" role="region" tabindex="0" aria-label="Correlated infrastructure table">
-                <table class="infra-hunt-table">
-                    <thead>
-                        <tr>
-                            <th>Candidate Indicator</th>
-                            <th>Type</th>
-                            <th>Affiliation Score</th>
-                            <th>Confidence</th>
-                            <th>Observed In</th>
-                            <th>Correlated Evidence</th>
-                            <th style="text-align:right;">Pivot</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${visible.map(item => `
-                        <tr>
-                            <td>
-                                <strong class="infra-hunt-code">${esc(item.value)}</strong>
-                                ${item.published_observation ? '<div class="infra-hunt-chip validation">Previously published</div>' : item.publication_status === 'no-longer-listed' ? '<div class="infra-hunt-chip validation">No longer listed</div>' : ''}
-                            </td>
-                            <td>
-                                <span class="infra-type-badge ${esc(item.value_type)}">${esc((item.value_type || 'node').toUpperCase())}</span>
-                            </td>
-                            <td class="infra-score">
-                                <strong>${esc(item.score)}/100</strong>
-                                <div class="infra-score-bar"><i style="width:${Math.max(8, Math.min(100, item.score))}%"></i></div>
-                            </td>
-                            <td>
-                                <span class="infra-confidence ${esc(item.confidence || 'medium')}">${esc((item.confidence || 'medium').toUpperCase())}</span>
-                            </td>
-                            <td>
-                                ${(item.providers || []).map(p => `<span class="infra-hunt-chip">${esc(p)}</span>`).join('')}
-                            </td>
-                            <td>
-                                ${(item.evidence || []).slice(0, 6).map(e => `
-                                    <span class="infra-hunt-chip ${e.validation_only ? 'validation' : ''}" title="${esc(e.value || '')}">
-                                        ${esc(getSignalLabel(e.kind))} ${e.weight ? (e.weight > 0 ? `+${e.weight}` : e.weight) : ''}
-                                    </span>
-                                `).join('')}
-                                ${intel(item).map(row => `<div style="margin-top:6px"><span class="infra-hunt-chip">${row.frameworks.map(esc).join(' · ') || 'Published context'}</span>
-                                    ${row.country ? `<span class="infra-hunt-chip">${esc(row.country)}</span>` : ''}${row.asn ? `<span class="infra-hunt-chip">${esc(row.asn)}</span>` : ''}
-                                    ${row.curated ? '<span class="infra-hunt-chip validation">Curated incident</span>' : ''}
-                                    <small>${row.sources.map(esc).join(' · ')}${row.published ? ` · ${esc(row.published)}` : ''}</small></div>`).join('')}
-                            </td>
-                            <td style="text-align:right;">
-                                <button class="infra-hunt-btn pivot-btn" data-infra-pivot="${esc(item.value)}" title="Pivot and hunt infrastructure for this indicator">
-                                    <i class="fa-solid fa-crosshairs"></i> Pivot
-                                </button>
-                            </td>
-                        </tr>`).join('')}
-                    </tbody>
-                </table>
-            </div>
-        </div>`;
     }
 
     function getPageNumbers(current, total) {
@@ -470,10 +276,13 @@
     }
 
     async function loadPlaybooks() {
+        const request = ++catalogRequest;
         state.playbooks.loading = true;
         const container = id('infra-playbooks-content');
-        if (container) {
-            container.innerHTML = '<div class="infra-hunt-empty"><i class="fa-solid fa-circle-notch fa-spin" style="font-size:2rem;color:var(--accent);"></i><div style="margin-top:10px;">Loading curated C2 threat playbooks…</div></div>';
+        // While somebody types in the search field, the field stays in the page.
+        const typing = document.activeElement?.id === 'infra-playbook-search-input';
+        if (container && !typing) {
+            container.innerHTML = '<div class="infra-hunt-empty"><span class="material-symbols-outlined ms-spin" style="font-size:2rem;color:var(--accent);" aria-hidden="true">progress_activity</span><div style="margin-top:10px;">Loading curated C2 threat playbooks…</div></div>';
         }
 
         try {
@@ -489,18 +298,44 @@
                 offset: offset
             });
             const data = await api(`/api/infra-hunts/playbooks?${params.toString()}`);
-            if (container !== id('infra-playbooks-content')) return;
+            if (request !== catalogRequest || container !== id('infra-playbooks-content')) return;
             state.playbooks.items = data.items || [];
             state.playbooks.total = data.total || 0;
             state.playbooks.aggregates = data.aggregates || {};
+            const field = document.activeElement?.id === 'infra-playbook-search-input' ? document.activeElement : null;
+            const typed = field && { value: field.value, start: field.selectionStart, end: field.selectionEnd };
             renderPlaybooksView();
+            const next = typed && id('infra-playbook-search-input');
+            if (next) {
+                next.value = typed.value;
+                next.focus();
+                next.setSelectionRange(typed.start, typed.end);
+            }
         } catch (err) {
+            if (request !== catalogRequest) return;
             if (container) {
                 container.innerHTML = `<div class="infra-hunt-empty"><span style="color:#ff8f8f;">Failed to load playbooks: ${esc(err.message)}</span></div>`;
             }
         } finally {
-            state.playbooks.loading = false;
+            if (request === catalogRequest) state.playbooks.loading = false;
         }
+    }
+
+    /** Filters, records and the editor of one person are not left for the next. */
+    function resetCatalog() {
+        catalogRequest += 1;
+        catalogUser += 1;
+        clearTimeout(catalogSearchTimer);
+        Object.assign(state.playbooks, { q: '', engine: 'all', category: 'all', items: [], total: 0, aggregates: {}, loading: false, page: 1, pageSize: 25 });
+        const dialog = id('pb-query-dialog');
+        if (dialog) {
+            dialog.close?.();
+            dialog.innerHTML = '';
+        }
+        const container = id('infra-playbooks-content');
+        if (!container) return;
+        container.innerHTML = '';
+        if (!container.hidden && id('c2-hunting-catalog-pane')?.style.display === 'block' && window.MantisAuth?.getUser?.() !== null) loadPlaybooks();
     }
 
     function renderPlaybooksView() {
@@ -530,35 +365,35 @@
         let enginePresetHubHtml = '';
         if (engine === 'etugen') {
             const highSignalEtugen = [
-                { label: 'Open Dirs (port 8000)', query: 'title LIKE "Index of%" AND port:8000', icon: 'fa-folder-open' },
-                { label: 'Cobalt Strike', query: 'label:"C2:CobaltStrike"', icon: 'fa-skull-crossbones' },
-                { label: 'C2 Teamservers', query: 'label:c2', icon: 'fa-server' },
-                { label: 'Exposed Secrets', query: 'label:exposed-secrets', icon: 'fa-key' },
-                { label: 'Git Configs', query: 'path LIKE %/.git/config%', icon: 'fa-code-branch' },
-                { label: 'Shell History', query: 'filename:.bash_history', icon: 'fa-terminal' },
-                { label: 'Supershell C2', query: 'malware:Supershell', icon: 'fa-biohazard' },
-                { label: 'Web Shells', query: 'label:webshell', icon: 'fa-file-code' }
+                { label: 'Open Dirs (port 8000)', query: 'title LIKE "Index of%" AND port:8000', icon: 'folder_open' },
+                { label: 'Cobalt Strike', query: 'label:"C2:CobaltStrike"', icon: 'dangerous' },
+                { label: 'C2 Teamservers', query: 'label:c2', icon: 'dns' },
+                { label: 'Exposed Secrets', query: 'label:exposed-secrets', icon: 'key' },
+                { label: 'Git Configs', query: 'path LIKE %/.git/config%', icon: 'account_tree' },
+                { label: 'Shell History', query: 'filename:.bash_history', icon: 'terminal' },
+                { label: 'Supershell C2', query: 'malware:Supershell', icon: 'coronavirus' },
+                { label: 'Web Shells', query: 'label:webshell', icon: 'code' }
             ];
             const currentSelectedLabel = q.startsWith('label:') ? q.replace('label:', '').replace(/"/g, '') : '';
             enginePresetHubHtml = `
                 <div class="engine-preset-hub is-etugen">
                     <div class="preset-hub-header">
                         <div class="preset-hub-title">
-                            <span class="hub-pill etugen-pill"><i class="fa-solid fa-folder-tree"></i> ETUGEN OPEN-DIR & TRASHPILE HUB</span>
+                            <span class="hub-pill etugen-pill"><span class="material-symbols-outlined" aria-hidden="true">rule_folder</span> ETUGEN OPEN-DIR & TRASHPILE HUB</span>
                             <span class="hub-subtitle">Quick pivots into exposed open directories, leaked configs & labeled C2 infrastructure</span>
                         </div>
-                        ${q ? `<button type="button" class="preset-reset-btn" id="pb-reset-filter"><i class="fa-solid fa-xmark"></i> Clear Query</button>` : ''}
+                        ${q ? `<button type="button" class="preset-reset-btn" id="pb-reset-filter"><span class="material-symbols-outlined" aria-hidden="true">close</span> Clear Query</button>` : ''}
                     </div>
                     <div class="preset-hub-actions">
                         <div class="preset-hub-quick-chips">
                             ${highSignalEtugen.map(p => `
                                 <button type="button" class="preset-chip ${q === p.query ? 'active' : ''}" data-pb-set-q="${esc(p.query)}">
-                                    <i class="fa-solid ${p.icon}"></i> ${p.label}
+                                    <span class="material-symbols-outlined" aria-hidden="true">${p.icon}</span> ${p.label}
                                 </button>
                             `).join('')}
                         </div>
                         <div class="preset-hub-dropdown-row">
-                            <span class="dropdown-label"><i class="fa-solid fa-tag"></i> Filter by Threat Label (27 classes):</span>
+                            <span class="dropdown-label"><span class="material-symbols-outlined" aria-hidden="true">label</span> Filter by Threat Label (27 classes):</span>
                             <select id="pb-etugen-label-select" class="preset-select">
                                 <option value="">-- Jump to an Etugen Classifier Label --</option>
                                 ${etugenLabels.map(l => `<option value="${l}" ${currentSelectedLabel === l ? 'selected' : ''}>${l}</option>`).join('')}
@@ -569,28 +404,28 @@
             `;
         } else if (engine === 'zoomeye') {
             const zoomeyePresets = [
-                { label: 'Open Directories', query: 'title="Index of /"', icon: 'fa-folder-open' },
-                { label: 'Cobalt Strike Body', query: 'http.body="Cobalt Strike"', icon: 'fa-skull-crossbones' },
-                { label: 'Sliver C2 OpenDir', query: 'http.body="sliver" && title="Index of /"', icon: 'fa-ghost' },
-                { label: 'Mythic C2 Portal', query: 'title="Mythic" && http.body="login"', icon: 'fa-shield-halved' },
-                { label: 'Havoc C2 OpenDir', query: 'http.body="Havoc" && title="Index of /"', icon: 'fa-dragon' },
-                { label: 'Metasploit OpenDir', query: 'title="Index of /" && http.body="metasploit"', icon: 'fa-crosshairs' },
-                { label: 'Git Config Leaks', query: 'title="Index of /.git"', icon: 'fa-code-branch' }
+                { label: 'Open Directories', query: 'title="Index of /"', icon: 'folder_open' },
+                { label: 'Cobalt Strike Body', query: 'http.body="Cobalt Strike"', icon: 'dangerous' },
+                { label: 'Sliver C2 OpenDir', query: 'http.body="sliver" && title="Index of /"', icon: 'visibility_off' },
+                { label: 'Mythic C2 Portal', query: 'title="Mythic" && http.body="login"', icon: 'security' },
+                { label: 'Havoc C2 OpenDir', query: 'http.body="Havoc" && title="Index of /"', icon: 'shield' },
+                { label: 'Metasploit OpenDir', query: 'title="Index of /" && http.body="metasploit"', icon: 'track_changes' },
+                { label: 'Git Config Leaks', query: 'title="Index of /.git"', icon: 'account_tree' }
             ];
             enginePresetHubHtml = `
                 <div class="engine-preset-hub is-zoomeye">
                     <div class="preset-hub-header">
                         <div class="preset-hub-title">
-                            <span class="hub-pill zoomeye-pill"><i class="fa-solid fa-eye"></i> ZOOMEYE THREAT HUNTING PRESETS</span>
+                            <span class="hub-pill zoomeye-pill"><span class="material-symbols-outlined" aria-hidden="true">visibility</span> ZOOMEYE THREAT HUNTING PRESETS</span>
                             <span class="hub-subtitle">Source-derived & EmbeeResearch signatures (C2 frameworks, TLS, Open-Dirs)</span>
                         </div>
-                        ${q ? `<button type="button" class="preset-reset-btn" id="pb-reset-filter"><i class="fa-solid fa-xmark"></i> Clear Query</button>` : ''}
+                        ${q ? `<button type="button" class="preset-reset-btn" id="pb-reset-filter"><span class="material-symbols-outlined" aria-hidden="true">close</span> Clear Query</button>` : ''}
                     </div>
                     <div class="preset-hub-actions">
                         <div class="preset-hub-quick-chips">
                             ${zoomeyePresets.map(p => `
                                 <button type="button" class="preset-chip ${q === p.query ? 'active' : ''}" data-pb-set-q="${esc(p.query)}">
-                                    <i class="fa-solid ${p.icon}"></i> ${p.label}
+                                    <span class="material-symbols-outlined" aria-hidden="true">${p.icon}</span> ${p.label}
                                 </button>
                             `).join('')}
                         </div>
@@ -599,27 +434,27 @@
             `;
         } else if (engine === 'validin') {
             const validinPresets = [
-                { label: 'All Validin Pivots', query: '', icon: 'fa-diagram-project' },
-                { label: 'Latrodectus DNS', query: 'latrodectus', icon: 'fa-spider' },
-                { label: 'Qakbot TLS Certs', query: 'qakbot', icon: 'fa-certificate' },
-                { label: 'Cobalt Strike Infra', query: 'cobalt strike', icon: 'fa-skull' },
-                { label: 'JA4+ Fingerprints', query: 'ja4', icon: 'fa-fingerprint' },
-                { label: 'PrivateLoader DNS', query: 'privateloader', icon: 'fa-download' }
+                { label: 'All Validin Pivots', query: '', icon: 'schema' },
+                { label: 'Latrodectus DNS', query: 'latrodectus', icon: 'pest_control' },
+                { label: 'Qakbot TLS Certs', query: 'qakbot', icon: 'workspace_premium' },
+                { label: 'Cobalt Strike Infra', query: 'cobalt strike', icon: 'dangerous' },
+                { label: 'JA4+ Fingerprints', query: 'ja4', icon: 'fingerprint' },
+                { label: 'PrivateLoader DNS', query: 'privateloader', icon: 'download' }
             ];
             enginePresetHubHtml = `
                 <div class="engine-preset-hub is-validin">
                     <div class="preset-hub-header">
                         <div class="preset-hub-title">
-                            <span class="hub-pill validin-pill"><i class="fa-solid fa-network-wired"></i> VALIDIN DNS & JA4+ PIVOT LIBRARY</span>
+                            <span class="hub-pill validin-pill"><span class="material-symbols-outlined" aria-hidden="true">lan</span> VALIDIN DNS & JA4+ PIVOT LIBRARY</span>
                             <span class="hub-subtitle">Advanced Passive DNS graph pivots and JA4 TLS clustering</span>
                         </div>
-                        ${q ? `<button type="button" class="preset-reset-btn" id="pb-reset-filter"><i class="fa-solid fa-xmark"></i> Clear Query</button>` : ''}
+                        ${q ? `<button type="button" class="preset-reset-btn" id="pb-reset-filter"><span class="material-symbols-outlined" aria-hidden="true">close</span> Clear Query</button>` : ''}
                     </div>
                     <div class="preset-hub-actions">
                         <div class="preset-hub-quick-chips">
                             ${validinPresets.map(p => `
                                 <button type="button" class="preset-chip ${q === p.query ? 'active' : ''}" data-pb-set-q="${esc(p.query)}">
-                                    <i class="fa-solid ${p.icon}"></i> ${p.label}
+                                    <span class="material-symbols-outlined" aria-hidden="true">${p.icon}</span> ${p.label}
                                 </button>
                             `).join('')}
                         </div>
@@ -628,26 +463,26 @@
             `;
         } else if (engine === 'silentpush') {
             const spPresets = [
-                { label: 'All Silent Push Dorks', query: '', icon: 'fa-shield' },
-                { label: 'Active Phishing Hubs', query: 'phishing', icon: 'fa-fish' },
-                { label: 'Lumma Stealer Feed', query: 'lumma', icon: 'fa-bug' },
-                { label: 'Subdomain Takeover', query: 'subdomain', icon: 'fa-arrow-right-arrow-left' },
-                { label: 'Age < 7 Days', query: 'age', icon: 'fa-clock' }
+                { label: 'All Silent Push Dorks', query: '', icon: 'shield' },
+                { label: 'Active Phishing Hubs', query: 'phishing', icon: 'phishing' },
+                { label: 'Lumma Stealer Feed', query: 'lumma', icon: 'bug_report' },
+                { label: 'Subdomain Takeover', query: 'subdomain', icon: 'swap_horiz' },
+                { label: 'Age < 7 Days', query: 'age', icon: 'schedule' }
             ];
             enginePresetHubHtml = `
                 <div class="engine-preset-hub is-silentpush">
                     <div class="preset-hub-header">
                         <div class="preset-hub-title">
-                            <span class="hub-pill silentpush-pill"><i class="fa-solid fa-radar"></i> SILENT PUSH PRE-ATTACK QUERIES</span>
+                            <span class="hub-pill silentpush-pill"><span class="material-symbols-outlined" aria-hidden="true">radar</span> SILENT PUSH PRE-ATTACK QUERIES</span>
                             <span class="hub-subtitle">Domain age, ASN reputation, Bulletproof hosters & phishing infrastructure</span>
                         </div>
-                        ${q ? `<button type="button" class="preset-reset-btn" id="pb-reset-filter"><i class="fa-solid fa-xmark"></i> Clear Query</button>` : ''}
+                        ${q ? `<button type="button" class="preset-reset-btn" id="pb-reset-filter"><span class="material-symbols-outlined" aria-hidden="true">close</span> Clear Query</button>` : ''}
                     </div>
                     <div class="preset-hub-actions">
                         <div class="preset-hub-quick-chips">
                             ${spPresets.map(p => `
                                 <button type="button" class="preset-chip ${q === p.query ? 'active' : ''}" data-pb-set-q="${esc(p.query)}">
-                                    <i class="fa-solid ${p.icon}"></i> ${p.label}
+                                    <span class="material-symbols-outlined" aria-hidden="true">${p.icon}</span> ${p.label}
                                 </button>
                             `).join('')}
                         </div>
@@ -666,10 +501,10 @@
                 </div>
                 <div class="infra-playbook-pagination-controls">
                     <button type="button" class="infra-page-btn" ${page <= 1 ? 'disabled' : ''} data-pb-page="1" title="First page">
-                        <i class="fa-solid fa-angles-left"></i>
+                        <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_left</span>
                     </button>
                     <button type="button" class="infra-page-btn" ${page <= 1 ? 'disabled' : ''} data-pb-page="${page - 1}" title="Previous page">
-                        <i class="fa-solid fa-chevron-left"></i> Prev
+                        <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span> Prev
                     </button>
                     ${pageNums.map(p => {
                         if (p === '...') {
@@ -678,10 +513,10 @@
                         return `<button type="button" class="infra-page-btn ${p === page ? 'active' : ''}" data-pb-page="${p}">${p}</button>`;
                     }).join('')}
                     <button type="button" class="infra-page-btn" ${page >= totalPages ? 'disabled' : ''} data-pb-page="${page + 1}" title="Next page">
-                        Next <i class="fa-solid fa-chevron-right"></i>
+                        Next <span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
                     </button>
                     <button type="button" class="infra-page-btn" ${page >= totalPages ? 'disabled' : ''} data-pb-page="${totalPages}" title="Last page">
-                        <i class="fa-solid fa-angles-right"></i>
+                        <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_right</span>
                     </button>
                 </div>
                 <div class="infra-playbook-pagesize-select">
@@ -700,11 +535,11 @@
             <div class="infra-playbook-toolbar">
                 <div class="infra-playbook-search-row">
                     <div class="search-input-wrapper">
-                        <i class="fa-solid fa-magnifying-glass search-icon"></i>
+                        <span class="material-symbols-outlined search-icon" aria-hidden="true">search</span>
                         <input type="text" id="infra-playbook-search-input" placeholder="Search by malware (Cobalt Strike, Havoc, Supershell, Gophish) or query syntax..." value="${esc(q)}" autocomplete="off">
                     </div>
                     <span class="infra-playbook-count-badge"><strong>${total}</strong> queries ${totalPages > 1 ? `&bull; Page ${page} of ${totalPages}` : ''}</span>
-                    <button type="button" class="infra-hunt-btn pb-add-query" id="pb-add-query"><i class="fa-solid fa-plus" aria-hidden="true"></i> Add query</button>
+                    ${canEdit() ? '<button type="button" class="infra-hunt-btn pb-add-query" id="pb-add-query"><span class="material-symbols-outlined" aria-hidden="true">add</span> Add query</button>' : ''}
                 </div>
 
                 <div class="infra-playbook-filters">
@@ -713,7 +548,7 @@
                         <div class="filter-chips" id="infra-playbook-engine-chips">
                             ${engineOptions.map(e => `
                                 <button type="button" class="filter-chip ${engine === e ? 'active' : ''}" data-pb-engine="${e}">
-                                     ${e === 'all' ? 'All Engines' : e.toUpperCase()} ${e !== 'all' && enginesAgg[e] ? `(${enginesAgg[e]})` : ''}
+                                     ${e === 'all' ? 'All Engines' : e.toUpperCase()} ${e !== 'all' && enginesAgg[e] ? `(${number(enginesAgg[e])})` : ''}
                                 </button>
                             `).join('')}
                         </div>
@@ -721,7 +556,7 @@
 
                     <div class="filter-group pb-category-row">
                         <label class="filter-caption" for="pb-category-select">THREAT CATEGORY</label>
-                        <select id="pb-category-select">${[...new Set([...catOptions, ...Object.keys(categoriesAgg)])].map(c => `<option value="${esc(c)}" ${category === c ? 'selected' : ''}>${c === 'all' ? 'All categories' : c}${c !== 'all' && categoriesAgg[c] ? ` (${categoriesAgg[c]})` : ''}</option>`).join('')}</select>
+                        <select id="pb-category-select">${[...new Set([...catOptions, ...Object.keys(categoriesAgg)])].map(c => `<option value="${esc(c)}" ${category === c ? 'selected' : ''}>${c === 'all' ? 'All categories' : esc(c)}${c !== 'all' && categoriesAgg[c] ? ` (${number(categoriesAgg[c])})` : ''}</option>`).join('')}</select>
                     </div>
 
                     ${enginePresetHubHtml}
@@ -729,7 +564,7 @@
             </div>
 
             <div class="infra-playbook-cards-grid">
-                ${items.length ? items.map(item => renderSingleQueryCard(item, true)).join('') : '<div class="infra-hunt-empty">No C2 playbooks matched this filter. Try a different keyword or category.</div>'}
+                ${items.length ? items.map(item => renderSingleQueryCard(item)).join('') : '<div class="infra-hunt-empty">No C2 playbooks matched this filter. Try a different keyword or category.</div>'}
             </div>
 
             ${paginationHtml}
@@ -738,10 +573,9 @@
         // Bind filter events
         const searchInput = id('infra-playbook-search-input');
         if (searchInput) {
-            let debounceTimer;
             searchInput.oninput = () => {
-                clearTimeout(debounceTimer);
-                debounceTimer = setTimeout(() => {
+                clearTimeout(catalogSearchTimer);
+                catalogSearchTimer = setTimeout(() => {
                     state.playbooks.q = searchInput.value.trim();
                     state.playbooks.page = 1;
                     loadPlaybooks();
@@ -749,7 +583,7 @@
             };
             searchInput.onkeydown = e => {
                 if (e.key === 'Enter') {
-                    clearTimeout(debounceTimer);
+                    clearTimeout(catalogSearchTimer);
                     state.playbooks.q = searchInput.value.trim();
                     state.playbooks.page = 1;
                     loadPlaybooks();
@@ -835,6 +669,34 @@
         container.querySelectorAll('[data-pb-edit]').forEach(button => button.addEventListener('click', () => {
             openQueryEditor(state.playbooks.items.find(item => item.id === button.dataset.pbEdit));
         }));
+        container.querySelectorAll('[data-pb-case]').forEach(button => button.addEventListener('click', () => {
+            const item = state.playbooks.items.find(entry => entry.id === button.dataset.pbCase);
+            if (!item || !window.CaseTools) return;
+            const sourceUrl = safeUrl(item.source_url);
+            window.CaseTools.addToCase({
+                title: 'Add reference query to case',
+                open: 'evidence',
+                notice: 'Passive reference query only. Matching banners or hashes require corroboration and do not confirm malicious infrastructure.',
+                items: [window.CaseTools.evidenceItem({
+                    kind: 'reference',
+                    title: `${item.family || 'Reference query'} (${String(item.engine || '').toUpperCase()})`,
+                    source: 'Reference Queries',
+                    record_id: String(item.id),
+                    url: sourceUrl || '',
+                    snapshot: {
+                        family: item.family || '',
+                        engine: item.engine || '',
+                        category: item.category || '',
+                        technique: item.technique || '',
+                        query: item.query || '',
+                        notes: item.notes || '',
+                        origin: item.origin || 'curated',
+                        provenance_status: item.provenance_status || (sourceUrl ? 'source_linked' : 'source_not_recorded'),
+                        verification: 'unverified passive reference query',
+                    },
+                })],
+            });
+        }));
     }
 
     function openQueryEditor(item = null) {
@@ -846,7 +708,7 @@
             document.body.appendChild(dialog);
         }
         dialog.innerHTML = `<form id="pb-query-form">
-            <div class="pb-dialog-head"><div><small>C2 HUNTING CATALOG</small><h3>${item ? 'Edit hunting query' : 'Add hunting query'}</h3></div><button type="button" data-pb-close aria-label="Close editor"><i class="fa-solid fa-xmark"></i></button></div>
+            <div class="pb-dialog-head"><div><small>REFERENCE QUERIES</small><h3>${item ? 'Edit reference query' : 'Add reference query'}</h3></div><button type="button" data-pb-close aria-label="Close editor"><span class="material-symbols-outlined" aria-hidden="true">close</span></button></div>
             <div class="pb-dialog-fields"><label>Family or tool<input name="family" maxlength="200" required value="${esc(item?.family || '')}"></label>
             <label>Engine<select name="engine" required>${['shodan','censys','netlas','urlscan','fofa','zoomeye','validin','etugen','silentpush'].map(engine => `<option value="${engine}" ${item?.engine === engine ? 'selected' : ''}>${engine.toUpperCase()}</option>`).join('')}</select></label>
             <label>Category<input name="category" maxlength="200" value="${esc(item?.category || '')}" placeholder="C2 Framework"></label>
@@ -859,94 +721,36 @@
         dialog.querySelectorAll('[data-pb-close]').forEach(button => button.onclick = () => dialog.close());
         dialog.querySelector('[data-pb-delete]')?.addEventListener('click', async () => {
             if (!confirm('Delete this hunting query?')) return;
+            const owner = catalogUser;
             try {
                 await api(`/api/infra-hunts/playbooks/${encodeURIComponent(item.id)}`, {method: 'DELETE'});
+                if (owner !== catalogUser) return;
                 dialog.close(); await loadPlaybooks();
-            } catch (error) { id('pb-dialog-feedback').textContent = error.message; }
+            } catch (error) { if (owner === catalogUser) id('pb-dialog-feedback').textContent = error.message; }
         });
         dialog.querySelector('form').onsubmit = async event => {
             event.preventDefault();
             const form = event.target;
             const payload = Object.fromEntries(new FormData(form));
+            const owner = catalogUser;
             try {
                 await api(`/api/infra-hunts/playbooks${item ? '/' + encodeURIComponent(item.id) : ''}`, {method: item ? 'PUT' : 'POST', body: JSON.stringify(payload)});
+                if (owner !== catalogUser) return;
                 dialog.close(); state.playbooks.page = 1; await loadPlaybooks();
-            } catch (error) { id('pb-dialog-feedback').textContent = error.message; }
+            } catch (error) { if (owner === catalogUser) id('pb-dialog-feedback').textContent = error.message; }
         };
         dialog.showModal();
         dialog.querySelector('input[name="family"]').focus();
     }
 
-    function renderDashboard(data, isFullResult = false) {
-        const root = id('infra-hunt-workspace');
-        if (!root || !data) return;
-
-        const features = data.features || {};
-        const queries = data.queries || [];
-        const candidates = data.candidates || [];
-        const c2Matches = data.c2_matches || [];
-
-        const sigCount = features.count ?? (features.ranked ? features.ranked.length : 0);
-        const qCount = queries.length;
-        const candCount = candidates.length;
-        const tabs = [
-            { id: 'queries', label: 'Queries', icon: 'fa-terminal', count: qCount },
-            { id: 'signals', label: 'Fingerprints', icon: 'fa-fingerprint', count: sigCount },
-            { id: 'candidates', label: 'Candidates', icon: 'fa-network-wired', count: isFullResult ? candCount : null }
-        ];
-
-        root.innerHTML = `
-            <header class="infra-results-header">
-                <h3>Hunt results</h3>
-                <code>${esc(state.seed)}</code>
-            </header>
-
-            <nav class="infra-hunt-tabs" aria-label="Hunt result views">
-                ${tabs.map(t => `
-                    <button type="button" class="infra-hunt-tab ${state.pane === t.id ? 'active' : ''}" data-hunt-pane="${t.id}" aria-pressed="${state.pane === t.id}" aria-controls="infra-view-${t.id}">
-                        <i class="fa-solid ${t.icon}" aria-hidden="true"></i> ${t.label}${t.count === null ? '' : ` <span class="tab-badge">${esc(t.count)}</span>`}
-                    </button>
-                `).join('')}
-            </nav>
-
-            <div id="infra-view-queries" class="infra-hunt-pane ${state.pane === 'queries' ? 'active' : ''}" data-hunt-body="queries">
-                ${renderQueryDeck(queries, c2Matches)}
-            </div>
-
-            <div id="infra-view-signals" class="infra-hunt-pane ${state.pane === 'signals' ? 'active' : ''}" data-hunt-body="signals">
-                ${renderSignalsDeck(features)}
-            </div>
-
-            <div id="infra-view-candidates" class="infra-hunt-pane ${state.pane === 'candidates' ? 'active' : ''}" data-hunt-body="candidates">
-                ${renderCandidates(candidates, !isFullResult)}
-            </div>
-
-        `;
-
-        root.querySelectorAll('[data-hunt-pane]').forEach(button => {
-            button.onclick = () => {
-                state.pane = button.dataset.huntPane;
-                root.querySelectorAll('[data-hunt-pane]').forEach(node => {
-                    const active = node.dataset.huntPane === state.pane;
-                    node.classList.toggle('active', active);
-                    node.setAttribute('aria-pressed', String(active));
-                });
-                root.querySelectorAll('[data-hunt-body]').forEach(node => node.classList.toggle('active', node.dataset.huntBody === state.pane));
-            };
-        });
-
-        root.querySelectorAll('[data-oai-candidate-filter]').forEach(select => {
-            select.onchange = () => {
-                state.candidateFilters[select.dataset.oaiCandidateFilter] = select.value;
-                if (state.result) renderDashboard(state.result, true);
-            };
-        });
-
-        bindInteractive(root);
-    }
-
-    function openC2HuntingCatalog() {
+    function openC2HuntingCatalog(query = '') {
         if (!id('infra-playbooks-content')) return;
+        if (typeof query === 'string' && query.trim()) {
+            state.playbooks.q = query.trim();
+            state.playbooks.engine = 'all';
+            state.playbooks.category = 'all';
+            state.playbooks.page = 1;
+        }
         loadPlaybooks();
     }
 
@@ -983,8 +787,8 @@
                 if (!await copyToClipboard(text)) return;
                 const originalHtml = button.innerHTML;
                 button.innerHTML = button.hasAttribute('data-icon-only')
-                    ? '<i class="fa-solid fa-check" aria-hidden="true"></i>'
-                    : '<i class="fa-solid fa-check" aria-hidden="true"></i> Copied!';
+                    ? '<span class="material-symbols-outlined" aria-hidden="true">check</span>'
+                    : '<span class="material-symbols-outlined" aria-hidden="true">check</span> Copied!';
                 button.setAttribute('aria-label', 'Copied query');
                 button.title = 'Copied query';
                 button.classList.add('copied');
@@ -997,44 +801,51 @@
             };
         });
 
-        root.querySelectorAll('[data-infra-pivot]').forEach(btn => {
-            btn.onclick = event => {
-                event.preventDefault();
-                const pivotVal = btn.dataset.infraPivot;
-                if (!pivotVal) return;
-                const input = id('ioc-input');
-                if (input) input.value = pivotVal;
-                preview();
-            };
-        });
     }
 
-    function download(name, text, type) {
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(new Blob([text], { type }));
-        link.download = name;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 500);
-    }
-
-    function exportData(format) {
-        const items = state.result?.candidates || [];
-        if (!items.length) return;
-        if (format === 'json') {
-            return download(`infra-hunt-${Date.now()}.json`, JSON.stringify(state.result, null, 2), 'application/json');
+    /** Opens a saved investigation in the result view. Only MANTIS itself is asked, no provider. */
+    async function restore(investigation) {
+        clearHunt();
+        const request = new AbortController();
+        state.request = request;
+        id('infra-hunt-workspace').innerHTML = `<div class="infra-loading">${progressHtml({ label: 'Opening the investigation', detail: 'No provider is asked.' })}</div>`;
+        try {
+            const data = await api(`/api/infra-hunts/investigations/${Number(investigation)}`, { signal: request.signal });
+            if (state.request !== request) return;
+            id('ioc-input').value = state.seed = data.seed;
+            state[data.preview ? 'preview' : 'result'] = data;  // a lookup can continue with the search for related hosts
+            show(data, !data.preview, 'overview');
+        } catch (error) {
+            if (state.request === request) id('infra-hunt-workspace').innerHTML = `<div class="infra-empty">${stateHtml('error', 'The investigation could not be opened', error.message)}</div>`;
+        } finally {
+            finishRequest(request);
         }
-        const rows = [
-            ['value', 'type', 'score', 'confidence', 'providers', 'evidence'],
-            ...items.map(item => [
-                item.value,
-                item.value_type,
-                item.score,
-                item.confidence,
-                (item.providers || []).join('|'),
-                (item.evidence || []).map(e => `${e.kind}:${e.value}`).join('|')
-            ])
-        ];
-        download(`infra-hunt-${Date.now()}.csv`, rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv');
+    }
+
+    /** `done` gets the saved title and notes. Infra History uses the same dialog. */
+    function editInvestigation({ id: investigation, seed: value, title, notes, saved_at, missing = 0 }, done) {
+        const { openModal, icon } = window.MantisUtils, C = window.CaseTools;
+        const modal = openModal({ title: saved_at ? 'Edit Title and Notes' : 'Save Investigation', body: `<form class="cm-form" novalidate>
+            <label class="cm-field"><span class="cm-label">Title</span><input type="text" class="hd-input" name="title" maxlength="160" value="${esc(title || value)}" autofocus></label>
+            <label class="cm-field"><span class="cm-label">Notes <small>Optional, only for you</small></span><textarea class="hd-input" name="notes" rows="5" maxlength="5000">${esc(notes || '')}</textarea></label>
+            ${missing ? `<p class="hd-alert">${icon('info')} <span>${missing === 1 ? '1 record is' : `${missing} records are`} not saved, because the terms of a source do not clearly allow it.</span></p>` : ''}
+            <p class="hd-alert error cm-error" role="alert" hidden></p></form>`, footer: `${C.button('Cancel', '', 'data-modal-close')}${C.button('Save', 'save', 'data-save', 'primary')}` });
+        const save = modal.querySelector('[data-save]'), form = modal.querySelector('form');
+        save.addEventListener('click', () => C.submit(modal, save, async () => {
+            const answer = await api(`/api/infra-hunts/investigations/${investigation}`, { method: 'PATCH', body: JSON.stringify({ title: form.elements.title.value, notes: form.elements.notes.value }) });
+            modal.mantisClose(true);
+            window.showNotification('Investigation saved. Infra History lists it.');
+            done(answer);
+        }));
+        form.addEventListener('submit', event => { event.preventDefault(); save.click(); });
+    }
+
+    function addToCase({ infraCase, kind, value }) {
+        const investigation = (state.result || state.preview)?.persistence?.id;
+        if (!investigation) return;
+        window.CaseTools.addToCase({ open: 'evidence', items: [{ part: 'items', label: results.shown(value), detail: state.seed === value ? '' : `Seed ${results.shown(state.seed)}`, data: { list: infraCase, kind, value } }],
+            notice: 'MANTIS adds the source, the times and the limitations. The record stays unverified until an analyst confirms it in the case.',
+            send: body => api(`/api/infra-hunts/investigations/${investigation}/case`, { method: 'POST', body: JSON.stringify(body) }) });
     }
 
     function clearHunt() {
@@ -1043,15 +854,27 @@
         state.preview = null;
         state.result = null;
         state.seed = '';
-        state.candidateFilters = { framework: '', source: '', country: '', evidence: '' };
         const root = id('infra-hunt-workspace');
         root.replaceChildren(id('infra-hunt-empty').content.cloneNode(true));
         updateButtons();
+        refreshProviderBadges();
         status('');
     }
 
-    function invalidatePreview() {
-        if (state.request || (state.seed && state.seed !== seed())) clearHunt();
+    /** Another indicator in the search field stops a running request. The result keeps the name of its own seed. */
+    function seedChanged() {
+        if (state.request) {
+            state.request.abort();
+            state.request = null;
+            if (!state.preview) return clearHunt();
+            status('The running request was stopped, because the indicator changed.');
+        }
+        updateButtons();
+    }
+
+    /** New settings send nothing by themselves. */
+    function settingsChanged() {
+        if (state.preview && !state.request) status('The settings changed. They apply when you search for related hosts. Use Investigate to update the listed searches and the number of requests first.');
     }
 
     function isIocSearchActive() {
@@ -1068,6 +891,9 @@
         const searchActive = isIocSearchActive();
         const active = searchActive && Boolean(document.querySelector('.nav-item[data-tab="infra"].active'));
         if (active) {
+            if (!document.body.classList.contains('infra-hunt-mode')) loadSavedKeys();
+            // The search field is shared with IOC Search. Coming back, it names the result on the page again.
+            if (state.seed && !seed()) { id('ioc-input').value = state.seed; updateButtons(); }
             refreshProviderBadges();
         }
         const panel = id('infra-hunt-panel');
@@ -1086,7 +912,7 @@
             input.placeholder = 'IP, domain, ASN, CIDR, fingerprint, or provider query';
             input.setAttribute('aria-label', 'Infrastructure indicator or provider query');
             if (!searchBtn.dataset.origHtml) searchBtn.dataset.origHtml = searchBtn.innerHTML;
-            searchBtn.title = 'Enrich this indicator and preview infrastructure queries';
+            searchBtn.title = 'Look up this indicator at the sources';
             updateButtons();
         } else if (searchBtn?.dataset.origHtml) {
             if (searchBtn.dataset.infraBusy === 'true') searchBtn.disabled = false;
@@ -1099,7 +925,7 @@
 
     function init() {
         id('infra-hunt-run')?.addEventListener('click', run);
-        id('ioc-input')?.addEventListener('input', invalidatePreview);
+        id('ioc-input')?.addEventListener('input', seedChanged);
 
         id('btn-search')?.addEventListener('click', event => {
             if (document.body.classList.contains('infra-hunt-mode')) {
@@ -1130,9 +956,7 @@
             });
         });
 
-        id('infra-hunt-signal-count')?.addEventListener('change', () => {
-            if (seed()) preview();
-        });
+        id('infra-hunt-signal-count')?.addEventListener('change', () => { refreshProviderBadges(); settingsChanged(); });
 
         document.querySelectorAll('.infra-provider-check').forEach(check => {
             check.addEventListener('change', () => {
@@ -1142,16 +966,29 @@
                     delete check.dataset.userUnchecked;
                 }
                 refreshProviderBadges();
-                if (seed() && (state.preview || state.request)) {
-                    if (providers().length) preview();
-                    else clearHunt();
-                }
+                settingsChanged();
             });
         });
 
         document.addEventListener('click', event => {
-            if (event.target.closest('#infra-export-json')) exportData('json');
-            if (event.target.closest('#infra-export-csv')) exportData('csv');
+            const button = event.target.closest?.('[data-infra-tab], [data-infra-export], [data-infra-pivot], [data-infra-save], [data-infra-case], [data-infra-cat], [data-infra-cve], [data-infra-opendir]');
+            if (!button) return;
+            const { infraTab, infraExport, infraList, infraPivot } = button.dataset;
+            if (infraTab) return results.open(id('infra-hunt-workspace'), infraTab, button.dataset.infraPart);
+            if (button.dataset.infraCat) return results.category(id('infra-hunt-workspace'), button.dataset.infraCat);
+            if (button.dataset.infraCve) { document.querySelector('.nav-item[data-tab="poc-index"]')?.click(); return window.openPocIndexPane?.(button.dataset.infraCve); }
+            if (button.dataset.infraOpendir) return window.openOpenDirRecord(button.dataset.infraOpendir);
+            if (button.dataset.infraCase) return addToCase(button.dataset);
+            if ('infraSave' in button.dataset) {
+                const result = state.result || state.preview, p = result.persistence;
+                return editInvestigation({ ...p, seed: state.seed, missing: Object.values(p.withheld || {}).reduce((sum, n) => sum + number(n), 0) }, answer => { if ((state.result || state.preview) === result) results.saved(id('infra-hunt-workspace'), answer); });
+            }
+            if (infraExport) {
+                const [message, failed] = results.save(infraList, infraExport);
+                return status(message, failed ? 'error' : '');
+            }
+            id('ioc-input').value = infraPivot;
+            preview();
         });
 
         document.querySelectorAll('.ioc-tab').forEach(tab => tab.addEventListener('click', () => setTimeout(visible)));
@@ -1167,11 +1004,13 @@
         if (infraNav) {
             new MutationObserver(visible).observe(infraNav, { attributes: true, attributeFilter: ['class'] });
         }
+        document.querySelectorAll('.infra-provider-logo').forEach(node => { node.innerHTML = window.MantisProviderLogo?.(node.dataset.name) || ''; });
         clearHunt();
-        refreshProviderBadges();
         visible();
         window.syncInfraHuntVisibility = visible;
         window.runInfraHuntPreview = preview;
+        window.InfraInvestigations = { restore, edit: editInvestigation, api };
+        document.addEventListener('mantis:user-changed', () => { document.querySelector('.mantis-modal')?.mantisClose(true); savedKeys = {}; clearHunt(); id('ioc-input').value = ''; refreshProviderBadges(); resetCatalog(); });
     }
 
     // Available before app.js restores a saved navigation tab on DOMContentLoaded.

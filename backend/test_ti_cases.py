@@ -1,4 +1,5 @@
 """Focused storage tests for cases, canonical IOCs, links, and activity."""
+import io
 import sys
 import tempfile
 import unittest
@@ -6,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+import pyzipper
 import ti_cases as store
 from ti_cases_routes import CasePatch, build_router, validate_mwdb_url
 
@@ -83,10 +85,7 @@ class TICaseTests(unittest.TestCase):
         case = store.save_case({"name": "URL investigation"}, "alice")
         router = build_router(lambda: {}, lambda: {})
         importer = next(r.endpoint for r in router.routes if r.path == "/api/ti/iocs/import")
-        # The pasted-text branch has no awaits; run it without opening sockets in restricted Windows CI.
-        with self.assertRaises(StopIteration) as complete:
-            importer("https://example.com/a,b\nexample.org", None, case["id"], {"username": "alice"}).send(None)
-        result = complete.exception.value
+        result = importer("https://example.com/a,b\nexample.org", None, case["id"], {"username": "alice"})
         self.assertEqual(result["imported"], 2)
         self.assertEqual(len(store.case_detail(case["id"])["iocs"]), 2)
         self.assertEqual(store.lookup("https://example.com/a,b")["value"], "https://example.com/a,b")
@@ -109,6 +108,94 @@ class TICaseTests(unittest.TestCase):
             self.assertEqual(get.call_count, 2)
             self.assertTrue(all("/download" not in call.args[0] for call in get.call_args_list))
         self.assertEqual(validate_mwdb_url("http://localhost:8080"), "http://localhost:8080")
+        download = next(r.endpoint for r in router.routes if r.path == "/api/ti/cases/{case_id}/mwdb/{sha256}/download")
+        response.raw, response.close = io.BytesIO(b"harmless"), lambda: None
+        with patch("ti_cases_routes.auth_service.get_all_user_api_keys", return_value={
+                "ti_mwdb_url": "https://mwdb.example", "ti_mwdb_key": "secret"}), \
+             patch("ti_cases_routes.requests.get", return_value=response):
+            answer = download(case["id"], sha, {"id": "alice"})
+        self.assertNotIn(b"harmless", answer.body)
+        with pyzipper.AESZipFile(io.BytesIO(answer.body)) as archive:
+            archive.setpassword(b"infected")
+            self.assertEqual(archive.read(f"{sha}.bin"), b"harmless")
+
+    def test_a_deleted_case_number_is_never_reused(self):
+        store.save_case({"name": "Kept"}, "alice")
+        gone = store.save_case({"name": "Confidential"}, "alice")
+        store.delete_case(gone["id"], "admin")
+        new = store.save_case({"name": "New"}, "bob")
+        self.assertEqual(new["id"], gone["id"] + 1)
+        self.assertEqual([a["action"] for a in new["activity"]], ["created"])
+        with store.connect() as db:  # a number that an older version has already reused
+            db.execute("INSERT INTO cases(id,name,created_by,updated_by,created_at,updated_at) VALUES (?,'Old reuse','a','a','','')", (gone["id"],))
+            store.activity(db, gone["id"], "a", "created")
+        self.assertEqual([a["action"] for a in store.case_detail(gone["id"])["activity"]], ["created"])
+        with store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM case_activity WHERE case_id=?", (gone["id"],)).fetchone()[0], 3)
+
+    def test_editors_do_not_overwrite_each_other(self):
+        case = store.save_case({"name": "Shared", "notes": "v1", "ttps": ["T1059"]}, "alice")
+        store.save_case({"tags": ["apt"]}, "bob", case["id"])
+        saved = store.save_case({"notes": "v2"}, "alice", case["id"], {"notes": "v1"})  # another section changed: no conflict
+        self.assertEqual((saved["notes"], saved["tags"], saved["ttps"], saved["activity"][0]["details"]), ("v2", ["apt"], ["T1059"], "notes"))
+        with self.assertRaises(store.ConflictError):
+            store.save_case({"notes": "stale"}, "bob", case["id"], {"notes": "v1"})
+        self.assertEqual(store.case_detail(case["id"])["notes"], "v2")
+        ioc = store.save_ioc({"value": "example.com"}, "alice")
+        store.save_ioc({"value": "example.com", "assessment": "Malicious"}, "bob", ioc["id"], {"assessment": "Unknown"})
+        with self.assertRaises(store.ConflictError):
+            store.save_ioc({"value": "example.com", "assessment": "Benign"}, "alice", ioc["id"], {"assessment": "Unknown"})
+
+    def test_too_much_content_is_refused_instead_of_cut(self):
+        case = store.save_case({"name": "Long", "notes": "original", "references": ["https://example.com/a,b"]}, "alice")
+        for change in ({"notes": "n" * 100001}, {"references": [f"https://example.com/{i}" for i in range(101)]},
+                       {"references": ["https://example.com/" + "a" * 500]}, {"name": "n" * 201}):
+            with self.assertRaises(ValueError):
+                store.save_case(change, "alice", case["id"])
+        kept = store.case_detail(case["id"])
+        self.assertEqual((kept["notes"], kept["references"]), ("original", ["https://example.com/a,b"]))
+
+    def test_relinking_keeps_both_notes_and_relation_reason(self):
+        case, other = (store.save_case({"name": name}, "alice") for name in "AB")
+        ioc = store.save_ioc({"value": "example.com"}, "alice")
+        for note in ("First", "Second", "First"):
+            store.link_ioc(case["id"], ioc["id"], "alice", note)
+        self.assertEqual(store.case_detail(case["id"])["iocs"][0]["note"], "First\n\nSecond")
+        store.relation(case["id"], other["id"], "Same C2", "alice")
+        store.relation(other["id"], case["id"], "", "bob")
+        self.assertEqual(store.case_detail(case["id"])["related_cases"][0]["reason"], "Same C2")
+
+    def test_history_names_indicators_and_keeps_removed_evidence(self):
+        case = store.save_case({"name": "A"}, "alice")
+        ioc = store.save_ioc({"value": "example.com"}, "alice")
+        store.link_ioc(case["id"], ioc["id"], "alice", "Key evidence")
+        store.save_ioc({"value": "example.com", "assessment": "Malicious"}, "bob", ioc["id"])
+        store.unlink_ioc(case["id"], 999, "bob")  # was not linked: no entry
+        store.delete_ioc(ioc["id"], "admin")
+        history = [(a["action"], a["details"]) for a in store.case_detail(case["id"])["activity"]]
+        self.assertEqual(history[0], ("IOC deleted from registry", "example.com (note: Key evidence)"))
+        self.assertEqual(history[1], ("changed shared IOC", "example.com (assessment: Unknown to Malicious)"))
+        self.assertEqual(history[2], ("linked IOC", "example.com"))
+
+    def test_enrichment_never_removes_analyst_tags(self):
+        tags = [f"zz-{i:03}" for i in range(99)]
+        ioc = store.save_ioc({"value": "example.com", "tags": tags}, "alice")
+        store.add_ioc_metadata(ioc["id"], {"framework:A", "framework:B"}, set(), "bob")
+        self.assertEqual(store.ioc_detail(ioc["id"])["tags"], tags + ["framework:A"])
+        store.add_ioc_metadata(ioc["id"], set(), set(), "carol")
+        self.assertEqual(store.ioc_detail(ioc["id"])["updated_by"], "bob")
+
+    def test_import_reuses_records_and_reports_every_rejection(self):
+        case = store.save_case({"name": "Import"}, "alice")
+        known = store.save_ioc({"value": "example.com", "assessment": "Malicious", "description": "Known"}, "alice")
+        store.link_ioc(case["id"], known["id"], "alice", "Keep me")
+        result = store.import_iocs(["EXAMPLE[.]com", "new.example", "new.example"] + ["http://bad:99999/"] * 150, "bob", case["id"])
+        self.assertEqual((result["imported"], result["created"], result["linked"], len(result["rejected"]), result["rejected_count"]), (2, 1, 1, 100, 150))
+        kept = next(i for i in store.case_detail(case["id"])["iocs"] if i["id"] == known["id"])
+        self.assertEqual((kept["assessment"], kept["description"], kept["note"], kept["updated_by"]), ("Malicious", "Known", "Keep me", "alice"))
+        with self.assertRaises(KeyError):
+            store.import_iocs(["orphan.example"], "bob", 999)
+        self.assertIsNone(store.lookup("orphan.example"))  # nothing is saved when the case is missing
 
 
 if __name__ == "__main__":

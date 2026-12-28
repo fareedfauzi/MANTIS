@@ -2,7 +2,7 @@
 
 The Sigma workbench browses, converts, classifies and manages Sigma detection rules. It is backed by the SigmaHQ and community repositories you sync, plus rules you write yourself.
 
-Sidebar (under Threat Knowledge): **Rules Explorer** (`sigma-rules`), **Rules Stats** (`sigma-stats`), **Emerging Threats** (`sigma-emerging`), **MITRE ATT&CK** (`sigma-mitre`), **Convert to Query** (`sigma-convert`), **Manager** (`sigma-manager`).
+Sidebar: **Hunting & Detection > SIGMA**, with the tabs **Rules Explorer** (`sigma-rules`), **Rules Stats** (`sigma-stats`), **Emerging Threats** (`sigma-emerging`), **MITRE ATT&CK** (`sigma-mitre`), **Convert to Query** (`sigma-convert`), **Manager** (`sigma-manager`).
 
 ## Rules Explorer
 

@@ -15,6 +15,9 @@ Layout (all in memory, nothing compiled is written to disk):
   recorded invalid; one bad file never blocks the rest of its repository.
 """
 
+import bisect
+import csv
+import io
 import json
 import logging
 import os
@@ -33,6 +36,9 @@ from yara_engine import (
     yara_x_available,
 )
 
+import data_safety
+from local_dataset import dataset
+
 logger = logging.getLogger("mantis.yara.repos")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -45,6 +51,8 @@ REPO_LABELS = {
     "yara-forge": "YARA Forge",
     "yaraify": "Yaraify",
     "malpedia": "Malpedia",
+    "threatdefence-agentic": "ThreatDefence Agentic",
+    "malwaremustdie-artex": "MalwareMustDie ARTEX",
     "custom": "Custom",
 }
 
@@ -54,7 +62,7 @@ EXPLORER_HIDDEN_REPO_RE = re.compile(r"(^|[._\-\s/\\])staging([._\-\s/\\]|$)", r
 # to a prettified stem.
 COLLECTION_LABELS = {}
 
-TOMBSTONES_FILE = os.path.join(BASE_DIR, "data", "yara_deleted_rules.json")
+TOMBSTONES_FILE = data_safety.runtime_file("yara_deleted_rules.json")
 _tombstones_lock = threading.Lock()
 _tombstones_cache: Optional[Dict[str, Any]] = None
 
@@ -542,9 +550,120 @@ def _build_repo(repo: Dict[str, str]) -> Dict[str, Any]:
                         "build_s": round(time.monotonic() - t0, 2)}}
     _build_search_index(record)
     _index_cache[repo_id] = record
+    _save_disk_index(repo_id, record)
     logger.info("repo %s built in %.1fs: %d files (%d valid, %d invalid), %d rules (%d valid, %d invalid)",
                 repo_id, time.monotonic() - t0, len(rels), valid, invalid, n_rules, valid_rules, invalid_rules)
     return record
+
+
+_DISK_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "yara_index_cache")
+
+
+def _disk_cache_path(repo_id: str) -> str:
+    safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(repo_id or "repo")).strip("_") or "repo"
+    return os.path.join(_DISK_CACHE_DIR, f"yara_index_{safe}.json")
+
+
+def _compute_stats_from_index(files: Dict[str, Any], search_index: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Reconstruct repo stats from a persisted disk search_index (backward-compatible with v1 caches)."""
+    total = len(search_index)
+    valid = sum(1 for item in search_index if item.get("valid"))
+    invalid = total - valid
+    return {
+        "files": len(files),
+        "rules": total,
+        "valid": valid,
+        "invalid": invalid,
+        "valid_rules": valid,
+        "invalid_rules": invalid,
+        "valid_files": len(files),
+        "invalid_files": 0,
+        "build_s": 0.0,
+    }
+
+
+def _save_disk_index(repo_id: str, record: Dict[str, Any]) -> None:
+    """Persist JSON-serializable search_index, stats, and file fingerprints for fast cold-start searches."""
+    try:
+        os.makedirs(_DISK_CACHE_DIR, exist_ok=True)
+        stats = record.get("stats") or _compute_stats_from_index(
+            record.get("files") or {}, record.get("search_index") or []
+        )
+        payload = {
+            "version": 1,
+            "repo_id": record.get("repo_id", repo_id),
+            "repo_label": record.get("repo_label", _repo_label(repo_id)),
+            "built_at": record.get("built_at", ""),
+            "files": {
+                rel: {"mtime": meta.get("mtime"), "size": meta.get("size")}
+                for rel, meta in (record.get("files") or {}).items()
+            },
+            "stats": stats,
+            "summary": stats,
+            "search_index": record.get("search_index") or [],
+        }
+        target = _disk_cache_path(repo_id)
+        tmp = f"{target}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, separators=(",", ":"))
+        os.replace(tmp, target)
+    except Exception as exc:
+        logger.debug("yara disk index save skipped for %s: %s", repo_id, exc)
+
+
+def _load_disk_index(repo: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """Load persisted search_index when on-disk .yar/.yara mtimes and sizes still match."""
+    path = _disk_cache_path(repo["id"])
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            payload = json.load(fh)
+        if not isinstance(payload, dict) or payload.get("version") != 1:
+            return None
+        files = payload.get("files") or {}
+        if not _files_current(repo, files):
+            return None
+        if not isinstance(payload.get("stats"), dict) or not payload["stats"]:
+            payload["stats"] = _compute_stats_from_index(files, payload.get("search_index") or [])
+        # Rule view, delete and export read per-file entries, so rebuild them
+        # from the flat search index (only the fields those consumers use).
+        for entry in files.values():
+            entry["namespace"] = repo["id"]
+            entry["index"] = []
+        for item in payload.get("search_index") or []:
+            entry = files.get(item.get("rel"))
+            if entry is not None:
+                entry["index"].append({"n": item.get("name", ""), "v": bool(item.get("valid")),
+                                       "e": item.get("errors") or []})
+        payload["repo"] = repo
+        payload["index_only"] = True
+        payload["checked_at"] = time.monotonic()
+        return payload
+    except Exception:
+        return None
+
+
+def _current_index(repo: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """Current search index from memory or disk, or None. Never compiles.
+
+    A cached record whose sources changed is flagged ``stale`` so callers can
+    keep serving it while the background build replaces it.
+    """
+    repo_id = repo["id"]
+    with _repo_lock(repo_id):
+        cached = _index_cache.get(repo_id)
+        if cached is not None and not cached.get("stale"):
+            if (time.monotonic() - float(cached.get("checked_at", 0) or 0)) < _FRESHNESS_CHECK_TTL:
+                return cached
+            if _files_current(repo, cached.get("files", {})):
+                cached["checked_at"] = time.monotonic()
+                return cached
+            cached["stale"] = True
+        disk_rec = _load_disk_index(repo)
+        if disk_rec is not None:
+            _index_cache[repo_id] = disk_rec
+        return disk_rec
 
 
 def _build_repo_index_only(repo: Dict[str, str]) -> Dict[str, Any]:
@@ -590,13 +709,49 @@ _BG_LOCK = threading.Lock()
 _BG_ACTIVE = False
 _BG_LAST = 0.0
 _BG_RETRY_S = 600
+_BG_FAILED: Dict[str, float] = {}  # repo_id -> time of last failed build
+_INIT_PROGRESS: Dict[str, Any] = {
+    "active": False,
+    "phase": "idle",
+    "current_repo": "",
+    "current_repo_label": "",
+    "completed_repos": 0,
+    "total_repos": 0,
+    "indexed_rules": 0,
+    "valid_rules": 0,
+    "invalid_rules": 0,
+    "from_cache": 0,
+}
 
 
-def schedule_background_build() -> bool:
-    """Start a one-off background index build. Returns True when it started.
+def get_init_progress() -> Dict[str, Any]:
+    with _BG_LOCK:
+        return dict(_INIT_PROGRESS)
 
-    Used by status endpoints so a page load never blocks on (or pays for) a full
-    corpus compile: it reports what is already indexed and fills in the rest.
+
+def _awaiting_index(repo_id: str) -> bool:
+    """True when a repo has no index yet, or its sources are known to have changed."""
+    rec = _index_cache.get(repo_id)
+    return (rec is None or bool(rec.get("stale"))) and not _recently_failed(repo_id)
+
+
+def _recently_failed(repo_id: str) -> bool:
+    """A repo that just failed to build must not be retried on every poll."""
+    failed_at = _BG_FAILED.get(repo_id)
+    return failed_at is not None and time.time() - failed_at < _BG_RETRY_S
+
+
+def _update_init_progress(**fields) -> None:
+    with _BG_LOCK:
+        _INIT_PROGRESS.update(fields)
+
+
+def schedule_background_build(force_retry: bool = False) -> bool:
+    """Start a lightweight background index warm-up. Returns True when it started.
+
+    Loads persisted disk index caches first (millisecond scale across restarts)
+    and only compiles repositories whose cache is missing or stale. Tracks
+    live progress for the Rule Explorer UI without delaying app startup.
     """
     global _BG_ACTIVE, _BG_LAST
     if os.environ.get("MANTIS_YARA_BG_BUILD", "1").strip().lower() in ("0", "false", "no"):
@@ -604,26 +759,77 @@ def schedule_background_build() -> bool:
     with _BG_LOCK:
         if _BG_ACTIVE:
             return False
-        if time.time() - _BG_LAST < _BG_RETRY_S:
-            # Do not restart the whole build on every status poll when a repo
-            # keeps failing to index.
+        if not force_retry and time.time() - _BG_LAST < _BG_RETRY_S:
             return False
         _BG_ACTIVE = True
         _BG_LAST = time.time()
+        # Reset here, not in the thread, so the first status response is accurate.
+        _INIT_PROGRESS.update(active=True, phase="loading_cache", current_repo="",
+                              current_repo_label="", completed_repos=0, total_repos=0,
+                              indexed_rules=0, valid_rules=0, invalid_rules=0, from_cache=0)
 
     def _run() -> None:
         global _BG_ACTIVE
         try:
-            for repo in discover_repos():
-                if _index_cache.get(repo["id"]) is not None:
-                    continue
+            all_repos = discover_repos()
+            total = len(all_repos)
+            done = 0
+            cached_hits = 0
+            tot_rules = 0
+            tot_valid = 0
+            tot_invalid = 0
+            _update_init_progress(total_repos=total)
+            for repo in all_repos:
+                rid = repo["id"]
+                rlabel = _repo_label(rid)
+                _update_init_progress(
+                    phase="loading_cache",
+                    current_repo=rid,
+                    current_repo_label=rlabel,
+                )
+                before = _index_cache.get(rid)
                 try:
-                    ensure_built(repo["id"])
+                    rec = _current_index(repo)
                 except Exception as e:  # pragma: no cover - defensive
-                    logger.warning("background index build failed for %s: %s", repo["id"], e)
+                    logger.warning("index load failed for %s: %s", rid, e)
+                    rec = None
+                if rec is not None and rec is not before:
+                    cached_hits += 1
+                if rec is None and not _recently_failed(rid):
+                    _update_init_progress(
+                        phase="compiling_and_validating",
+                        current_repo=rid,
+                        current_repo_label=rlabel,
+                    )
+                    try:
+                        rec = ensure_built(rid)
+                        _BG_FAILED.pop(rid, None)
+                    except Exception as e:
+                        _BG_FAILED[rid] = time.time()
+                        logger.warning("background index build failed for %s: %s", rid, e)
+                        rec = None
+                done += 1
+                if rec:
+                    st = rec.get("stats") or {}
+                    tot_rules += int(st.get("rules", 0))
+                    tot_valid += int(st.get("valid", 0))
+                    tot_invalid += int(st.get("invalid", 0))
+                _update_init_progress(
+                    completed_repos=done,
+                    indexed_rules=tot_rules,
+                    valid_rules=tot_valid,
+                    invalid_rules=tot_invalid,
+                    from_cache=cached_hits,
+                )
         finally:
             with _BG_LOCK:
                 _BG_ACTIVE = False
+                _INIT_PROGRESS.update(
+                    active=False,
+                    phase="ready",
+                    current_repo="",
+                    current_repo_label="",
+                )
 
     threading.Thread(target=_run, name="mantis-yara-index", daemon=True).start()
     return True
@@ -655,16 +861,22 @@ def ensure_built(repo_id: str) -> Optional[Dict[str, Any]]:
                     return cached
             except Exception:
                 pass
+        # The repo lock is held, so nobody else can have rebuilt this record: it
+        # is missing, outdated, or a disk index without compiled rules (which
+        # would make scans silently match nothing). All three need a build.
         with _BUILD_GATE:
-            # Another thread may have finished the build while we waited.
-            cached = _index_cache.get(repo_id)
-            if cached is not None:
-                return cached
             return _build_repo(repo)
 
 
 def ensure_indexed(repo_id: str) -> Optional[Dict[str, Any]]:
-    """Ensure a repository has an index with verified rule compilation status."""
+    """Return a current rule search index without blocking behind background YARA compilation."""
+    repos = {r["id"]: r for r in discover_repos()}
+    repo = repos.get(repo_id)
+    if not repo:
+        return None
+    rec = _current_index(repo)
+    if rec is not None:
+        return rec
     return ensure_built(repo_id)
 
 
@@ -687,6 +899,12 @@ def invalidate_repo(repo_id: str) -> None:
     with _repo_lock(repo_id):
         _index_cache.pop(repo_id, None)
         _scan_cache.pop(repo_id, None)
+        try:
+            cache_file = _disk_cache_path(repo_id)
+            if os.path.isfile(cache_file):
+                os.remove(cache_file)
+        except OSError:
+            pass
 
 
 def get_record(repo_id: str) -> Optional[Dict[str, Any]]:
@@ -702,7 +920,7 @@ def engine_status(explorer_only: bool = False) -> Dict[str, Any]:
     for r in visible:
         # Cache only: reporting status must not compile the corpus.
         rec = index_snapshot(r["id"])
-        st = rec["stats"] if rec else {"files": 0, "rules": 0, "valid": 0, "invalid": 0}
+        st = (rec.get("stats") or _compute_stats_from_index(rec.get("files") or {}, rec.get("search_index") or [])) if rec else {"files": 0, "rules": 0, "valid": 0, "invalid": 0}
         for k in totals:
             totals[k] += int(st.get(k, 0))
         if rec and rec.get("built_at", "") > last:
@@ -710,11 +928,14 @@ def engine_status(explorer_only: bool = False) -> Dict[str, Any]:
         repos.append({"id": r["id"], "label": _repo_label(r["id"]), "path": r["path"],
                       "built": bool(rec), **{k: int(st.get(k, 0)) for k in ("files", "rules", "valid", "invalid")},
                       "last_compiled": rec.get("built_at", "") if rec else ""})
-    pending = [r["id"] for r in visible if index_snapshot(r["id"]) is None]
-    build_started = schedule_background_build() if pending else False
+    pending = [r["id"] for r in visible if _awaiting_index(r["id"])]
+    if pending:
+        schedule_background_build()
+    prog = get_init_progress()
     return {
-        "indexed_repositories": len(visible) - len(pending),
-        "indexing_in_progress": build_started or bool(pending),
+        "indexed_repositories": sum(1 for r in repos if r["built"]),
+        "indexing_in_progress": bool(prog["active"] and pending),
+        "init_progress": prog,
         "engine": "YARA-X" if yara_x_available() else "classic-libyara",
         "engines_available": available_engines(),
         "repositories": len(repos),
@@ -861,7 +1082,8 @@ def count_valid_rules(repo_id: str) -> int:
 
 def search_rules(query: str, repo_id: str = "", limit: int = 100, offset: int = 0,
                  status: str = "all", repos: object = None,
-                 use_regex: bool = False, include_hidden: bool = False) -> Dict[str, Any]:
+                 use_regex: bool = False, include_hidden: bool = False,
+                 allow_partial: bool = False) -> Dict[str, Any]:
     """Search the precomputed rule index (fast: no compiles, no reparsing).
 
     Query language: whitespace separates terms (AND); "double quoted" spans
@@ -913,14 +1135,32 @@ def search_rules(query: str, repo_id: str = "", limit: int = 100, offset: int = 
     else:
         targets = visible_repos
     hits = []
+    if allow_partial:
+        # Never wait for disk or compiler here: serve what is in memory (even if
+        # outdated) and let the background build supply the rest.
+        needs_check = any(
+            _awaiting_index(r["id"]) or (
+                r["id"] in _index_cache and time.monotonic()
+                - float(_index_cache[r["id"]].get("checked_at", 0) or 0) >= _FRESHNESS_CHECK_TTL)
+            for r in targets)
+        if needs_check and not schedule_background_build(force_retry=True) \
+                and not get_init_progress()["active"]:
+            allow_partial = False  # background builds are disabled: index inline
+    name_repos: Dict[str, set] = {}
+    repo_built_at: Dict[str, str] = {}
     for repo in targets:
-        rec = ensure_indexed(repo["id"])
+        if allow_partial:
+            rec = _index_cache.get(repo["id"])
+        else:
+            rec = ensure_indexed(repo["id"])
         if not rec:
             continue
+        repo_built_at[repo["id"]] = str(rec.get("built_at") or "")
         index = rec.get("search_index") or []
         for item in index:
             if is_rule_deleted(item.get("repo_id", repo["id"]), item.get("name", "")):
                 continue
+            name_repos.setdefault(item.get("name", "").lower(), set()).add(item.get("repo_id", repo["id"]))
             if status == "valid" and not item["valid"]:
                 continue
             if status == "invalid" and item["valid"]:
@@ -949,6 +1189,7 @@ def search_rules(query: str, repo_id: str = "", limit: int = 100, offset: int = 
     hits.sort(key=lambda h: (h[0], h[3]["name"].lower()))
     results = []
     for rank_no, matched_on, matched_value, item in hits[offset:offset + limit]:
+        dup_count = max(0, len(name_repos.get(item["name"].lower(), set())) - 1)
         results.append({
             "rule": item["name"],
             "repository": item["repo_id"],
@@ -959,14 +1200,219 @@ def search_rules(query: str, repo_id: str = "", limit: int = 100, offset: int = 
             "tags": item["tags"],
             "meta": item["meta"],
             "strings": item["strings"],
+            "rights": rule_rights(item["meta"]),
             "compile_status": "valid" if item["valid"] else "invalid",
+            "compile_engine": item.get("engine") or ("yarax" if item["valid"] else ""),
             "compile_errors": item["errors"],
+            "duplicate_repos_count": dup_count,
+            "built_at": repo_built_at.get(item["repo_id"], ""),
             "match_rank": rank_no,
             "matched_on": matched_on,
             "matched_value": matched_value,
         })
-    return {"query": query, "total": len(hits), "limit": limit, "offset": offset,
-            "status": status, "results": results}
+    progress = get_init_progress()
+    pending_repos = [r["id"] for r in targets if _awaiting_index(r["id"])]
+    return {
+        "query": query,
+        "total": len(hits),
+        "limit": limit,
+        "offset": offset,
+        "status": status,
+        "results": results,
+        "indexing_in_progress": bool(progress["active"] and pending_repos),
+        "pending_repos": pending_repos,
+        "init_progress": progress,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Local rules for a file hash (uses the search index, matches nothing itself)
+# ---------------------------------------------------------------------------
+_META_TEXT_RE = re.compile(r'(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*"((?:[^"\\\r\n]|\\.)*)"')
+_FILE_HASH_RE = re.compile(r"(?<![0-9a-f])(?:[0-9a-f]{128}|[0-9a-f]{96}|[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})(?![0-9a-f])")
+# Hashes of the rule, its source or a structure in the file, not of a sample.
+_NOT_A_SAMPLE_RE = re.compile(r"^(logic_hash|malpedia_hash|fingerprint|source_url|license_url|id|\w*uuid)$|imp_?hash|rich|tlsh")
+_rule_lookup_cache: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
+
+
+def _rule_lookup(repo: Dict[str, str], record: Dict[str, Any]) -> Dict[str, Any]:
+    """Rules of one indexed repository by sample hash, YARAhub UUID and name. Rebuilt when the index is."""
+    held = _rule_lookup_cache.get(repo["id"])
+    if held and held[0] is record:
+        return held[1]
+    out: Dict[str, Any] = {"hashes": {}, "uuids": {}, "names": {}}
+    by_place = {}
+    for item in record.get("search_index") or []:
+        by_place[(item["rel"], item["name"])] = item
+        out["names"].setdefault(item["name"], []).append(item)
+        uuid = str((item.get("meta") or {}).get("yarahub_uuid") or "").lower()
+        if uuid:
+            out["uuids"].setdefault(uuid, item)
+    # The index keeps one value for a repeated field, but rules often repeat "hash". So read the text.
+    for rel in {place[0] for place in by_place}:
+        try:
+            with open(os.path.join(repo["path"], rel), "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        heads = [(m.start(), m.group(1)) for m in RULE_HEAD_RE.finditer(text)]
+        starts = [h[0] for h in heads]
+        for m in _META_TEXT_RE.finditer(text):
+            field = m.group(1)
+            values = _FILE_HASH_RE.findall(m.group(2).lower())
+            at = bisect.bisect_right(starts, m.start()) - 1
+            if not values or at < 0 or _NOT_A_SAMPLE_RE.search(field.lower()):
+                continue
+            item = by_place.get((rel, heads[at][1]))
+            for value in values if item else ():
+                out["hashes"].setdefault(value, []).append((item, field))
+    _rule_lookup_cache[repo["id"]] = (record, out)
+    return out
+
+
+# What a license asks for, by the name that authors write. https://yaraify.abuse.ch/faq/ lists the licenses of YARAify.
+_LICENSE_TERMS = ((r"\bcc0\b|unlicense|public domain", ("free",)), (r"\bcc[- ]by\b|licenses/by\b", ("credit",)), (r"\bby[- ]nc\b|non-?commercial", ("no_commercial",)), (r"\bby[- ](nc[- ])?nd\b|no-?deriv", ("no_changes",)), (r"\bby[- ](nc[- ])?sa\b|share-?alike", ("same_license",)),
+                  (r"\bmit\b|\bbsd\b|apache|\bisc\b|detection rule license|\bdrl\b", ("keep_notice",)), (r"\ba?gpl|\blgpl", ("same_license", "keep_notice")))
+_PUBLIC_TLP = {"WHITE", "CLEAR"}
+
+
+def _tlp(value: Any) -> str:
+    found = re.fullmatch(r"(?:TLP)?[:\s_-]*(RED|AMBER(?:\+STRICT)?|GREEN|WHITE|CLEAR)", str(value or "").strip().upper())
+    return found.group(1) if found else ""
+
+
+def rule_rights(meta: Any) -> Dict[str, Any]:
+    """License and sharing level that the author wrote into the metadata.
+
+    `restricted` is set when the author limits the sharing of the rule text: every level except TLP:WHITE and TLP:CLEAR, and a level that MANTIS cannot read.
+    A rule without a license is not free to share. The sharing level says who may see a rule, the license says what they may do with it."""
+    fields = {str(k).lower(): str(v).strip() for k, v in meta.items() if isinstance(v, (str, int)) and str(v).strip()} if isinstance(meta, dict) else {}
+    first = lambda *names: next((fields[n] for n in names if n in fields), "")
+    stated = first("yarahub_license", "license", "licence", "malpedia_license")[:200]
+    link = next((v for v in (first("license_url", "licence_url"), *re.findall(r"https?://[^\s\"'<>]+", stated)) if re.match(r"https?://", v)), "")[:300]
+    sharing, matching = first("yarahub_rule_sharing_tlp", "tlp", "yarahub_tlp", "sharing"), first("yarahub_rule_matching_tlp")
+    level = _tlp(sharing)
+    terms = list(dict.fromkeys(t for pattern, found in _LICENSE_TERMS if re.search(pattern, stated.lower()) for t in found))
+    if stated:
+        terms = terms or ["read_license"]
+    else:
+        terms = ["license_not_stated"]
+    return {"license": stated, "license_url": link, "terms": terms, "sharing_tlp": f"TLP:{level}" if level else sharing[:40], "matching_tlp": f"TLP:{_tlp(matching)}" if _tlp(matching) else matching[:40], "restricted": bool(sharing) and level not in _PUBLIC_TLP}
+
+
+def restricted_rules(source: str) -> List[str]:
+    """Names of the rules in this text whose author limits the sharing. Text that does not parse is judged by its TLP lines."""
+    source = source or ""
+    rules = parse_rule_index(source)
+    if any(rule["meta"] for rule in rules):
+        return [rule["name"] for rule in rules if rule_rights(rule["meta"])["restricted"]]
+    return [name for name, value in re.findall(r'^\s*(\w*tlp|sharing)\s*=\s*"([^"]*)"', source, re.I | re.M) if rule_rights({name: value})["restricted"]]
+
+
+def _rule_brief(item: Dict[str, Any]) -> Dict[str, Any]:
+    meta = item.get("meta") or {}
+    first = lambda *names: next((str(meta[n])[:600] for n in names if meta.get(n) not in (None, "")), "")
+    return {"repository": item["repo_id"], "repository_label": item["repo_label"], "rule": item["name"], "namespace": item["namespace"],
+            "file": item["rel"], "valid": item["valid"], "author": first("author"), "description": first("description", "desc"), "date": first("date"),
+            "family": first("malpedia_family", "malware_family", "family"), "reference": first("yarahub_reference_link", "reference", "reference_url"),
+            "uuid": first("yarahub_uuid"), "tlp": first("yarahub_rule_sharing_tlp", "tlp"), "rights": rule_rights(meta)}
+
+
+def rules_for_file(hashes: List[str], reported: List[Dict[str, str]], limit: int = 100) -> Dict[str, Any]:
+    """Local rules whose metadata names one of the hashes, and local copies of rules that a provider reported.
+
+    A hash in the metadata is what the rule author wrote. It does not show that the rule matches the file.
+    """
+    wanted = [h.lower() for h in hashes if h]
+    references, copies, unread, seen = [], {}, [], set()
+    for repo in discover_explorer_repos():
+        record = _current_index(repo)
+        if record is None:
+            unread.append(repo["label"])
+            continue
+        lookup = _rule_lookup(repo, record)
+        for value in wanted:
+            for item, field in lookup["hashes"].get(value, []):
+                key = (item["repo_id"], item["rel"], item["name"])
+                if key not in seen and not is_rule_deleted(item["repo_id"], item["name"]):
+                    seen.add(key)
+                    references.append({**_rule_brief(item), "field": field, "hash": value})
+        for rule in reported:
+            name, uuid = str(rule.get("name") or ""), str(rule.get("uuid") or "").lower()
+            same = [lookup["uuids"][uuid]] if uuid in lookup["uuids"] else []
+            for item in same or lookup["names"].get(name, []):
+                if not is_rule_deleted(item["repo_id"], item["name"]):
+                    copies.setdefault(uuid or name, []).append({**_rule_brief(item), "matched_by": "uuid" if same else "name"})
+    if unread:
+        schedule_background_build()
+    # The copy with the same YARAhub ID is the reported rule. An equal name can be another version.
+    copies = {key: sorted(found, key=lambda r: r["matched_by"] != "uuid")[:5] for key, found in copies.items()}
+    return {"references": references[:limit], "reference_total": len(references), "copies": copies, "not_indexed": unread}
+
+
+_LOOKUP_KIND = {1: "name", 3: "name", 4: "name", 2: "metadata", 5: "text"}
+
+
+def lookup_rules(value: str, limit: int = 200) -> Dict[str, Any]:
+    """Local rules that name a hash or a word, from the index only. Nothing is scanned, compiled or read twice.
+
+    match: "name", "metadata" (a tag or a metadata value), "hash_reference" (a sample hash in the metadata) or "text" (strings or condition).
+    None of them shows that a rule matches a file. The same rule of several repositories is one entry with every place in `copies`.
+    """
+    wanted = " ".join((value or "").split())
+    low = wanted.lower()
+    repos, waiting, found = discover_explorer_repos(), [], {}
+    is_hash = bool(_FILE_HASH_RE.fullmatch(low))
+    built, rules = [], 0
+    for repo in repos:
+        record = _index_cache.get(repo["id"]) or _current_index(repo)
+        if record is None:
+            waiting.append(repo["label"])
+            continue
+        if time.monotonic() - float(record.get("checked_at", 0) or 0) >= _FRESHNESS_CHECK_TTL:
+            schedule_background_build()  # answers with the known index and lets the background check the files
+        index = record.get("search_index") or []
+        rules += len(index)
+        built.append(record.get("built_at") or "")
+        fields = {}
+        if is_hash:
+            for item, field in _rule_lookup(repo, record)["hashes"].get(low, []):
+                fields.setdefault((item["rel"], item["name"]), field)
+        for item in index if low else ():
+            field = fields.get((item["rel"], item["name"]))
+            if field:
+                rank, match, matched = 1, "hash_reference", low
+            else:
+                hit = _rank_indexed(item, low)
+                if hit is None:
+                    continue
+                rank, matched = hit
+                match = _LOOKUP_KIND[rank]
+                if match == "text":
+                    tag = next((t for t in item["tags"] if low in t.lower()), "")
+                    field = "tags" if tag else next((k for k, v in item["meta"].items() if low in str(v).lower()), "")
+                    if field:
+                        rank, match, matched = 4.5, "metadata", tag or str(item["meta"][field])[:300]
+                elif match == "metadata":
+                    field = next((k for k, v in item["meta"].items() if str(v).lower() == low), "tags")
+            if is_rule_deleted(item["repo_id"], item["name"]):
+                continue
+            key = (item["name"], item["haystack"])
+            place = {"repository": item["repo_id"], "repository_label": item["repo_label"], "file": item["rel"], "namespace": item["namespace"], "valid": item["valid"]}
+            if key in found:
+                found[key]["copies"].append(place)
+            else:
+                found[key] = {"rank": rank, "item": item, "match": match, "field": field or "", "matched_value": str(matched or "")[:300], "copies": [place]}
+    if waiting:
+        schedule_background_build()
+    hits = sorted(found.values(), key=lambda h: (h["rank"], h["item"]["name"].lower(), h["item"]["rel"]))
+    progress = get_init_progress()
+    state = "ready" if repos and not waiting else "empty" if not repos else "partial" if len(waiting) < len(repos) else "initializing" if progress["active"] else "unavailable"
+    return {"matches": [{**_rule_brief(h["item"]), "rule_name": h["item"]["name"], "source": h["item"]["repo_label"], "tags": h["item"]["tags"][:20],
+                         "errors": (h["item"].get("errors") or [])[:3], "match": h["match"], "field": h["field"], "matched_value": h["matched_value"], "copies": h["copies"]} for h in hits[:limit]],
+            "total": len(hits), "not_indexed": waiting,
+            "dataset": dataset(max(built, default=""), rules, state=state, repositories=len(repos), repositories_indexed=len(repos) - len(waiting),
+                               progress={k: progress[k] for k in ("phase", "current_repo_label", "completed_repos", "total_repos", "indexed_rules")} if progress["active"] else None)}
 
 
 def get_rule_source(repo_id: str, rule_name: str, namespace: str = "") -> Dict[str, Any]:
@@ -1001,8 +1447,9 @@ def get_rule_source(repo_id: str, rule_name: str, namespace: str = "") -> Dict[s
 
                 # On-demand authoritative compile validation of the single rule source
                 src_to_check = pr.get("source", "").strip()
+                compile_engine = ""
                 if src_to_check:
-                    _, comp, compile_errs = _compile_file(repo_id, entry.get("namespace", repo_id), src_to_check)
+                    compile_engine, comp, compile_errs = _compile_file(repo_id, entry.get("namespace", repo_id), src_to_check)
                     if comp is None:
                         rule_valid = False
                         rule_errors = compile_errs
@@ -1022,7 +1469,9 @@ def get_rule_source(repo_id: str, rule_name: str, namespace: str = "") -> Dict[s
                     "strings": pr.get("strings", []),
                     "condition": pr.get("condition", ""),
                     "source": pr.get("source", ""),
+                    "rights": rule_rights(pr.get("meta", {})),
                     "compile_status": "valid" if rule_valid else "invalid",
+                    "compile_engine": compile_engine,
                     "compile_errors": list(rule_errors or []),
                 }
     return {"error": f"Rule not found: {rule_name}"}
@@ -1100,13 +1549,13 @@ def _explorer_targets(repo_ids: List[str]) -> List[Dict[str, str]]:
     return [visible[r] for r in dict.fromkeys(repo_ids)]
 
 
-def export_valid_rules(repo_ids: List[str]) -> Tuple[str, int]:
-    """Build a ZIP containing only indexed, non-deleted rules that compile."""
+def export_valid_rules(repo_ids: List[str]) -> Tuple[str, int, int]:
+    """Build a ZIP with the indexed, non-deleted rules that compile, and a list with the license of each. Rules with a limited sharing level stay out."""
     targets = _explorer_targets(repo_ids)
     tmp = tempfile.NamedTemporaryFile(prefix="mantis-yara-", suffix=".zip", delete=False)
     path = tmp.name
     tmp.close()
-    count = 0
+    count, withheld, listed = 0, 0, []
     try:
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             for repo in targets:
@@ -1118,6 +1567,8 @@ def export_valid_rules(repo_ids: List[str]) -> Tuple[str, int]:
                     for rel, entry in record["files"].items():
                         allowed = {r["n"] for r in entry.get("index", [])
                                    if r.get("v") and not is_rule_deleted(repo["id"], r["n"])}
+                        limited = {r["n"] for r in entry.get("index", []) if r["n"] in allowed and rule_rights(r.get("m"))["restricted"]}
+                        withheld, allowed = withheld + len(limited), allowed - limited
                         if not allowed:
                             continue
                         source_path = _safe_join(repo["path"], rel)
@@ -1135,7 +1586,16 @@ def export_valid_rules(repo_ids: List[str]) -> Tuple[str, int]:
                         archive.writestr(f"{repo['id'].replace(':', '_')}/{rel.replace(os.sep, '/')}",
                                          prefix + "\n\n".join(blocks))
                         count += len(blocks)
-        return path, count
+                        for r in entry.get("index", []):
+                            if r["n"] in allowed:
+                                meta, rights = r.get("m") or {}, rule_rights(r.get("m"))
+                                listed.append([r["n"], f"{repo['id'].replace(':', '_')}/{rel.replace(os.sep, '/')}", meta.get("author", ""), rights["license"] or "Not stated", rights["license_url"], rights["sharing_tlp"] or "Not stated"])
+            table = io.StringIO()
+            rows = csv.writer(table)
+            rows.writerow(["Rule", "File", "Author", "License", "License text", "Sharing level"])
+            rows.writerows([[re.sub(r"^(?=[=+@\t\r-])", "'", str(cell)) for cell in row] for row in listed])  # a spreadsheet must not run a value as a formula
+            archive.writestr("LICENSES.csv", "\ufeff" + table.getvalue())
+        return path, count, withheld
     except Exception:
         os.unlink(path)
         raise
@@ -1160,7 +1620,7 @@ def delete_invalid_rules(repo_ids: List[str]) -> Dict[str, Any]:
     return {"deleted": removed}
 
 
-def save_rule_in_repo(repo_id: str, file_rel: str, source: str, rule_name: str = "", is_new: bool = False, overwrite: bool = True) -> Dict[str, Any]:
+def save_rule_in_repo(repo_id: str, file_rel: str, source: str, rule_name: str = "", is_new: bool = False, overwrite: bool = True, allow_upstream_override: bool = False) -> Dict[str, Any]:
     """Create or update a YARA rule directly in the repository without going to Workbench."""
     if not (source or "").strip():
         return {"error": "Cannot save an empty rule", "status": 400}
@@ -1174,13 +1634,23 @@ def save_rule_in_repo(repo_id: str, file_rel: str, source: str, rule_name: str =
 
     from yara_service import workbench_validate
     val = workbench_validate(source)
-    if not val.get("valid"):
+    yarax_ok = bool(val.get("valid"))
+    classic_ok = bool(val.get("classic_valid"))
+    if not (yarax_ok or classic_ok):
         err_msg = "; ".join(e.get("message", "syntax error") for e in val.get("errors", []))
         return {"error": f"Rule compilation failed: {err_msg}", "status": 400, "compile_errors": val.get("errors", [])}
+    compile_engine = "yarax" if yarax_ok else "classic"
 
     repos = {r["id"]: r for r in discover_repos()}
     if not repo_id:
         repo_id = "custom"
+    writable = repo_id in ("custom", "internal") or repo_id.startswith("extra::")
+    if not writable and not allow_upstream_override:
+        return {
+            "error": f"Repository '{repo_id}' is an upstream synced repository whose files are overwritten on refresh. Save a custom copy to 'custom' instead.",
+            "status": 409,
+            "upstream_protected": True,
+        }
     if repo_id not in repos:
         if repo_id == "custom":
             os.makedirs(YARA_CUSTOM_DIR, exist_ok=True)
@@ -1242,6 +1712,7 @@ def save_rule_in_repo(repo_id: str, file_rel: str, source: str, rule_name: str =
     invalidate_repo(repo_id)
     return {
         "saved": True,
+        "compile_engine": compile_engine,
         "repo": repo_id,
         "rule": actual_rule_name,
         "file": target_rel,

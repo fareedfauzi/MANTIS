@@ -1,10 +1,22 @@
-from fastapi import APIRouter, HTTPException
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import threat_hunting_library as library
 import native_query_converter as engine
 
 router = APIRouter(prefix="/api/hunting-library", tags=["hunting-library"])
+
+
+def _current_user(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    mantis_session: Optional[str] = Cookie(None),
+) -> Dict[str, Any]:
+    """Delegates to main.get_current_user (resolved at request time to avoid a circular import)."""
+    import main as _main
+    return _main.get_current_user(request, authorization, mantis_session)
 
 
 class RepoRequest(BaseModel):
@@ -57,8 +69,8 @@ def history(owner: str, name: str):
 
 @router.get("/queries")
 def queries(q: str = "", language: str = "", platform: str = "", category: str = "",
-            repo: str = "", limit: int = 40, offset: int = 0):
-    return library.search(q, language, platform, category, repo, limit, offset)
+            repo: str = "", framework: str = "", entry_type: str = "", limit: int = 40, offset: int = 0):
+    return library.search(q, language, platform, category, repo, framework, entry_type, limit, offset)
 
 
 @router.get("/platforms")
@@ -68,11 +80,14 @@ def platforms():
 
 
 @router.post("/convert")
-def convert(req: ConvertRequest):
+def convert(req: ConvertRequest, user: Dict[str, Any] = Depends(_current_user)):
     if req.source not in engine.HUNTING_PLATFORMS or req.target not in engine.HUNTING_PLATFORMS:
         raise HTTPException(400, "Select a supported source and target platform")
+    import main as _main
+    scope_id, is_admin = _main._ai_user_ctx(user)
     try:
         return engine.improve_query(req.query, "convert_language", req.source,
-                                    target_platform=req.target)
+                                    target_platform=req.target,
+                                    scope_id=scope_id, is_admin=is_admin)
     except Exception as exc:
-        raise HTTPException(400, str(exc)[:300]) from None
+        _main._raise_ai_http_error(exc, "Query conversion failed")

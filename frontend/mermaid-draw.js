@@ -411,7 +411,7 @@
 
     function saveToStorage() {
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            const snapshot = {
                 title: state.title,
                 code: state.code,
                 theme: state.theme,
@@ -420,15 +420,24 @@
                 canvasBg: state.canvasBg,
                 view: state.view,
                 split: state.split,
-            }));
+            };
+            if (window.MantisStudio && typeof window.MantisStudio.writeLocalDraft === 'function') {
+                window.MantisStudio.writeLocalDraft(STORAGE_KEY, snapshot);
+            } else {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+            }
+            if (window.MantisStudio && typeof window.MantisStudio.scheduleAutosave === 'function') {
+                window.MantisStudio.scheduleAutosave('mermaid');
+            }
         } catch (e) { /* ignore */ }
     }
 
     function loadFromStorage() {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
-            if (!raw) return false;
-            const parsed = JSON.parse(raw);
+            const parsed = (window.MantisStudio && typeof window.MantisStudio.readLocalDraft === 'function')
+                ? window.MantisStudio.readLocalDraft(STORAGE_KEY)
+                : JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+            if (!parsed) return false;
             if (parsed && typeof parsed.code === 'string' && parsed.code.trim()) {
                 state.title = parsed.title || TEMPLATES[0].title;
                 state.code = parsed.code;
@@ -926,12 +935,39 @@
         const pane = document.getElementById('mermaid-draw-pane');
         if (!pane) return;
 
+        if (pane.dataset.mmdMounted === '1') {
+            renderMermaidDiagram(false);
+            return;
+        }
+
         if (!state.initialized) {
             loadFromStorage();
             state.initialized = true;
         }
 
+        pane.dataset.mmdMounted = '1';
         renderShell(pane);
+        if (window.MantisStudio) {
+            window.MantisStudio.attachWorkspaceControls({
+                toolType: 'mermaid',
+                container: pane.querySelector('.mmd-top-right'),
+                localStorageKey: STORAGE_KEY,
+                getTitle: () => state.title || 'Untitled Mermaid Diagram',
+                getPayload: () => ({ title: state.title, code: state.code, view: state.view, canvasBg: state.canvasBg, fontFamily: state.fontFamily }),
+                applyDocument: (doc) => {
+                    const p = doc && doc.payload ? doc.payload : {};
+                    if (doc && doc.title) state.title = doc.title;
+                    if (typeof p.code === 'string') state.code = p.code;
+                    const ti = document.getElementById('mmd-title-input');
+                    if (ti) ti.value = state.title;
+                    const ed = document.getElementById('mmd-code-editor');
+                    if (ed) ed.value = state.code;
+                    saveToStorage();
+                    updateEditorLineNumbers();
+                    renderMermaidDiagram(true);
+                },
+            });
+        }
         renderTemplateGallery();
         updateEditorLineNumbers();
         bindEvents();
@@ -944,29 +980,29 @@
             <div class="mmd-root" id="mmd-studio-root" data-view="${view}">
                 <header class="mmd-top">
                     <div class="mmd-top-left">
-                        <div class="mmd-logo"><i class="fa-solid fa-code-merge"></i></div>
+                        <div class="mmd-logo"><span class="material-symbols-outlined" aria-hidden="true">merge</span></div>
                         <input type="text" class="mmd-title" id="mmd-title-input" value="${esc(state.title)}" title="Rename diagram" spellcheck="false" />
                         <span class="mmd-status" id="mmd-status-pill" data-ok="1">VALID</span>
                     </div>
 
                     <div class="mmd-seg" role="tablist" aria-label="View mode">
-                        <button type="button" role="tab" data-mmd-view="code" class="${view === 'code' ? 'active' : ''}"><i class="fa-solid fa-code"></i><span>Editor</span></button>
-                        <button type="button" role="tab" data-mmd-view="split" class="${view === 'split' ? 'active' : ''}"><i class="fa-solid fa-table-columns"></i><span>Split</span></button>
-                        <button type="button" role="tab" data-mmd-view="preview" class="${view === 'preview' ? 'active' : ''}"><i class="fa-solid fa-eye"></i><span>Preview</span></button>
+                        <button type="button" role="tab" data-mmd-view="code" class="${view === 'code' ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">code</span><span>Editor</span></button>
+                        <button type="button" role="tab" data-mmd-view="split" class="${view === 'split' ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">view_column</span><span>Split</span></button>
+                        <button type="button" role="tab" data-mmd-view="preview" class="${view === 'preview' ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">visibility</span><span>Preview</span></button>
                     </div>
 
                     <div class="mmd-top-right">
-                        <button type="button" class="mmd-tbtn" id="mmd-btn-presets"><i class="fa-solid fa-layer-group"></i><span>Presets</span></button>
+                        <button type="button" class="mmd-tbtn" id="mmd-btn-presets"><span class="material-symbols-outlined" aria-hidden="true">layers</span><span>Presets</span></button>
 
                         <div class="mmd-pop-wrap">
-                            <button type="button" class="mmd-tbtn" data-mmd-pop="style"><i class="fa-solid fa-sliders"></i><span>Style</span><i class="fa-solid fa-chevron-down mmd-caret"></i></button>
+                            <button type="button" class="mmd-tbtn" data-mmd-pop="style"><span class="material-symbols-outlined" aria-hidden="true">tune</span><span>Style</span><span class="material-symbols-outlined mmd-caret" aria-hidden="true">keyboard_arrow_down</span></button>
                             <div class="mmd-pop mmd-pop-right" id="mmd-pop-style">
                                 <div class="mmd-pop-label">Flow direction</div>
                                 <div class="mmd-mini-seg">
-                                    <button type="button" data-mmd-dir="LR"><i class="fa-solid fa-arrow-right"></i> LR</button>
-                                    <button type="button" data-mmd-dir="TD"><i class="fa-solid fa-arrow-down"></i> TD</button>
-                                    <button type="button" data-mmd-dir="RL"><i class="fa-solid fa-arrow-left"></i> RL</button>
-                                    <button type="button" data-mmd-dir="BT"><i class="fa-solid fa-arrow-up"></i> BT</button>
+                                    <button type="button" data-mmd-dir="LR"><span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span> LR</button>
+                                    <button type="button" data-mmd-dir="TD"><span class="material-symbols-outlined" aria-hidden="true">arrow_downward</span> TD</button>
+                                    <button type="button" data-mmd-dir="RL"><span class="material-symbols-outlined" aria-hidden="true">arrow_back</span> RL</button>
+                                    <button type="button" data-mmd-dir="BT"><span class="material-symbols-outlined" aria-hidden="true">arrow_upward</span> BT</button>
                                 </div>
                                 <div class="mmd-pop-label">Theme</div>
                                 <select id="mmd-theme-select" class="dd-select">
@@ -984,22 +1020,22 @@
                         </div>
 
                         <div class="mmd-pop-wrap">
-                            <button type="button" class="mmd-tbtn mmd-primary" data-mmd-pop="export"><i class="fa-solid fa-download"></i><span>Export</span><i class="fa-solid fa-chevron-down mmd-caret"></i></button>
+                            <button type="button" class="mmd-tbtn mmd-primary" data-mmd-pop="export"><span class="material-symbols-outlined" aria-hidden="true">download</span><span>Export</span><span class="material-symbols-outlined mmd-caret" aria-hidden="true">keyboard_arrow_down</span></button>
                             <div class="mmd-pop mmd-pop-right" id="mmd-pop-export">
                                 <div class="mmd-pop-label">Image (2x PNG)</div>
                                 <button type="button" class="mmd-item" data-mmd-export="png-transparent"><span class="dd-dot-swatch dd-dot-transparent"></span>PNG &middot; Transparent</button>
                                 <button type="button" class="mmd-item" data-mmd-export="png-dark"><span class="dd-dot-swatch dd-dot-dark"></span>PNG &middot; Dark</button>
                                 <button type="button" class="mmd-item" data-mmd-export="png-white"><span class="dd-dot-swatch dd-dot-white"></span>PNG &middot; White</button>
                                 <div class="mmd-pop-label">Vector</div>
-                                <button type="button" class="mmd-item" data-mmd-export="svg-transparent"><i class="fa-solid fa-bezier-curve"></i>SVG &middot; Transparent</button>
-                                <button type="button" class="mmd-item" data-mmd-export="svg-dark"><i class="fa-solid fa-moon"></i>SVG &middot; Dark</button>
-                                <button type="button" class="mmd-item" data-mmd-export="svg-white"><i class="fa-solid fa-sun"></i>SVG &middot; White</button>
+                                <button type="button" class="mmd-item" data-mmd-export="svg-transparent"><span class="material-symbols-outlined" aria-hidden="true">polyline</span>SVG &middot; Transparent</button>
+                                <button type="button" class="mmd-item" data-mmd-export="svg-dark"><span class="material-symbols-outlined" aria-hidden="true">dark_mode</span>SVG &middot; Dark</button>
+                                <button type="button" class="mmd-item" data-mmd-export="svg-white"><span class="material-symbols-outlined" aria-hidden="true">light_mode</span>SVG &middot; White</button>
                                 <div class="mmd-pop-label">Source</div>
-                                <button type="button" class="mmd-item" id="mmd-btn-copy-code"><i class="fa-regular fa-copy"></i><span>Copy code</span></button>
-                                <button type="button" class="mmd-item" id="mmd-btn-copy-md"><i class="fa-brands fa-markdown"></i><span>Copy as Markdown</span></button>
-                                <button type="button" class="mmd-item" id="mmd-save-mmd"><i class="fa-solid fa-floppy-disk"></i>Save .mmd</button>
-                                <button type="button" class="mmd-item" id="mmd-save-md"><i class="fa-solid fa-file-lines"></i>Save .md</button>
-                                <button type="button" class="mmd-item" id="mmd-open-file"><i class="fa-solid fa-folder-open"></i>Open file&hellip;</button>
+                                <button type="button" class="mmd-item" id="mmd-btn-copy-code"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span><span>Copy code</span></button>
+                                <button type="button" class="mmd-item" id="mmd-btn-copy-md"><span class="material-symbols-outlined" aria-hidden="true">description</span><span>Copy as Markdown</span></button>
+                                <button type="button" class="mmd-item" id="mmd-save-mmd"><span class="material-symbols-outlined" aria-hidden="true">save</span>Save .mmd</button>
+                                <button type="button" class="mmd-item" id="mmd-save-md"><span class="material-symbols-outlined" aria-hidden="true">article</span>Save .md</button>
+                                <button type="button" class="mmd-item" id="mmd-open-file"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span>Open file&hellip;</button>
                             </div>
                         </div>
                         <input type="file" id="mmd-file-input" accept=".mmd,.mermaid,.md,.txt,.json" style="display:none;" />
@@ -1010,7 +1046,7 @@
                     <!-- EDITOR -->
                     <section class="mmd-editor" id="mmd-editor-panel" style="--mmd-split:${state.split}%;" aria-label="Mermaid code editor">
                         <div class="mmd-editor-bar">
-                            <span class="mmd-editor-label"><i class="fa-solid fa-terminal"></i> mermaid</span>
+                            <span class="mmd-editor-label"><span class="material-symbols-outlined" aria-hidden="true">terminal</span> mermaid</span>
                             <div class="mmd-snippets" id="mmd-snippet-bar">
                                 ${SNIPPETS.map((s, idx) => `<button type="button" data-mmd-snippet="${idx}" title="Insert at cursor">${esc(s.label)}</button>`).join('')}
                             </div>
@@ -1038,10 +1074,10 @@
                             </div>
                             <span class="mmd-sep"></span>
                             <div class="mmd-float-group" role="group" aria-label="Zoom">
-                                <button type="button" class="mmd-chip" id="mmd-zoom-out" title="Zoom out"><i class="fa-solid fa-minus"></i></button>
+                                <button type="button" class="mmd-chip" id="mmd-zoom-out" title="Zoom out"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
                                 <span class="mmd-zoom" id="mmd-zoom-label">100%</span>
-                                <button type="button" class="mmd-chip" id="mmd-zoom-in" title="Zoom in"><i class="fa-solid fa-plus"></i></button>
-                                <button type="button" class="mmd-chip" id="mmd-zoom-fit" title="Fit &amp; center"><i class="fa-solid fa-expand"></i></button>
+                                <button type="button" class="mmd-chip" id="mmd-zoom-in" title="Zoom in"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
+                                <button type="button" class="mmd-chip" id="mmd-zoom-fit" title="Fit &amp; center"><span class="material-symbols-outlined" aria-hidden="true">open_in_full</span></button>
                             </div>
                         </div>
                     </section>
@@ -1050,8 +1086,8 @@
                     <div class="mmd-scrim" id="mmd-presets-scrim"></div>
                     <aside class="mmd-drawer" id="mmd-presets-drawer" aria-label="Presets">
                         <div class="mmd-drawer-head">
-                            <span><i class="fa-solid fa-layer-group"></i> Presets</span>
-                            <button type="button" class="mmd-x" id="mmd-presets-close" title="Close"><i class="fa-solid fa-xmark"></i></button>
+                            <span><span class="material-symbols-outlined" aria-hidden="true">layers</span> Presets</span>
+                            <button type="button" class="mmd-x" id="mmd-presets-close" title="Close"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>
                         </div>
                         <div class="mmd-drawer-tools">
                             <input type="text" class="dd-input" id="mmd-presets-search" placeholder="Search presets..." value="${esc(state.presetQuery)}" />
@@ -1568,7 +1604,11 @@
 
     function flashButtonText(btn, msg) {
         if (!btn) return;
-        const span = btn.querySelector('span');
+        if (window.MantisStudio) {
+            window.MantisStudio.flashButtonLabel(btn, msg, 1200);
+            return;
+        }
+        const span = btn.querySelector('span:not(.material-symbols-outlined)');
         if (!span) return;
         const orig = span.textContent;
         span.textContent = msg;
@@ -1576,8 +1616,12 @@
     }
 
     function slugTitle() {
-        return (state.title || 'mantis-mermaid').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        return (state.title || 'mantis-mermaid').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'mantis-mermaid';
     }
+
+    window.adaptMermaidSvgTheme = function (svgEl, mode) {
+        adaptMermaidSvgTheme(svgEl, mode === true || mode === 'white');
+    };
 
     function downloadTextFile(filename, content, mime) {
         const blob = new Blob([content], { type: mime });

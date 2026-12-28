@@ -5,7 +5,9 @@ domains are ever collected. Override with MANTIS_CTI_DOMAINS (comma
 separated, replaces the defaults). Manually pinned feeds via
 MANTIS_CTI_EXTRA_FEEDS as "Name|https://.../feed.xml;...".
 """
-import os
+import os
+
+import data_safety
 import re
 import urllib.parse
 
@@ -13,7 +15,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 
 CTI_DB_PATH = os.path.join(DATA_DIR, "cti_articles.db")
-CTI_CATALOG_PATH = os.path.join(DATA_DIR, "cti_catalog.json")
+CTI_CATALOG_PATH = data_safety.runtime_file("cti_catalog.json")
 
 # User-provided local catalog copies (Awesome Security Feeds exports).
 # When present these take precedence over the network catalog: fully

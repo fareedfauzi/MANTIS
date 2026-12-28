@@ -2772,7 +2772,15 @@ def main():
             result["workspace_path"] = export_result["path"]
             result["workspace_counts"] = export_result["counts"]
         if job.get("analyze_workspace"):
-            report_path = run_workspace_analysis(job, cfg, renamer, workspace_path)
+            try:
+                report_path = run_workspace_analysis(job, cfg, renamer, workspace_path)
+            except Exception:
+                report_path = None
+                result["workspace_analysis"] = {
+                    "status": "cancelled" if should_stop() else "failed",
+                    "message": "Optional report generation did not finish. Native analysis is available.",
+                }
+                emit("log", result["workspace_analysis"]["message"], level="warning")
             if report_path:
                 result["workspace_analysis_report"] = report_path
                 result["workspace_analysis"] = dict(job.get("_workspace_analysis") or {})

@@ -2,7 +2,11 @@
 (function () {
     let currentUser = null;
     let authInitialized = false;
-    let sessionToken = localStorage.getItem('mantis_token') || sessionStorage.getItem('mantis_token') || null;
+    // TS-03: Browser sessions use HttpOnly mantis_session cookie; clear any obsolete stored tokens.
+    try { localStorage.removeItem('mantis_token'); sessionStorage.removeItem('mantis_token'); } catch (_) {}
+    const esc = (v) => window.MantisUtils?.escapeHtml
+        ? window.MantisUtils.escapeHtml(v)
+        : String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
     // Mapping between backend provider keys and localStorage keys
     const PROVIDER_KEY_MAP = {
@@ -27,7 +31,6 @@
         'triage': 'ioc_triage_key',
         'hybrid_analysis': 'ioc_ha_key',
         'malshare': 'ioc_malshare_key',
-        'cybercure': 'ioc_cb_key',
         'ransomware_live': 'ioc_rwlive_key',
         'threatbook': 'ioc_threatbook_key',
         'github': 'ioc_github_key',
@@ -35,6 +38,8 @@
         'leaklookup': 'ioc_leaklookup_key',
         'leakix': 'ioc_leakix_key',
         'phishstats': 'ioc_phishstats_key',
+        'nvd': 'ioc_nvd_key',
+        'vulncheck': 'ioc_vulncheck_key',
         'dnsdumpster': 'ioc_dnsdumpster_key',
         'misp_key': 'ioc_misp_key',
         'misp_url': 'ioc_misp_url'
@@ -85,6 +90,47 @@
         }
     }
 
+    /**
+     * A browser keeps its provider keys in one storage for everybody who uses it. On a Team Server the keys belong to the account that
+     * entered them: when another person signs in, they are set aside and come back only for their owner. A workstation has one owner, "local".
+     * Returns true when the keys changed, so the page has to load again without the old values in its fields.
+     */
+    const OWNED = /^ioc_(\w+_key|misp_url|misp_verify_ssl|x_provider|github_repos)$/;
+    function bindBrowserKeys() {
+        const user = currentUser.id === 'workstation_user' ? 'local' : `user:${currentUser.id}`, owner = localStorage.getItem('mantis_keys_owner') || 'local';
+        if (user === owner) return false;
+        const names = Object.keys(localStorage).filter(name => OWNED.test(name)), read = id => JSON.parse(localStorage.getItem(`mantis_keys_of_${id}`) || '{}'), own = read(user);
+        if (names.length) localStorage.setItem(`mantis_keys_of_${owner}`, JSON.stringify(Object.fromEntries(names.map(name => [name, localStorage.getItem(name)]))));
+        names.forEach(name => localStorage.removeItem(name));
+        Object.entries(own).forEach(([name, value]) => { if (OWNED.test(name)) localStorage.setItem(name, value); });
+        localStorage.removeItem(`mantis_keys_of_${user}`);
+        localStorage.setItem('mantis_keys_owner', user);
+        return names.length > 0 || Object.keys(own).length > 0;
+    }
+
+    /** Pages with private results empty themselves when another person signs in without a reload. */
+    let announced = null;
+    function announceUser() {
+        if (announced !== null && announced !== currentUser?.id) document.dispatchEvent(new CustomEvent('mantis:user-changed'));
+        announced = currentUser?.id ?? null;
+    }
+
+    async function syncServerPreferences() {
+        if (!currentUser || currentUser.id === 'workstation_user') return;
+        try {
+            const res = await fetch('/api/user/preferences/github_repos');
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data.stored && typeof data.value === 'string') {
+                localStorage.setItem('ioc_github_repos', data.value);
+                const el = document.getElementById('github-repos');
+                if (el) { el.value = data.value; el.dispatchEvent(new Event('input', { bubbles: true })); }
+            }
+        } catch (err) {
+            console.warn('[Auth] Error syncing user preferences:', err);
+        }
+    }
+
     async function checkAuth() {
         try {
             const res = await fetch('/api/auth/me');
@@ -98,10 +144,14 @@
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
             currentUser = data.user;
+            if (bindBrowserKeys()) { window.location.reload(); return null; }
+            announceUser();
             hideLoginModal();
             renderUserNavPill();
             syncUserRoleUI();
+            window.DeploymentMode?.fetch?.();
             await syncUserApiKeys();
+            await syncServerPreferences();
             return currentUser;
         } catch (err) {
             console.warn('[Auth] Error checking authentication:', err);
@@ -116,6 +166,7 @@
         try {
             const res = await (originalFetch || window.fetch)('/api/auth/login', {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ username, password })
             });
@@ -125,17 +176,18 @@
                 throw new Error(data.detail || 'Login failed.');
             }
 
-            if (data.token) {
-                sessionToken = data.token;
-                localStorage.setItem('mantis_token', data.token);
-                sessionStorage.setItem('mantis_token', data.token);
-            }
+            // TS-03: Rely on HttpOnly cookie; never persist session tokens in browser storage.
+            try { localStorage.removeItem('mantis_token'); sessionStorage.removeItem('mantis_token'); } catch (_) {}
 
             currentUser = data.user;
+            if (bindBrowserKeys()) { window.location.reload(); return data; }
+            announceUser();
             hideLoginModal();
             renderUserNavPill();
             syncUserRoleUI();
+            window.DeploymentMode?.fetch?.();
             await syncUserApiKeys();
+            await syncServerPreferences();
 
             if (typeof window.showToast === 'function') {
                 window.showToast(`Logged in as ${currentUser.username} (${currentUser.role}).`, false);
@@ -151,14 +203,16 @@
     }
 
     async function logout() {
+        const loggedOutUsername = currentUser && currentUser.username ? currentUser.username : null;
         try {
-            await (originalFetch || window.fetch)('/api/auth/logout', { method: 'POST' });
+            await (originalFetch || window.fetch)('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
         } catch (e) {
             // ignore
         }
-        sessionToken = null;
-        localStorage.removeItem('mantis_token');
-        sessionStorage.removeItem('mantis_token');
+        if (window.MantisStudio && typeof window.MantisStudio.clearUserDrafts === 'function') {
+            window.MantisStudio.clearUserDrafts(loggedOutUsername);
+        }
+        try { localStorage.removeItem('mantis_token'); sessionStorage.removeItem('mantis_token'); } catch (_) {}
         currentUser = null;
         syncUserRoleUI();
         window.location.reload();
@@ -170,17 +224,25 @@
             const res = await fetch('/api/user/keys');
             if (!res.ok) return;
             const data = await res.json();
-            const keys = data.keys || {};
+            window.MantisApiKeysUI?.setAccountKeys(data, currentUser.id !== 'workstation_user');
 
-            // Update user indicators in settings
+            // Update user indicators in settings (only show vault notice in Team Server mode)
             const userBanner = document.getElementById('settings-user-key-banner');
             if (userBanner) {
-                userBanner.innerHTML = `
-                    <div class="user-key-active-notice">
-                        <i class="fa-solid fa-shield-halved"></i>
-                        <span>Logged in as <strong>${currentUser.username}</strong> (${currentUser.role}). Personal keys are encrypted with AES-256-GCM.</span>
-                    </div>
-                `;
+                if (isServerMode && currentUser && currentUser.id !== 'workstation_user') {
+                    userBanner.innerHTML = `
+                        <div class="st-vault-note">
+                            <span class="material-symbols-outlined" aria-hidden="true">security</span>
+                            <span>Signed in as <strong>${esc(currentUser.username)}</strong> (${esc(currentUser.role)}) · Personal API keys are encrypted with AES-256-GCM in your server vault.</span>
+                        </div>
+                        ${localStorage.getItem('mantis_keys_of_local') ? `<div class="st-vault-note">
+                            <span class="material-symbols-outlined" aria-hidden="true">info</span>
+                            <span>This browser holds keys that were saved without an account. MANTIS does not use them on a Team Server. Enter your own keys again.</span>
+                        </div>` : ''}
+                    `;
+                } else {
+                    userBanner.innerHTML = '';
+                }
             }
         } catch (err) {
             console.warn('[Auth] Error fetching user keys:', err);
@@ -196,6 +258,7 @@
                 body: JSON.stringify({ provider, key: rawKey })
             });
             if (!res.ok) throw new Error('Failed to save key');
+            syncUserApiKeys();
 
             // Also keep in localStorage for seamless client-side query building
             const localKey = PROVIDER_KEY_MAP[provider.toLowerCase()];
@@ -234,14 +297,14 @@
         // Team Server Mode: render rail-compatible user badge
         wrap.style.display = 'flex';
         wrap.innerHTML = `
-            <div class="top-nav-user-item" title="Logged in as ${currentUser.username} (${currentUser.role})">
-                <i class="fa-solid fa-circle-user user-nav-icon"></i>
+            <div class="top-nav-user-item" title="Logged in as ${esc(currentUser.username)} (${esc(currentUser.role)})">
+                <span class="material-symbols-outlined user-nav-icon" aria-hidden="true">account_circle</span>
                 <div class="user-nav-details">
-                    <span class="user-nav-name">${currentUser.username}</span>
-                    <span class="user-role-badge">${currentUser.role}</span>
+                    <span class="user-nav-name">${esc(currentUser.username)}</span>
+                    <span class="user-role-badge">${esc(currentUser.role)}</span>
                 </div>
                 <button type="button" class="user-logout-btn" id="btn-top-logout" title="Log out">
-                    <i class="fa-solid fa-right-from-bracket"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">logout</span>
                 </button>
             </div>
         `;
@@ -254,7 +317,7 @@
                     message: 'Are you sure you want to log out from this MANTIS session?',
                     confirmText: 'Log Out',
                     danger: false,
-                    icon: 'fa-right-from-bracket'
+                    icon: 'logout'
                 });
             } else {
                 confirmed = confirm('Log out from MANTIS?');
@@ -284,6 +347,8 @@
                 if (btn) btn.disabled = true;
                 try {
                     await login(u, p);
+                } catch (_) {
+                    // Error message already displayed in #login-modal-error (TS-07)
                 } finally {
                     if (btn) btn.disabled = false;
                 }
@@ -309,18 +374,18 @@
                     <form id="mantis-login-form" class="login-form">
                         <div id="login-modal-error" class="login-error" style="display:none;"></div>
                         <div class="login-field">
-                            <label for="login-username"><i class="fa-solid fa-user"></i> Username</label>
+                            <label for="login-username"><span class="material-symbols-outlined" aria-hidden="true">person</span> Username</label>
                             <input type="text" id="login-username" required autocomplete="username" placeholder="Enter username" autofocus>
                         </div>
                         <div class="login-field">
-                            <label for="login-password"><i class="fa-solid fa-lock"></i> Password</label>
+                            <label for="login-password"><span class="material-symbols-outlined" aria-hidden="true">lock</span> Password</label>
                             <input type="password" id="login-password" required autocomplete="current-password" placeholder="Enter password">
                         </div>
                         <button type="submit" class="btn-primary login-btn" id="login-submit-btn">
-                            <i class="fa-solid fa-right-to-bracket"></i> Sign In to MANTIS
+                            <span class="material-symbols-outlined" aria-hidden="true">login</span> Sign In to MANTIS
                         </button>
                         <div class="login-footer">
-                            <span><i class="fa-solid fa-terminal"></i> Administrator password is generated in server console on startup</span>
+                            <span><span class="material-symbols-outlined" aria-hidden="true">terminal</span> Administrator password is generated in server console on startup</span>
                         </div>
                     </form>
                 </div>
@@ -357,22 +422,22 @@
                 <div class="users-mgmt-box">
                     <div class="users-mgmt-header">
                         <div>
-                            <h4><i class="fa-solid fa-users-gear"></i> Team Analyst Accounts</h4>
+                            <h4>${window.MantisNavIcons ? window.MantisNavIcons.renderHeaderIcon(window.MantisNavIcons.forSettings('users')) : '<span class="material-symbols-outlined page-header-icon" data-nav-icon-settings="users" aria-hidden="true">group</span>'} Team Analyst Accounts</h4>
                             <p>Manage team member access. Each analyst maintains their own encrypted API key vault.</p>
                         </div>
                         <div style="display:flex; gap:8px;">
                             <button type="button" class="btn-secondary" id="btn-show-change-pw" style="padding: 6px 14px; font-size: 0.85rem;">
-                                <i class="fa-solid fa-key"></i> Change My Password
+                                <span class="material-symbols-outlined" aria-hidden="true">key</span> Change My Password
                             </button>
                             <button type="button" class="btn-primary" id="btn-show-add-user" style="padding: 6px 14px; font-size: 0.85rem;">
-                                <i class="fa-solid fa-user-plus"></i> Add New Analyst
+                                <span class="material-symbols-outlined" aria-hidden="true">person_add</span> Add New Analyst
                             </button>
                         </div>
                     </div>
 
                     <!-- Change Admin Password Form -->
-                    <div id="change-pw-form-container" class="user-form-card" style="display:none; background: rgba(56,189,248,0.06); border-color: rgba(56,189,248,0.25);">
-                        <h5 class="user-form-title" style="color:#38bdf8;"><i class="fa-solid fa-lock"></i> Change Admin Password (Persisted to .env)</h5>
+                    <div id="change-pw-form-container" class="user-form-card" style="display:none;">
+                        <h5 class="user-form-title"><span class="material-symbols-outlined" aria-hidden="true">lock</span> Change My Password</h5>
                         <div class="user-form-row">
                             <div class="user-form-col">
                                 <label for="self-current-password">Current Password</label>
@@ -388,15 +453,16 @@
                             </div>
                             <div class="user-form-col-btn">
                                 <button type="button" class="btn-primary user-form-submit-btn" id="btn-submit-change-pw">
-                                    <i class="fa-solid fa-floppy-disk"></i> Update Password
+                                    <span class="material-symbols-outlined" aria-hidden="true">save</span> Update Password
                                 </button>
                             </div>
                         </div>
+                        <p class="hd-alert error user-form-problem" role="alert" hidden></p>
                     </div>
 
                     <!-- Create Analyst Account Form -->
                     <div id="add-user-form-container" class="user-form-card" style="display:none;">
-                        <h5 class="user-form-title"><i class="fa-solid fa-user-plus"></i> Create Analyst Account</h5>
+                        <h5 class="user-form-title"><span class="material-symbols-outlined" aria-hidden="true">person_add</span> Create Analyst Account</h5>
                         <div class="user-form-row">
                             <div class="user-form-col">
                                 <label for="new-user-username">Username</label>
@@ -415,10 +481,11 @@
                             </div>
                             <div class="user-form-col-btn">
                                 <button type="button" class="btn-primary user-form-submit-btn" id="btn-submit-create-user">
-                                    <i class="fa-solid fa-plus"></i> Create Account
+                                    <span class="material-symbols-outlined" aria-hidden="true">add</span> Create Account
                                 </button>
                             </div>
                         </div>
+                        <p class="hd-alert error user-form-problem" role="alert" hidden></p>
                     </div>
 
                     <div class="users-table-wrap">
@@ -434,26 +501,35 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                ${users.map(u => `
+                                ${users.map(u => {
+                                    const active = u.is_active !== 0 && u.is_active !== false;
+                                    return `
                                     <tr>
-                                        <td><strong>${u.username}</strong></td>
-                                        <td><span class="user-role-tag ${u.role === 'admin' ? 'role-admin' : 'role-analyst'}">${u.role}</span></td>
-                                        <td><span class="user-status-dot"></span> Active</td>
+                                        <td><strong>${esc(u.username)}</strong></td>
+                                        <td><span class="user-role-tag ${u.role === 'admin' ? 'role-admin' : 'role-analyst'}">${esc(u.role)}</span></td>
+                                        <td><span class="user-status-dot${active ? '' : ' is-inactive'}" style="${active ? '' : 'background:#94a3b8;'}"></span> ${active ? 'Active' : 'Disabled'}</td>
                                         <td>${new Date(u.created_at * 1000).toLocaleDateString()}</td>
                                         <td>${u.last_login ? new Date(u.last_login * 1000).toLocaleString() : '<em>Never</em>'}</td>
                                         <td style="text-align:right;">
                                             ${u.id !== currentUser.id ? `
-                                                <button type="button" class="btn-secondary btn-reset-user-pw" data-uid="${u.id}" data-uname="${u.username}" title="Reset Password" style="padding:3px 8px; font-size:0.75rem; color:#38bdf8; margin-right:4px;"><i class="fa-solid fa-key"></i></button>
-                                                <button type="button" class="btn-secondary btn-del-user" data-uid="${u.id}" data-uname="${u.username}" title="Delete User" style="padding:3px 8px; font-size:0.75rem; color:#f87171;"><i class="fa-solid fa-trash"></i></button>
+                                                <button type="button" class="btn-secondary btn-toggle-user-active" data-uid="${esc(u.id)}" data-uname="${esc(u.username)}" data-active="${active ? '1' : '0'}" title="${active ? 'Deactivate Account' : 'Reactivate Account'}" style="padding:3px 8px; font-size:0.75rem; margin-right:4px;"><span class="material-symbols-outlined" aria-hidden="true">${active ? 'block' : 'check_circle'}</span></button>
+                                                <button type="button" class="btn-secondary btn-reset-user-pw" data-uid="${esc(u.id)}" data-uname="${esc(u.username)}" title="Reset Password" style="padding:3px 8px; font-size:0.75rem; color:#38bdf8; margin-right:4px;"><span class="material-symbols-outlined" aria-hidden="true">key</span></button>
+                                                <button type="button" class="btn-secondary btn-del-user" data-uid="${esc(u.id)}" data-uname="${esc(u.username)}" title="Delete User" style="padding:3px 8px; font-size:0.75rem; color:#f87171;"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button>
                                             ` : '<span style="font-size:0.75rem; color:var(--text-muted);">(You)</span>'}
                                         </td>
-                                    </tr>
-                                `).join('')}
+                                    </tr>`;
+                                }).join('')}
                             </tbody>
                         </table>
                     </div>
                 </div>
             `;
+
+            /** Shows a problem next to its form, or removes it. Returns false, so a check can end with it. */
+            const problem = (box, text = '') => { const el = box.querySelector('.user-form-problem'); el.textContent = text; el.hidden = !text; return false; };
+            const pwForm = mount.querySelector('#change-pw-form-container'), userForm = mount.querySelector('#add-user-form-container');
+            // Enter in a field sends its form.
+            [pwForm, userForm].forEach(form => form?.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); form.querySelector('.user-form-submit-btn').click(); } }));
 
             mount.querySelector('#btn-show-change-pw')?.addEventListener('click', () => {
                 const form = mount.querySelector('#change-pw-form-container');
@@ -465,9 +541,10 @@
                 const nw = mount.querySelector('#self-new-password')?.value || '';
                 const cnf = mount.querySelector('#self-confirm-password')?.value || '';
 
-                if (!cur || !nw) { alert('Current and new password are required.'); return; }
-                if (nw.length < 8) { alert('New password must be at least 8 characters long.'); return; }
-                if (nw !== cnf) { alert('New password and confirm password do not match.'); return; }
+                problem(pwForm);
+                if (!cur || !nw) return problem(pwForm, 'Current and new password are required.');
+                if (nw.length < 8) return problem(pwForm, 'The new password needs at least 8 characters.');
+                if (nw !== cnf) return problem(pwForm, 'The new passwords do not match.');
 
                 try {
                     const resp = await fetch('/api/auth/password', {
@@ -477,12 +554,8 @@
                     });
                     const d = await resp.json();
                     if (!resp.ok) throw new Error(d.detail || 'Failed to update password');
-                    if (d.token) {
-                        sessionToken = d.token;
-                        localStorage.setItem('mantis_token', d.token);
-                        sessionStorage.setItem('mantis_token', d.token);
-                    }
-                    alert(d.message || 'Password changed successfully!');
+                    try { localStorage.removeItem('mantis_token'); sessionStorage.removeItem('mantis_token'); } catch (_) {}
+                    window.showNotification(d.message || 'Password changed');
                     const form = mount.querySelector('#change-pw-form-container');
                     if (form) {
                         form.style.display = 'none';
@@ -491,32 +564,42 @@
                         mount.querySelector('#self-confirm-password').value = '';
                     }
                 } catch (err) {
-                    alert(`Error: ${err.message}`);
+                    problem(pwForm, err.message);
                 }
             });
 
-            mount.querySelectorAll('.btn-reset-user-pw').forEach(btn => {
-                btn.addEventListener('click', async (e) => {
-                    const uid = e.currentTarget.dataset.uid;
-                    const uname = e.currentTarget.dataset.uname;
-                    const newPw = prompt(`Enter new password for analyst '${uname}' (min 8 characters):`);
-                    if (!newPw) return;
-                    if (newPw.length < 8) { alert('Password must be at least 8 characters long.'); return; }
-
+            mount.querySelectorAll('.btn-reset-user-pw').forEach(btn => btn.addEventListener('click', () => {
+                const { uid, uname } = btn.dataset, { openModal, escapeHtml } = window.MantisUtils;
+                const modal = openModal({
+                    title: 'Reset Password',
+                    body: `<form id="reset-user-pw" class="cm-form"><p class="hd-muted">New password for ${escapeHtml(uname)}. Tell it to the analyst yourself.</p>
+                        <label class="cm-field"><span class="cm-label">New password <small>At least 8 characters</small></span><input type="password" class="hd-input" name="password" autocomplete="new-password" autofocus></label>
+                        <p class="hd-alert error user-form-problem" role="alert" hidden></p></form>`,
+                    footer: '<button type="button" class="sigma-btn-secondary" data-modal-close>Cancel</button><button type="submit" form="reset-user-pw" class="sigma-btn-primary">Reset Password</button>',
+                });
+                const save = modal.querySelector('[type="submit"]');
+                modal.querySelector('form').addEventListener('submit', async e => {
+                    e.preventDefault();
+                    const password = e.target.elements.password.value;
+                    problem(modal);
+                    if (password.length < 8) return problem(modal, 'The password needs at least 8 characters.');
+                    save.disabled = true;
                     try {
                         const resp = await fetch(`/api/auth/users/${uid}/password`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ new_password: newPw })
+                            body: JSON.stringify({ new_password: password })
                         });
                         const d = await resp.json();
-                        if (!resp.ok) throw new Error(d.detail || 'Failed to reset password');
-                        alert(d.message || `Password for '${uname}' reset successfully.`);
+                        if (!resp.ok) throw new Error(d.detail || 'The password could not be reset');
+                        modal.mantisClose(true);
+                        window.showNotification(d.message || `Password for '${uname}' reset`);
                     } catch (err) {
-                        alert(`Error: ${err.message}`);
+                        problem(modal, err.message);
+                        save.disabled = false;
                     }
                 });
-            });
+            }));
 
             mount.querySelector('#btn-show-add-user')?.addEventListener('click', () => {
                 const form = mount.querySelector('#add-user-form-container');
@@ -527,7 +610,8 @@
                 const u = mount.querySelector('#new-user-username')?.value.trim();
                 const p = mount.querySelector('#new-user-password')?.value;
                 const r = mount.querySelector('#new-user-role')?.value || 'analyst';
-                if (!u || !p) { alert('Username and password are required.'); return; }
+                problem(userForm);
+                if (!u || !p) return problem(userForm, 'Username and password are required.');
 
                 try {
                     const resp = await fetch('/api/auth/users', {
@@ -537,11 +621,47 @@
                     });
                     const d = await resp.json();
                     if (!resp.ok) throw new Error(d.detail || 'Failed to create user');
-                    alert(`Created user '${u}' successfully.`);
+                    window.showNotification(`Account '${u}' created`);
                     renderUserManagementInSettings();
                 } catch (err) {
-                    alert(`Error: ${err.message}`);
+                    problem(userForm, err.message);
                 }
+            });
+
+            mount.querySelectorAll('.btn-toggle-user-active').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    const uid = e.currentTarget.dataset.uid;
+                    const uname = e.currentTarget.dataset.uname;
+                    const currentlyActive = e.currentTarget.dataset.active === '1';
+                    const nextActive = !currentlyActive;
+                    const confirmed = window.mantisConfirm
+                        ? await window.mantisConfirm({
+                            title: nextActive ? 'Reactivate Account' : 'Deactivate Account',
+                            message: nextActive
+                                ? `Reactivate account '${uname}' so they can sign in again?`
+                                : `Deactivate account '${uname}'? Active sessions will be revoked immediately while preserving their cases and evidence attribution.`,
+                            confirmText: nextActive ? 'Reactivate' : 'Deactivate',
+                            danger: !nextActive,
+                            icon: nextActive ? 'person_check' : 'person_off',
+                        })
+                        : confirm(`${nextActive ? 'Reactivate' : 'Deactivate'} '${uname}'?`);
+                    if (!confirmed) return;
+                    try {
+                        const resp = await fetch(`/api/auth/users/${encodeURIComponent(uid)}/active`, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ is_active: nextActive }),
+                        });
+                        const d = await resp.json().catch(() => ({}));
+                        if (!resp.ok) throw new Error(d.detail || 'Failed to update account status');
+                        window.showNotification?.(`Account '${uname}' ${nextActive ? 'reactivated' : 'deactivated'}.`);
+                        renderUserManagementInSettings();
+                    } catch (err) {
+                        window.mantisAlert
+                            ? window.mantisAlert({ title: 'Account Status Error', message: err.message, type: 'error' })
+                            : alert(err.message);
+                    }
+                });
             });
 
             mount.querySelectorAll('.btn-del-user').forEach(btn => {
@@ -555,7 +675,7 @@
                             message: `Are you sure you want to permanently delete user account '${uname}'? This cannot be undone.`,
                             confirmText: 'Delete User',
                             danger: true,
-                            icon: 'fa-user-xmark'
+                            icon: 'person_remove'
                         });
                     } else {
                         confirmed = confirm(`Are you sure you want to delete user account '${uname}'?`);
@@ -580,20 +700,10 @@
         }
     }
 
-    // Intercept fetch calls to handle Bearer token authorization and 401s in server mode
+    // Intercept fetch calls to enforce same-origin HttpOnly cookie auth and 401 handling in server mode (TS-03)
     const originalFetch = window.fetch;
     window.fetch = async function (resource, init = {}) {
         const options = { ...init };
-        const token = sessionToken || localStorage.getItem('mantis_token') || sessionStorage.getItem('mantis_token');
-
-        if (token) {
-            const headers = new Headers(options.headers || {});
-            if (!headers.has('Authorization')) {
-                headers.set('Authorization', `Bearer ${token}`);
-            }
-            options.headers = headers;
-        }
-
         if (!options.credentials) {
             options.credentials = 'same-origin';
         }
@@ -603,9 +713,7 @@
         if (response.status === 401 && window.isServerMode?.()) {
             const url = typeof resource === 'string' ? resource : (resource?.url || '');
             if (!url.includes('/api/auth/login')) {
-                sessionToken = null;
-                localStorage.removeItem('mantis_token');
-                sessionStorage.removeItem('mantis_token');
+                try { localStorage.removeItem('mantis_token'); sessionStorage.removeItem('mantis_token'); } catch (_) {}
                 currentUser = null;
                 showLoginModal();
             }
@@ -615,7 +723,8 @@
 
     // Auto-hook TI provider API key inputs (excludes AI provider inputs, which manage encrypted storage explicitly)
     function hookApiKeyInputs() {
-        document.querySelectorAll('input[id$="-key"], input[id^="ioc-"]').forEach(input => {
+        // Every key field ends in "-key". The search field "ioc-input" is none, and its value must never be saved as a key.
+        document.querySelectorAll('input[id$="-key"]').forEach(input => {
             if (input.id === 'ai-key' || input.dataset.mantisAiKey === 'true' || input.id.startsWith('bl-')) return;
             input.addEventListener('change', (e) => {
                 const val = e.target.value.trim();
@@ -644,6 +753,7 @@
         savePersonalKey,
         getUser: () => currentUser,
         isAdmin: () => !!(currentUser && (currentUser.role === 'admin' || currentUser.id === 'workstation_user')),
+        isServerMode: () => !!(window.isServerMode?.() || (currentUser && currentUser.id !== 'workstation_user' && currentUser.mode !== 'workstation')),
         syncUserRoleUI
     };
 })();

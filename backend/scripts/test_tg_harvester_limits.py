@@ -70,7 +70,7 @@ def run(cs, monkeypatch, messages, *, max_messages=0, settings=None, client_clas
     defaults = dict(cs.get_settings())
     defaults.update(settings or {})
     monkeypatch.setattr(cs, "get_settings", lambda: defaults)
-    monkeypatch.setattr(cs, "_ingest_directory_files", lambda *a, **kw: {"found": 0, "new": 0, "unparsed": 0})
+    monkeypatch.setattr(cs, "_ingest_directory_files", lambda *a, **kw: {"found": 0, "new": 0, "unparsed": 0, "errors": []})
     result = asyncio.run(cs._sync_tg_channel_coro(src, job))
     return result, cs.list_tg_sources()[0], cs.list_jobs(1)[0]
 
@@ -125,8 +125,14 @@ def test_extra_extension_skip_and_download(cs, monkeypatch):
     conn = cs.connect_db()
     conn.execute("UPDATE cs_sources_tg SET last_message_id=0 WHERE id=?", (source["id"],))
     conn.commit(); conn.close()
-    result, _, _ = run(cs, monkeypatch, messages, settings={"extra_extensions": [".json"]})
-    assert result["files"] == 1
+    # MANTIS now downloads only what its importer can read, so the older setting no longer adds file types.
+    result, _, job = run(cs, monkeypatch, messages, settings={"extra_extensions": [".json"]})
+    assert result["files"] == 0 and "extension not allowed" in "\n".join(job["log_lines"])
+    conn = cs.connect_db()
+    conn.execute("UPDATE cs_sources_tg SET last_message_id=0 WHERE id=?", (source["id"],))
+    conn.commit(); conn.close()
+    result, _, _ = run(cs, monkeypatch, [Message(i, f"dump{ext}") for i, ext in enumerate(cs.TEXT_EXTS + cs.ARCHIVE_EXTS, 1)], settings={"extra_extensions": []})
+    assert result["files"] == 6 and result["skipped"] == 0
 
 
 def test_mega_rejects_oversized_file(cs, monkeypatch, tmp_path):

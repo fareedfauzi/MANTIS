@@ -78,6 +78,22 @@ def kaspersky_token(token: str = "") -> str:
 def _kaspersky_url(endpoint: str) -> str:
     return f"https://tip.kaspersky.com/api/feeds/{endpoint}"
 
+# Feed addresses that were checked on 25 December 2026 and return no indicators: (address, kind, reason).
+# "discontinued" is used only where the publisher says so. Analysts can enable each feed again.
+_ABUSE_CH = "abuse.ch no longer offers this file at this address. Its exports have needed an Auth-Key since 21 October 2026"
+BROKEN_FEEDS = {
+    "dyn_abuse.ch_md5": ("https://bazaar.abuse.ch/export/txt/md5/recent/", "unavailable", _ABUSE_CH),
+    "dyn_abuse.ch_sha1": ("https://bazaar.abuse.ch/export/txt/sha1/recent/", "unavailable", _ABUSE_CH),
+    "dyn_abuse.ch_sha256": ("https://bazaar.abuse.ch/export/txt/sha256/recent/", "unavailable", _ABUSE_CH),
+    "dyn_abuse.ch_url": ("https://threatfox.abuse.ch/export/csv/urls/recent/", "unavailable", _ABUSE_CH),
+    "dyn_abuse.ch_ip": ("https://sslbl.abuse.ch/blacklist/sslipblacklist.csv", "discontinued", "The SSLBL file states that this list has been deprecated since 3 January 2025"),
+    "dyn_urlabuse_url": ("https://urlabuse.com/public/data/data.txt", "discontinued", "urlabuse states that this file download is deprecated and points to its API"),
+    "dyn_threatmon_url": ("https://github.com/ThreatMon/ThreatMon-Daily-C2-Feeds", "unavailable", "ThreatMon refuses automated downloads (HTTP 403)"),
+    "dyn_botvrij.eu_md5": ("https://www.botvrij.eu/data/ioclist.md5", "unavailable", "The publisher's list contains no indicators"),
+    "dyn_botvrij.eu_sha1": ("https://www.botvrij.eu/data/ioclist.md5", "unavailable", "The publisher's SHA-1 list contains no indicators, and the feed directory links to the MD5 list"),
+}
+SCHEMA_VERSION = 3
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS feed_sources (
     id TEXT PRIMARY KEY,
@@ -94,7 +110,8 @@ CREATE TABLE IF NOT EXISTS feed_sources (
     is_dynamic INTEGER NOT NULL DEFAULT 0,
     indicator_type TEXT DEFAULT '',
     category_override TEXT DEFAULT '',
-    description TEXT DEFAULT ''
+    description TEXT DEFAULT '',
+    disabled_kind TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS feed_indicators (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -146,7 +163,7 @@ INTERVALS = {
 # Display names for built-in sources. Applied to existing rows on every startup
 # (the seed is INSERT OR IGNORE, so a code-only rename would not reach them).
 BUILTIN_NAMES = {
-    "offensive_ai_intel": "Offensive AI Intelligence",
+    "offensive_ai_intel": "AOF Intelligence",
     "et_open": "Emerging Threats Open (Suricata)",
     "spamhaus": "Spamhaus DROP / EDROP",
     "cins": "CINS Army Bad Guys",
@@ -170,7 +187,7 @@ BUILTIN_NAMES = {
 }
 
 DEFAULT_BUILTIN_SOURCES = [
-    ("offensive_ai_intel", "Offensive AI Intelligence", "https://fareedfauzi.github.io/offensive-ai-intel/detections/ioc/feed.json", 1, 0, "ip,domain,url", "Keyless aggregated offensive-AI framework infrastructure and curated incident IOCs; contextual intelligence, not a maliciousness verdict"),
+    ("offensive_ai_intel", "AOF Intelligence", "https://fareedfauzi.github.io/offensive-ai-intel/detections/ioc/feed.json", 1, 0, "ip,domain,url", "Keyless aggregated offensive-AI framework infrastructure and curated incident IOCs; contextual intelligence, not a maliciousness verdict"),
     ("et_open", "Emerging Threats Open Rules", "https://rules.emergingthreats.net/open/", 1, 0, "ip,domain", "Daily Emerging Threats Suricata ruleset and threat indicators"),
     ("spamhaus", "Spamhaus DROP / EDROP", "https://www.spamhaus.org/drop/", 1, 0, "ip", "Spamhaus Don't Route Or Peer IP and network ranges"),
     ("cins", "CINS Army BadGuys", "http://cinsscore.com/list/ci-badguys.txt", 1, 0, "ip", "CINS Army Score reputation IP blacklist"),
@@ -242,6 +259,26 @@ def init_db(path: str = "") -> str:
                     tuple(KASPERSKY_FEEDS),
                 )
                 conn.execute("PRAGMA user_version = 1")
+            conn.commit()
+        if conn.execute("PRAGMA user_version").fetchone()[0] == 1:
+            # Older versions counted duplicate lines. Feeds without rows here keep their count: they use other tables.
+            conn.execute("BEGIN IMMEDIATE")
+            stored: Dict[str, int] = {}
+            for table in ("feed_indicators", "feed_networks"):
+                for source, n in conn.execute(f"SELECT source, COUNT(*) FROM {table} GROUP BY source"):
+                    stored[source] = stored.get(source, 0) + n
+            conn.executemany("UPDATE feed_sources SET record_count = ? WHERE id = ?", [(n, source) for source, n in stored.items()])
+            conn.execute("PRAGMA user_version = 2")
+            conn.commit()
+        if conn.execute("PRAGMA user_version").fetchone()[0] == 2:
+            # Runs once, so a feed that an analyst enables again stays enabled. Records and dates are kept.
+            conn.execute("BEGIN IMMEDIATE")
+            if "disabled_kind" not in {row[1] for row in conn.execute("PRAGMA table_info(feed_sources)")}:
+                conn.execute("ALTER TABLE feed_sources ADD COLUMN disabled_kind TEXT DEFAULT ''")
+            conn.executemany("UPDATE feed_sources SET enabled = 0, disabled_kind = ? WHERE id = ? AND source_url = ? AND enabled = 1 AND status <> 'healthy'",
+                             [(kind, fid, url) for fid, (url, kind, _) in BROKEN_FEEDS.items()])
+            conn.execute("PRAGMA user_version = 3")
+            conn.commit()
         conn.executemany(
             "INSERT OR IGNORE INTO feed_sources (id, name, type, source_url, enabled, status, is_dynamic, indicator_type, description) "
             "VALUES (?, ?, 'feed', ?, ?, 'ready', ?, ?, ?)",
@@ -359,6 +396,12 @@ def _replace_dataset(source_id: str, name: str, source_url: str,
             (source_id,)).fetchone()[0]
         old_total = old_n + old_nets
         new_total = len(indicators) + len(networks)
+        if not new_total:
+            conn.execute(
+                "UPDATE feed_sources SET last_attempt = ?, status = 'validation-failed', error = ? WHERE id = ?",
+                (now_iso(), "the download contained no valid records", source_id))
+            conn.commit()
+            return {"ok": False, "reason": "no valid records, kept last good", "records": old_total}
         if old_total > 100 and new_total < old_total // 10:
             conn.execute(
                 "UPDATE feed_sources SET last_attempt = ?, status = ?, error = ?"
@@ -389,6 +432,9 @@ def _replace_dataset(source_id: str, name: str, source_url: str,
                      json.dumps(meta or {})))
             except sqlite3.Error:
                 continue
+        # Duplicates within one download are stored once, so count what is stored.
+        new_total = sum(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE source = ?", (source_id,)).fetchone()[0]
+                        for table in ("feed_indicators", "feed_networks"))
         conn.execute(
             "INSERT INTO feed_sources (id, name, type, source_url, enabled,"
             " last_success, last_attempt, record_count, status, error)"
@@ -1066,77 +1112,260 @@ def _enabled_match_sources(conn, tip_key: str = "") -> set[str]:
     enabled = {row[0] for row in conn.execute("SELECT id FROM feed_sources WHERE enabled = 1")}
     if not kaspersky_token(tip_key):
         enabled.difference_update(KASPERSKY_FEEDS)
+    import phish_feeds
+    if not phish_feeds.permission()["allowed"]:
+        enabled.difference_update(r["id"] for r in _openphish_rows(conn))
     return enabled
 
 
-def match_ip(ip: str, conn=None, *, tip_key: str = "") -> Dict[str, Any]:
-    """Local feed matches for an IP (exact + CIDR containment)."""
-    ip = (ip or "").strip()
-    if not ip:
-        return {"matches": []}
+# Feeds that list more than threats. A match is context and never raises an assessment.
+CONTEXT_FEEDS = {
+    "tor": "Tor exit nodes, not a sign of malicious use",
+    "dyn_danielaustinmbcs_ip": "Tor exit nodes, not a sign of malicious use",
+    "dyn_x4bnet_ip": "Address ranges of commercial VPN services",
+    "dyn_mthcht_ip": "Servers of a commercial VPN service",
+    "dyn_github_url": "Links to published threat reports, not malicious addresses",
+    "dyn_github_sha1": "Hashes of published threat reports, not malware",
+    "stevenblack": "Also lists advertising and tracking hosts",
+    "offensive_ai_intel": "Contextual intelligence, not a verdict",
+}
+# Feeds that republish a list which another feed also has: one origin, counted once.
+FEED_ORIGIN = {
+    "dyn_blocklist.de_ip": "blocklist", "dyn_cinsscore_ip": "cins", "dyn_drb-ra_ip": "c2intel", "dyn_drb-ra_url": "c2intel",
+    "dyn_spamhausproject_ip": "spamhaus", "dyn_danielaustinmbcs_ip": "tor", "dyn_proofpoint_ip": "et_open",
+}
+# Upstream lists that still download but are no longer maintained (checked 2026-12-25).
+FROZEN_FEEDS = {
+    "dyn_alienvault_ip": "The publisher last changed this list in November 2021",
+    "dyn_github_ip": "The publisher last changed this list in April 2019",
+    "dyn_carbonblack_ip": "The publisher last changed this list in November 2022",
+    "dyn_github_sha1": "The publisher last changed this list in December 2024",
+    "dyn_github_url": "The publisher last changed this list in December 2024",
+}
+# Kept in tables of their own and searched by the NetAPI source of IOC Search.
+SEPARATE_FEEDS = {"netapi_ip_historical", "netapi_domains_historical", "netapi_top1m"}
+# These lists state no confidence. Earlier versions stored a fixed value for them.
+_NO_CONFIDENCE = {"destroylist", "c2intel", "threatbook_artex", "threatbook_csai", "netapi_ip_active", "netapi_domains_active"}
+_HASH_KIND = {32: "md5", 40: "sha1", 64: "sha256"}
+_HOUR = 3600
+
+
+def _provider_date(value) -> str:
+    """Only real dates. Earlier versions stored descriptions and ports in the date columns."""
+    text = str(value or "").strip()
+    return text if re.match(r"\d{4}-\d\d-\d\d", text) else ""
+
+
+def _match_row(row, kind: str, **more) -> Dict[str, Any]:
+    source = row["source"]
     try:
-        norm = str(ipaddress.ip_address(ip))
+        metadata = json.loads(row["metadata_json"] or "{}")
     except ValueError:
-        return {"matches": []}
+        metadata = {}
+    stated = "" if source.startswith("dyn_") or source in _NO_CONFIDENCE else (row["confidence"] or "")
+    return {"source": source, "match": True, "indicator_type": kind, "value": row["value"], "category": row["category"] or "",
+            "confidence": stated, "first_seen": _provider_date(row["first_seen"]), "last_seen": _provider_date(row["last_seen"]),
+            "metadata": metadata if isinstance(metadata, dict) else {}, **more}
+
+
+def _matches(conn, value: str, kind: str, tip_key: str) -> Dict[str, Any]:
     own = conn is None
     if own:
         init_db()
         conn = connect()
     try:
-        exact, nets = _rows_match_ip(conn, norm)
         enabled = _enabled_match_sources(conn, tip_key)
-        matches = []
-        for r in exact:
-            if r["source"] not in enabled:
-                continue
-            matches.append({
-                "source": r["source"], "match": True,
-                "indicator_type": r["indicator_type"], "value": r["value"],
-                "category": r.get("category", "") or "",
-                "confidence": r.get("confidence", "") or "",
-                "first_seen": r.get("first_seen", "") or "",
-                "last_seen": r.get("last_seen", "") or "",
-                "metadata": json.loads(r.get("metadata_json") or "{}")})
-        for r in nets:
-            if r["source"] not in enabled:
-                continue
-            matches.append({
-                "source": r["source"], "match": True,
-                "indicator_type": "network",
-                "value": norm, "network": r["cidr"], "asn": r.get("asn", "") or "",
-                "category": r.get("category", "") or "",
-                "metadata": json.loads(r.get("metadata_json") or "{}")})
-        return {"matches": matches}
+        found = _find_ip(conn, value) if kind == "ip" else _find_url(conn, value) if kind == "url" else [
+            _match_row(r, kind) for r in conn.execute(
+                "SELECT * FROM feed_indicators WHERE indicator_type = ? AND normalized_value = ?", (kind, value)).fetchall()]
+        return {"matches": [m for m in found if m["source"] in enabled]}
     finally:
         if own:
             conn.close()
+
+
+def _find_ip(conn, ip: str) -> list:
+    exact, nets = _rows_match_ip(conn, ip)
+    out = [_match_row(r, "ip") for r in exact]
+    # Most range lists are stored as indicators ("192.0.2.0/24"), so look up every range that can contain the address.
+    ranges = [str(ipaddress.ip_network(f"{ip}/{length}", strict=False)) for length in range(8, ipaddress.ip_address(ip).max_prefixlen + 1)]
+    marks = ",".join("?" for _ in ranges)
+    for r in conn.execute(f"SELECT * FROM feed_indicators WHERE indicator_type IN ('ip', 'cidr') AND normalized_value IN ({marks})", ranges):
+        out.append(_match_row(r, "network", value=ip, network=r["normalized_value"]))
+    for r in nets:
+        row = {**r, "value": ip, "confidence": "", "first_seen": "", "last_seen": ""}
+        out.append(_match_row(row, "network", network=r["cidr"], asn=r.get("asn", "") or ""))
+    return out
+
+
+def _url_key(url: str) -> str:
+    """Scheme and host ignore case, the path does not."""
+    m = re.match(r"([a-z][a-z0-9+.-]*)://([^/?#]*)(.*)$", (url or "").strip(), re.I | re.S)
+    return f"{m.group(1).lower()}://{m.group(2).lower()}{m.group(3) or '/'}" if m else ""
+
+
+def _find_url(conn, url: str) -> list:
+    key = _url_key(url)
+    if not key:
+        return []
+    low = key.lower()
+    options = [low, low[:-1]] if low.endswith("/") else [low]
+    import phish_feeds
+    normalized = phish_feeds.normalize_feed_url(url)
+    hashed = phish_feeds.storage_key(normalized) if normalized else ""  # OpenPhish addresses with redacted values
+    hashed = hashed.lower() if "#sha256:" in hashed else ""
+    options += [hashed] if hashed else []
+    marks = ",".join("?" for _ in options)
+    rows = conn.execute(f"SELECT * FROM feed_indicators WHERE indicator_type = 'url' AND normalized_value IN ({marks})", options).fetchall()
+    return [_match_row(r, "url") for r in rows if _url_key(r["value"]) == key or hashed and r["normalized_value"] == hashed]
+
+
+def match_ip(ip: str, conn=None, *, tip_key: str = "") -> Dict[str, Any]:
+    """Local feed matches for an IP (exact + CIDR containment)."""
+    try:
+        norm = str(ipaddress.ip_address((ip or "").strip()))
+    except ValueError:
+        return {"matches": []}
+    return _matches(conn, norm, "ip", tip_key)
 
 
 def match_domain(domain: str, conn=None, *, tip_key: str = "") -> Dict[str, Any]:
     """Local feed matches for a domain (exact, lowercase)."""
     domain = (domain or "").strip().lower().rstrip(".")
-    if not domain:
-        return {"matches": []}
+    return _matches(conn, domain, "domain", tip_key) if domain else {"matches": []}
+
+
+def match_hash(value: str, conn=None, *, tip_key: str = "") -> Dict[str, Any]:
+    value = (value or "").strip().lower()
+    return _matches(conn, value, "hash", tip_key) if value else {"matches": []}
+
+
+def match_url(url: str, conn=None, *, tip_key: str = "") -> Dict[str, Any]:
+    """The same URL only. The host has its own lookup."""
+    return _matches(conn, url, "url", tip_key) if (url or "").strip() else {"matches": []}
+
+
+def _feed_kinds(source_id: str, declared: str) -> set:
+    """Indicator types a feed can answer for: ip, domain, url, md5, sha1, sha256."""
+    if not declared:
+        declared = next((row[5] for row in DEFAULT_BUILTIN_SOURCES if row[0] == source_id), "")
+    kinds = {k.strip() for k in declared.lower().split(",") if k.strip()}
+    return kinds | {"domain"} if kinds == {"url"} else kinds  # URL lists also carry bare domains
+
+
+def _age_hours(stamp: str):
+    try:
+        return (time.time() - calendar.timegm(time.strptime((stamp or "")[:19], "%Y-%m-%dT%H:%M:%S"))) / _HOUR
+    except (ValueError, OverflowError):
+        return None
+
+
+def _stale_after(source_id: str) -> float:
+    """Three missed updates, but at least two days, because MANTIS updates feeds only while it runs."""
+    return max(48, 3 * INTERVALS.get(source_id, 12 * _HOUR) / _HOUR)
+
+
+def _failure_text(error: str) -> str:
+    text = str(error or "").strip()
+    for code, meaning in {"410": "The publisher retired this address", "403": "The publisher denied access", "404": "The list no longer exists at this address",
+                          "429": "The publisher limited the requests"}.items():
+        if re.fullmatch(rf"HTTP {code}", text):
+            return f"{meaning} (HTTP {code})"
+    if text.startswith("collapse "):
+        return f"The new list was much smaller ({text[9:].split(',')[0].replace('->', ' to ')} records), so the earlier one was kept"
+    return text[:200]
+
+
+def failure_kind(row: Any) -> str:
+    """Why a feed has no new data: empty, format, shrunk or connection. Empty text when the last update worked."""
+    error, status = str(row["error"] or ""), row["status"] or ""
+    if status not in {"error", "validation-failed"}:
+        return "empty" if status in {"healthy", "ok"} and row["last_success"] and not row["record_count"] else ""
+    if error.startswith("upstream list is empty"):
+        return "empty"
+    if error.startswith("collapse "):
+        return "shrunk"
+    return "format" if re.search(r"no valid|no usable|no IPs parsed", error) else "connection"
+
+
+def disabled_reason(row: Any) -> str:
+    """Reason for a feed that MANTIS switched off. Empty text for one that an analyst switched off."""
+    return BROKEN_FEEDS.get(row["id"], ("", "", ""))[2] if not row["enabled"] and row["disabled_kind"] else ""
+
+
+def coverage(kind: str, *, tip_key: str = "", conn=None) -> Dict[str, Any]:
+    """Which feeds can answer for an indicator type, and in what state their local copy is."""
     own = conn is None
     if own:
         init_db()
         conn = connect()
     try:
-        rows = conn.execute(
-            "SELECT * FROM feed_indicators WHERE indicator_type = 'domain'"
-            " AND normalized_value = ?", (domain,)).fetchall()
-        enabled = _enabled_match_sources(conn, tip_key)
-        return {"matches": [{
-            "source": r["source"], "match": True,
-            "indicator_type": "domain", "value": r["value"],
-            "category": r["category"] or "",
-            "confidence": r["confidence"] or "",
-            "first_seen": r["first_seen"] or "",
-            "last_seen": r["last_seen"] or "",
-            "metadata": json.loads(r["metadata_json"] or "{}")} for r in rows if r["source"] in enabled]}
+        rows = [dict(r) for r in conn.execute("SELECT * FROM feed_sources ORDER BY name")]
     finally:
         if own:
             conn.close()
+    feeds = []
+    import phish_feeds
+    openphish = phish_feeds.permission()
+    for r in rows:
+        blocked = "" if openphish["allowed"] or not phish_feeds.is_openphish_url(r["source_url"]) else openphish["note"]
+        fid, kinds, age = r["id"], _feed_kinds(r["id"], r["indicator_type"] or ""), _age_hours(r["last_success"])
+        failed = (r["status"] or "") in {"error", "validation-failed"}
+        records = r["record_count"] or 0
+        if fid in SEPARATE_FEEDS:
+            state = "separate"
+        elif fid in KASPERSKY_FEEDS and not kaspersky_token(tip_key):
+            state = "not_configured"
+        elif not r["enabled"] or blocked:
+            state = "disabled"
+        elif kind not in kinds:
+            state = "unsupported"
+        elif not records:
+            state = "unavailable"
+        elif fid in FROZEN_FEEDS or age is None or age > _stale_after(fid):
+            state = "stale"
+        else:
+            state = "healthy"
+        feeds.append({"id": fid, "name": r["name"] or fid, "types": sorted(kinds), "records": 0 if state == "not_configured" else records, "last_success": r["last_success"] or "",
+                      "last_attempt": r["last_attempt"] or "", "state": state, "error": _failure_text(r["error"]) if failed else "",
+                      "note": blocked or disabled_reason(r) or FROZEN_FEEDS.get(fid) or CONTEXT_FEEDS.get(fid, ""), "context": fid in CONTEXT_FEEDS, "origin": FEED_ORIGIN.get(fid, fid), "url": r["source_url"] or ""})
+    eligible = [f for f in feeds if f["state"] in {"healthy", "stale", "unavailable"}]
+    checked = [f for f in eligible if f["state"] != "unavailable"]
+    stale = [f for f in checked if f["state"] == "stale"]
+    health = "unsupported" if not eligible else "unavailable" if not checked else "stale" if len(stale) == len(checked) else "partial" if len(checked) < len(eligible) or stale else "healthy"
+    return {"kind": kind, "health": health, "eligible": len(eligible), "checked": len(checked), "stale": len(stale), "unavailable": len(eligible) - len(checked),
+            "records": sum(f["records"] for f in checked), "last_sync": max((f["last_success"] for f in checked), default=""), "feeds": feeds}
+
+
+def lookup(value: str, kind: str, *, tip_key: str = "") -> Dict[str, Any]:
+    """Result of the Reputation Feeds source of IOC Search. Local data only.
+
+    ``lookup_status`` is left out when there are matches: matches, no_records, unavailable or not_applicable.
+    """
+    value = (value or "").strip()
+    wanted = _HASH_KIND.get(len(value), "") if kind == "hash" else kind
+    cover = coverage(wanted, tip_key=tip_key)
+    matcher = {"ip": match_ip, "domain": match_domain, "hash": match_hash, "url": match_url}[kind]
+    matches = matcher(value, tip_key=tip_key)["matches"] if cover["checked"] else []
+    by_id = {f["id"]: f for f in cover["feeds"]}
+    grouped: Dict[tuple, Dict[str, Any]] = {}
+    for m in matches:
+        feed = by_id.get(m["source"], {})
+        key = (m["source"], m.get("network", ""), m["value"])
+        grouped.setdefault(key, {**m, "feed": feed.get("name") or m["source"], "origin": feed.get("origin") or m["source"], "context": bool(feed.get("context")),
+                                 "note": feed.get("note", ""), "stale": feed.get("state") == "stale", "synced_at": feed.get("last_success", ""), "feed_url": feed.get("url", "")})
+    found = sorted(grouped.values(), key=lambda m: (m["context"], m["feed"].lower()))
+    result: Dict[str, Any] = {"source": "Reputation Feeds", "indicator": value, "matches": found, "coverage": cover}
+    if found:
+        return result
+    if not cover["eligible"]:
+        result.update(lookup_status="not_applicable", note="No enabled reputation feed supports this type of indicator.")
+    elif not cover["checked"]:
+        result.update(lookup_status="unavailable", note="No reputation feed has local data for this type of indicator yet. Update the feeds in Settings.")
+    else:
+        gaps = cover["unavailable"]
+        result.update(lookup_status="no_records", note=f"None of {cover['checked']} checked feeds lists this indicator." + (f" {gaps} more {'feed has' if gaps == 1 else 'feeds have'} no local data." if gaps else ""))
+    return result
 
 
 def match_asn(asn: str, conn=None) -> Dict[str, Any]:
@@ -1195,12 +1424,22 @@ def refresh_destroylist(force: bool = False) -> dict:
         _mark_failed(source_id, "Destroylist", str(data))
         return {"ok": False, "reason": str(data)}
     indicators = []
-    lines = data.decode("utf-8", "ignore").splitlines()
-    for line in lines:
+    text = data.decode("utf-8", "ignore")
+    try:  # {"list": "primary", "domains": [...]}; earlier a plain list
+        doc = json.loads(text)
+        lines = doc.get("domains") if isinstance(doc, dict) else doc
+        lines = [str(d) for d in lines] if isinstance(lines, list) else None
+    except ValueError:
+        lines = text.splitlines()
+    for line in lines or []:
         line = line.strip()
         if not line or line.startswith("#"): continue
         if _valid_domain(line):
-            indicators.append(("domain", line, line.lower(), "phishing", "high", "", "", {}))
+            indicators.append(("domain", line, line.lower(), "phishing", "", "", "", {}))
+    if not indicators:
+        reason = "upstream list is empty (no valid indicators in response)" if lines == [] else "no valid indicators parsed from upstream response"
+        _mark_failed(source_id, "Destroylist", reason)
+        return {"ok": False, "reason": reason}
     return _replace_dataset(source_id, "Destroylist", "https://api.destroy.tools", indicators, [])
 
 def refresh_c2intel(force: bool = False) -> dict:
@@ -1224,7 +1463,7 @@ def refresh_c2intel(force: bool = False) -> dict:
             continue
         desc = parts[1] if len(parts) > 1 else ""
         if _valid_ip_or_cidr(ioc):
-            indicators.append(("ip", ioc, ioc, "c2", "high", desc[:120], "", {"description": desc} if desc else {}))
+            indicators.append(("ip", ioc, ioc, "c2", "", "", "", {"description": desc} if desc else {}))
 
     for line in data2.decode("utf-8", "ignore").splitlines():
         line = line.strip()
@@ -1236,7 +1475,7 @@ def refresh_c2intel(force: bool = False) -> dict:
             continue
         desc = parts[1] if len(parts) > 1 else ""
         if _valid_domain(ioc):
-            indicators.append(("domain", ioc, ioc.lower(), "c2", "high", desc[:120], "", {"description": desc} if desc else {}))
+            indicators.append(("domain", ioc, ioc.lower(), "c2", "", "", "", {"description": desc} if desc else {}))
             
     return _replace_dataset(source_id, "C2IntelFeeds", "https://github.com/drb-ra/C2IntelFeeds", indicators, [])
 
@@ -1258,7 +1497,7 @@ def _refresh_threatbook_ip(source_id: str, name: str, url: str, force: bool = Fa
         port = parts[1].strip() if len(parts) > 1 else ""
         if _valid_ip_or_cidr(ip):
             meta = {"port": port, "feed": name} if port else {"feed": name}
-            indicators.append(("ip", ip, ip, "c2", "high", "", f"Port: {port}" if port else "", meta))
+            indicators.append(("ip", ip, ip, "c2", "", "", "", meta))
     if not indicators:
         reason = "Feed contained no valid indicators"
         _mark_failed(source_id, name, reason)
@@ -1369,7 +1608,9 @@ def _feed_values(data: bytes, itype: str):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        for token in splitter.split(line):
+        # IPv6 addresses contain the colon that separates other fields.
+        first = re.split(r'[\s,;|"\'{}\[\]#]+', line) if itype == "ip" and line.count(":") > 1 else []
+        for token in [*first, *splitter.split(line)]:
             token = token.strip()
             value = _feed_value(token, itype)
             if value:
@@ -1382,8 +1623,19 @@ def _feed_values(data: bytes, itype: str):
                     break
 
 
+def _retired_recently(source_id: str) -> bool:
+    """An address the publisher retired is tried once a week instead of every hour."""
+    conn = connect()
+    try:
+        row = conn.execute("SELECT error, last_attempt FROM feed_sources WHERE id = ?", (source_id,)).fetchone()
+    finally:
+        conn.close()
+    age = _age_hours(row["last_attempt"]) if row and row["error"] == "HTTP 410" else None
+    return age is not None and age < 7 * 24
+
+
 def refresh_generic_feed(source_id: str, name: str, url: str, itype: str, category: str, force: bool = False) -> dict:
-    if not force and not _due(source_id, 3600 * 12):
+    if not force and (not _due(source_id, 3600 * 12) or _retired_recently(source_id)):
         return {"ok": True, "reason": "fresh"}
     url = _fetch_url_for(url)
     ok, data = _get(url)
@@ -1398,7 +1650,7 @@ def refresh_generic_feed(source_id: str, name: str, url: str, itype: str, catego
         if kind in _HASH_LEN:
             kind = "hash"
         normalized = value if kind == "ip" else value.lower()
-        indicators.append((kind, value, normalized, category, "medium", "", "", {}))
+        indicators.append((kind, value, normalized, category, "", "", "", {}))
     if not indicators:
         # Upstream answered but had no records (e.g. Botvrij MD5/SHA1 currently
         # return only comments). Say so, instead of a generic parse error.
@@ -1407,6 +1659,9 @@ def refresh_generic_feed(source_id: str, name: str, url: str, itype: str, catego
                   "no valid indicators parsed from upstream response")
         _mark_failed(source_id, name, reason)
         return {"ok": False, "reason": reason}
+    skipped = sum(1 for line in data.decode("utf-8", "ignore").splitlines() if line.strip() and not line.startswith("#")) - len(indicators)
+    if skipped > 0:
+        logger.info("Feed %s: %d records, %d lines without a valid %s", source_id, len(indicators), skipped, itype)
     return _replace_dataset(source_id, name, url, indicators, [])
 
 
@@ -1456,12 +1711,43 @@ def _refresh_kaspersky_feed(source: str, name: str, endpoint: str, kind: str, to
 
 
 def refresh_openphish(force: bool = False) -> dict:
-    """Unified entry point delegating OpenPhish sync to phish_feeds without losing phish_feeds.db."""
+    """The only place that downloads OpenPhish. One download fills the index of the OpenPhish source and the
+    reputation feed with the same address."""
+    import phish_feeds
+    result = phish_feeds.refresh_openphish(force=force)
+    _copy_openphish(result)
+    return result
+
+
+def _openphish_rows(conn) -> list:
+    import phish_feeds
+    return [dict(r) for r in conn.execute("SELECT * FROM feed_sources") if phish_feeds.is_openphish_url(r["source_url"])]
+
+
+def _copy_openphish(result: dict) -> None:
+    """Brings the reputation feed to the version that phish_feeds holds."""
+    import phish_feeds
+    init_db()
+    conn = connect()
     try:
-        import phish_feeds
-        return phish_feeds.refresh_openphish(force=force)
-    except Exception as exc:
-        return {"ok": False, "reason": str(exc)}
+        rows = [r for r in _openphish_rows(conn) if r["enabled"]]
+    finally:
+        conn.close()
+    outcome = result.get("outcome")
+    for row in rows:
+        if outcome in ("failed", "invalid"):
+            _mark_failed(row["id"], row["name"], str(result.get("reason") or ""))
+        elif outcome == "ok" or outcome != "skipped" and not row["record_count"] or result.get("reason") == "fresh" and not row["record_count"]:
+            found = [("url", r["url"], r["key"].lower(), row["category_override"] or "", "", "", "", {}) for r in phish_feeds.snapshot_records()]
+            if found or outcome == "ok":
+                _replace_dataset(row["id"], row["name"], row["source_url"], found, [])
+        elif outcome == "not_modified":
+            conn = connect()
+            try:
+                conn.execute("UPDATE feed_sources SET last_success = ?, last_attempt = ?, status = 'healthy', error = '' WHERE id = ?", (now_iso(), now_iso(), row["id"]))
+                conn.commit()
+            finally:
+                conn.close()
 
 
 def refresh_due(force: bool = False) -> dict:
@@ -1507,7 +1793,10 @@ def refresh_due(force: bool = False) -> dict:
     dynamic_feeds = conn.execute("SELECT * FROM feed_sources WHERE is_dynamic = 1 AND enabled = 1").fetchall()
     conn.close()
     
+    import phish_feeds
     for df in dynamic_feeds:
+        if phish_feeds.is_openphish_url(df["source_url"]):
+            continue  # filled by the OpenPhish job above
         name = df['id']
         results[name] = _run_feed_refresh(
             name, df['name'], lambda: refresh_generic_feed(
@@ -1522,3 +1811,250 @@ def refresh_due(force: bool = False) -> dict:
             
     results.update(refresh_kaspersky_feeds(force=force))
     return results
+
+
+def unique_indicator_count() -> int:
+    """Count distinct normalized indicators across feed_indicators and feed_networks."""
+    conn = connect()
+    try:
+        if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            init_db()
+        n1 = conn.execute("SELECT COUNT(DISTINCT normalized_value) FROM feed_indicators").fetchone()[0]
+        n2 = conn.execute("SELECT COUNT(DISTINCT COALESCE(NULLIF(cidr, ''), asn)) FROM feed_networks").fetchone()[0]
+        return int(n1 or 0) + int(n2 or 0)
+    finally:
+        conn.close()
+
+
+def browse_indicators(
+    q: str = "",
+    source: str = "",
+    indicator_type: str = "",
+    category: str = "",
+    since: str = "",
+    until: str = "",
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """Local-only paginated browser over reputation_feeds.db (feed_indicators + feed_networks)."""
+    conn = connect()
+    try:
+        if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            init_db()
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        q_clean = (q or "").strip().lower()
+        src_clean = (source or "").strip()
+        type_clean = (indicator_type or "").strip().lower()
+        cat_clean = (category or "").strip().lower()
+        since_clean = (since or "").strip()
+        until_clean = (until or "").strip()
+
+        # Build union CTE over feed_indicators + feed_networks preserving per-source rows
+        clauses, args = [], []
+        if q_clean:
+            clauses.append("(instr(lower(u.indicator), ?) > 0 OR instr(lower(u.normalized_value), ?) > 0 OR instr(lower(u.category), ?) > 0 OR instr(lower(u.source_name), ?) > 0)")
+            args.extend([q_clean] * 4)
+        if src_clean:
+            clauses.append("u.source = ?")
+            args.append(src_clean)
+        if type_clean:
+            clauses.append("lower(u.indicator_type) = ?")
+            args.append(type_clean)
+        if cat_clean:
+            clauses.append("instr(lower(u.category), ?) > 0")
+            args.append(cat_clean)
+        if since_clean:
+            clauses.append("COALESCE(NULLIF(u.last_seen, ''), u.synced_at) >= ?")
+            args.append(since_clean)
+        if until_clean:
+            clauses.append("COALESCE(NULLIF(u.last_seen, ''), u.synced_at) <= ?")
+            args.append(until_clean)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+
+        cte = """
+            WITH unified AS (
+                SELECT i.value AS indicator, i.normalized_value AS normalized_value, i.indicator_type AS indicator_type,
+                       i.source AS source, COALESCE(s.name, i.source) AS source_name, s.source_url AS source_url,
+                       COALESCE(i.category, '') AS category, COALESCE(i.confidence, '') AS confidence,
+                       COALESCE(i.first_seen, '') AS first_seen, COALESCE(i.last_seen, '') AS last_seen,
+                       COALESCE(s.last_success, '') AS synced_at, COALESCE(i.metadata_json, '{}') AS metadata_json
+                FROM feed_indicators i
+                LEFT JOIN feed_sources s ON s.id = i.source
+                UNION ALL
+                SELECT COALESCE(NULLIF(n.cidr, ''), n.asn) AS indicator,
+                       lower(COALESCE(NULLIF(n.cidr, ''), n.asn)) AS normalized_value,
+                       CASE WHEN n.cidr <> '' THEN 'cidr' ELSE 'asn' END AS indicator_type,
+                       n.source AS source, COALESCE(s.name, n.source) AS source_name, s.source_url AS source_url,
+                       COALESCE(n.category, '') AS category, '' AS confidence,
+                       '' AS first_seen, '' AS last_seen,
+                       COALESCE(s.last_success, '') AS synced_at, COALESCE(n.metadata_json, '{}') AS metadata_json
+                FROM feed_networks n
+                LEFT JOIN feed_sources s ON s.id = n.source
+            )
+        """
+        total = conn.execute(f"{cte} SELECT COUNT(*) FROM unified u{where}", args).fetchone()[0]
+        rows = conn.execute(
+            f"{cte} SELECT u.* FROM unified u{where} ORDER BY COALESCE(NULLIF(u.last_seen, ''), u.synced_at) DESC, u.indicator ASC LIMIT ? OFFSET ?",
+            args + [limit, offset],
+        ).fetchall()
+
+        norm_vals = list({r["normalized_value"] for r in rows if r["normalized_value"]})
+        feed_counts = {}
+        if norm_vals:
+            ph = ",".join("?" for _ in norm_vals)
+            for r in conn.execute(
+                f"""SELECT normalized_value, COUNT(DISTINCT source) AS cnt FROM (
+                        SELECT normalized_value, source FROM feed_indicators WHERE normalized_value IN ({ph})
+                        UNION ALL
+                        SELECT lower(COALESCE(NULLIF(cidr, ''), asn)) AS normalized_value, source FROM feed_networks
+                        WHERE lower(COALESCE(NULLIF(cidr, ''), asn)) IN ({ph})
+                    ) GROUP BY normalized_value""",
+                norm_vals + norm_vals,
+            ).fetchall():
+                feed_counts[r["normalized_value"]] = int(r["cnt"])
+
+        import phish_feeds
+        items = []
+        for r in rows:
+            try:
+                meta = json.loads(r["metadata_json"] or "{}")
+            except Exception:
+                meta = {}
+            fc = feed_counts.get(r["normalized_value"], 1)
+            restricted = phish_feeds.is_openphish_url(r["source_url"] or "")
+            items.append({
+                "indicator": r["indicator"],
+                "normalized_value": r["normalized_value"],
+                "indicator_type": r["indicator_type"],
+                "source": r["source"],
+                "source_name": r["source_name"],
+                "category": r["category"],
+                "confidence": r["confidence"],
+                "first_seen": r["first_seen"],
+                "last_seen": r["last_seen"],
+                "synced_at": r["synced_at"],
+                "metadata": meta,
+                "feed_count": fc,
+                "corroboration_note": f"Listed in {fc} feed{'s' if fc != 1 else ''} — multiple listings do not confirm independent corroboration.",
+                "license_status": "restricted" if restricted else "not_stated",
+                "export_blocked": phish_feeds.LICENSE_NOTE if restricted else "",
+            })
+        return {
+            "total": int(total or 0),
+            "unique_indicators": unique_indicator_count(),
+            "limit": limit,
+            "offset": offset,
+            "items": items,
+        }
+    finally:
+        conn.close()
+
+
+def indicator_detail(value: str) -> dict:
+    """Return all per-source rows for a normalized indicator without collapsing conflicting classifications."""
+    norm = (value or "").strip().lower()
+    if not norm:
+        return {"indicator": "", "sources": [], "feed_count": 0}
+    res = browse_indicators(q="", limit=200, offset=0)
+    # Direct exact normalized lookup
+    conn = connect()
+    try:
+        if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            init_db()
+        rows = conn.execute(
+            """SELECT i.value AS indicator, i.normalized_value, i.indicator_type, i.source,
+                      COALESCE(s.name, i.source) AS source_name, s.source_url, i.category, i.confidence,
+                      i.first_seen, i.last_seen, COALESCE(s.last_success, '') AS synced_at, i.metadata_json
+               FROM feed_indicators i LEFT JOIN feed_sources s ON s.id = i.source
+               WHERE i.normalized_value = ?
+               UNION ALL
+               SELECT COALESCE(NULLIF(n.cidr, ''), n.asn) AS indicator,
+                      lower(COALESCE(NULLIF(n.cidr, ''), n.asn)) AS normalized_value,
+                      CASE WHEN n.cidr <> '' THEN 'cidr' ELSE 'asn' END AS indicator_type,
+                      n.source, COALESCE(s.name, n.source) AS source_name, s.source_url, n.category, '' AS confidence,
+                      '' AS first_seen, '' AS last_seen, COALESCE(s.last_success, '') AS synced_at, n.metadata_json
+               FROM feed_networks n LEFT JOIN feed_sources s ON s.id = n.source
+               WHERE lower(COALESCE(NULLIF(n.cidr, ''), n.asn)) = ?""",
+            (norm, norm),
+        ).fetchall()
+    finally:
+        conn.close()
+    import phish_feeds
+    sources = []
+    for r in rows:
+        try:
+            meta = json.loads(r["metadata_json"] or "{}")
+        except Exception:
+            meta = {}
+        restricted = phish_feeds.is_openphish_url(r["source_url"] or "")
+        sources.append({
+            "indicator": r["indicator"],
+            "indicator_type": r["indicator_type"],
+            "source": r["source"],
+            "source_name": r["source_name"],
+            "category": r["category"] or "",
+            "confidence": r["confidence"] or "",
+            "first_seen": r["first_seen"] or "",
+            "last_seen": r["last_seen"] or "",
+            "synced_at": r["synced_at"] or "",
+            "metadata": meta,
+            "license_status": "restricted" if restricted else "not_stated",
+            "export_blocked": phish_feeds.LICENSE_NOTE if restricted else "",
+        })
+    distinct_cats = sorted({s["category"] for s in sources if s["category"]})
+    return {
+        "indicator": sources[0]["indicator"] if sources else value,
+        "normalized_value": norm,
+        "feed_count": len({s["source"] for s in sources}),
+        "has_conflicting_categories": len(distinct_cats) > 1,
+        "categories": distinct_cats,
+        "corroboration_note": f"Listed in {len({s['source'] for s in sources})} feed(s) — multiple listings do not confirm independent corroboration.",
+        "sources": sources,
+    }
+
+
+def refresh_single_feed(feed_id: str, force: bool = True) -> dict:
+    """Admin-triggered manual refresh for a single enabled built-in or dynamic feed."""
+    fid = (feed_id or "").strip()
+    if not fid:
+        return {"ok": False, "status": 400, "reason": "Feed ID is required."}
+    conn = connect()
+    try:
+        row = conn.execute("SELECT * FROM feed_sources WHERE id = ?", (fid,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return {"ok": False, "status": 404, "reason": "Feed source not found."}
+    if not row["enabled"]:
+        return {"ok": False, "status": 409, "reason": "Enable this feed before refreshing it."}
+    builtin = {
+        "et_open": lambda: refresh_et_open(force=force),
+        "spamhaus": lambda: refresh_spamhaus(force=force),
+        "cins": lambda: refresh_cins(force=force),
+        "blocklist": lambda: refresh_blocklist(force=force),
+        "tor": lambda: refresh_tor(force=force),
+        "stevenblack": lambda: refresh_stevenblack(force=force),
+        "threatbook_artex": lambda: refresh_threatbook_artex(force=force),
+        "threatbook_csai": lambda: refresh_threatbook_csai(force=force),
+        "offensive_agency": lambda: refresh_offensive_agency(force=force),
+        "offensive_ai_intel": lambda: refresh_offensive_ai_intel(force=force),
+    }
+    if fid in builtin:
+        return _run_feed_refresh(fid, row["name"], builtin[fid])
+    if fid.startswith("netapi_"):
+        return _run_feed_refresh(fid, row["name"], lambda: refresh_netapi_feed(fid, force=force))
+    if row["is_dynamic"]:
+        return _run_feed_refresh(
+            fid,
+            row["name"],
+            lambda: refresh_generic_feed(
+                source_id=fid,
+                name=row["name"],
+                url=row["source_url"],
+                itype=row["indicator_type"],
+                category=row["category_override"],
+                force=force,
+            ),
+        )
+    return {"ok": False, "status": 400, "reason": "Manual single-feed refresh is not supported for this feed type."}

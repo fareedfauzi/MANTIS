@@ -14,6 +14,9 @@ import asyncio
 import csv
 import hashlib
 import io
+import hmac
+import sys
+import zlib
 import json
 import logging
 import os
@@ -27,9 +30,9 @@ import time
 import urllib.parse
 import uuid
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import requests
 
@@ -41,15 +44,37 @@ CS_DB_PATH = os.environ.get("MANTIS_CS_DB") or os.path.join(DATA_DIR, "credentia
 STAGING_TEMP_DIR = os.path.join(DATA_DIR, "cs_staging_tmp")
 DISK_FLOOR_BYTES = 2 * 1024 * 1024 * 1024
 TG_BATCH_SIZE = 100
-MAX_LINKS_PER_MESSAGE = 20
+TEXT_EXTS = (".txt", ".log", ".csv")
+ARCHIVE_EXTS = (".zip", ".rar", ".7z")
+SYSINFO_FILENAMES = {"system.txt", "userinformation.txt", "information.txt", "info.txt"}
+MAX_EXTRACT_BYTES = 4 * 1024 * 1024 * 1024
+MAX_EXTRACT_FILES = 100_000
+MAX_ARCHIVE_DEPTH = 3
+MAX_UPLOAD_BYTES = int(os.environ.get("MANTIS_CS_MAX_UPLOAD_MB") or 2048) * 1024 * 1024
+MAX_PATTERN_CHARS = 4000
+MAX_SAMPLE_CHARS = 200_000
+PATTERN_TIMEOUT_S = 4
+MAX_LINE_CHARS = 4096
+MAX_AI_PARSERS_PER_RUN = 5
+PASSWORD_MASK = "••••••••"
+NO_SOURCES_MESSAGE = "No active sources configured. Scheduled synchronization is inactive."
+_URL_GROUPS = {"url", "host", "domain"}
+_USER_GROUPS = {"username", "user", "email", "login"}
+_PASS_GROUPS = {"password", "pass", "pwd"}
+_HOSTNAME_RE = re.compile(r"(?=.{4,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+(?:xn--[a-z0-9-]{2,59}|[a-z]{2,24})")
 
 
 class TelegramSyncStopped(Exception):
     """A channel sync was stopped by an analyst."""
 
 
-class TelegramFileParseError(Exception):
-    """Preserve a downloaded file when parsing fails."""
+class DuplicateError(ValueError):
+    """The item already exists or the work is already running."""
+
+
+class ArchiveLimitError(ValueError):
+    """An archive exceeds the extraction limits."""
+
 
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 COMMON_ARCHIVE_PASSWORDS = [
@@ -173,6 +198,13 @@ CREATE TABLE IF NOT EXISTS cs_watchlist (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS cs_watchlist_matches (
+    watchlist_id INTEGER NOT NULL,
+    credential_id INTEGER NOT NULL,
+    PRIMARY KEY (watchlist_id, credential_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_cs_wl_matches_cred ON cs_watchlist_matches(credential_id);
+
 CREATE TABLE IF NOT EXISTS cs_jobs (
     id TEXT PRIMARY KEY,
     job_type TEXT NOT NULL,
@@ -187,6 +219,9 @@ CREATE TABLE IF NOT EXISTS cs_jobs (
     creds_new INTEGER NOT NULL DEFAULT 0,
     unparsed_files INTEGER NOT NULL DEFAULT 0,
     current_file TEXT NOT NULL DEFAULT '',
+    stage TEXT NOT NULL DEFAULT '',
+    stage_detail TEXT NOT NULL DEFAULT '',
+    progress REAL,
     log_lines TEXT NOT NULL DEFAULT '[]',
     error_msg TEXT NOT NULL DEFAULT '',
     started_at TEXT NOT NULL,
@@ -217,10 +252,121 @@ def _is_dangerous_catchall_regex(pattern: str) -> bool:
     has_newline_transition = bool(re.search(r"\\n|\n", p_no_classes))
     has_key_markers = bool(re.search(r"(?:url|host|user|login|pass|mail|email|account|web|soft|browser)\b", p_no_names, flags=re.I))
     # If the regex spans multiple lines without having any literal key markers outside character classes, it is a dangerous catch-all
-    if has_newline_transition and not has_key_markers:
-        return True
-    return False
+    return has_newline_transition and not has_key_markers
 
+
+# Runs an untrusted pattern in a throwaway interpreter so a pathological regex
+# can be killed. `re` holds the GIL, so the same pattern would freeze the server.
+_PATTERN_CHECK_SCRIPT = """
+import json, re, sys
+job = json.load(sys.stdin)
+rx = re.compile(job["pattern"], job["flags"])
+for text in job["texts"]:
+    if job["lines"]:
+        for line in text.splitlines():
+            rx.search(line.strip())
+    else:
+        for _ in rx.finditer(text):
+            pass
+"""
+
+
+def _pattern_flags(mode: str) -> int:
+    return re.MULTILINE if mode == "line_regex" else (re.MULTILINE | re.DOTALL)
+
+
+def _validate_parser_pattern(pattern: str, mode: str, texts: List[str]) -> None:
+    """Rejects patterns that are invalid, cannot yield credentials, or do not finish quickly on `texts`."""
+    if not pattern or not pattern.strip():
+        raise ValueError("Regex pattern cannot be empty.")
+    if len(pattern) > MAX_PATTERN_CHARS:
+        raise ValueError(f"Regex pattern is too long (limit {MAX_PATTERN_CHARS:,} characters).")
+    try:
+        groups = set(re.compile(pattern, _pattern_flags(mode)).groupindex)
+    except (re.error, RecursionError, OverflowError) as exc:
+        raise ValueError(f"Invalid regular expression: {exc}") from None
+    if not groups & _PASS_GROUPS or not groups & (_USER_GROUPS | _URL_GROUPS):
+        raise ValueError("The pattern needs named groups: (?P<password>...) and at least one of (?P<username>...) or (?P<url>...).")
+    job = {"pattern": pattern, "flags": int(_pattern_flags(mode)), "lines": mode == "line_regex", "texts": texts}
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", _PATTERN_CHECK_SCRIPT],
+            input=json.dumps(job).encode("ascii"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=PATTERN_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired:
+        raise ValueError("The pattern takes too long to run. Simplify nested or repeated wildcards.") from None
+    if proc.returncode != 0:
+        raise ValueError("The pattern could not be run safely.")
+
+
+def _stress_texts(sample: str) -> List[str]:
+    """Inputs that expose catastrophic backtracking before a pattern is saved."""
+    return [sample, "\n" * 3000, "a" * 3000, "a:" * 1500, "a " * 1500 + "\n", "https://" + "a." * 1500, "URL: a\n" * 400, "a@a." * 800]
+
+
+_SECRET_LABELS = ("url", "host", "site", "web", "domain", "link", "origin", "server", "portal", "target", "user", "login",
+                  "mail", "account", "nick", "pass", "pwd", "secret", "pin", "token", "key", "soft", "browser", "app",
+                  "program", "profile", "country", "hwid")
+
+
+def redact_evidence(text: str) -> str:
+    """Replaces every value in a log excerpt with a same-shaped placeholder.
+
+    Labels and separators survive, so parsers can still be written and tested
+    against the result, but no account, secret, or host from the evidence does.
+    """
+    label_re = re.compile(r"^(\s*)([^\W\d_][\w \-]{0,28}?)(\s*[:=]\s*)(?=\S|$)")
+    lines = (text or "").splitlines()
+    seen: Dict[str, int] = {}
+    for line in lines:
+        m = label_re.match(line)
+        if m:
+            seen[m.group(2).lower()] = seen.get(m.group(2).lower(), 0) + 1
+
+    def shape(m: "re.Match[str]") -> str:
+        tok = m.group(0)
+        low = tok.lower()
+        if "://" in low:
+            return low.split("://", 1)[0] + "://example.com/login" if low.split("://", 1)[0] in ("http", "https", "ftp", "android") else "https://example.com/login"
+        if "@" in tok and "." in tok.rsplit("@", 1)[-1]:
+            return "user@example.com"
+        if re.fullmatch(r"(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?", low):
+            return "example.com"
+        return "".join("0" if ch.isdigit() else ("X" if ch.isupper() else "x") if ch.isalpha() else ch for ch in tok)
+
+    token_re = re.compile(r"[A-Za-z]{2,10}://[^\s|;,\t:]+(?::\d+(?=[/\s|;,\t:]|$))?[^\s|;,\t:]*|[^\s|;,\t:=]+")
+    out = []
+    for line in lines:
+        m = label_re.match(line)
+        prefix = ""
+        if m:
+            label = m.group(2).lower()
+            if any(k in label for k in _SECRET_LABELS) or seen[label] >= 3:
+                prefix, line = line[:m.end()], line[m.end():]
+        out.append(prefix + token_re.sub(shape, line))
+    return "\n".join(out)
+
+
+def _redacted_matches(matches: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """Parser previews never return secrets."""
+    return [{**m, "password_plain": PASSWORD_MASK, "password_masked": True} for m in matches[:limit]]
+
+
+def preview_parser(sample_text: str, pattern: str, mode: str = "block_regex", stealer_family: str = "Custom") -> Dict[str, Any]:
+    """Analyst-facing parser test: bounded input, bounded time, masked output."""
+    sample = sample_text or ""
+    if not sample.strip():
+        raise ValueError("Paste sample text to test the pattern against.")
+    if len(sample) > MAX_SAMPLE_CHARS:
+        raise ValueError(f"Sample text is too long (limit {MAX_SAMPLE_CHARS:,} characters).")
+    _validate_parser_pattern(pattern, mode, [sample])
+    result = test_parser_pattern(sample, pattern, mode, stealer_family)
+    result["matches"] = _redacted_matches(result["matches"], 50)
+    return result
+
+
+ORDER_AGNOSTIC_PARSER = "Order-Agnostic Stealer Parser"
 
 BUILTIN_PARSERS = [
     {
@@ -228,7 +374,7 @@ BUILTIN_PARSERS = [
         "stealer_family": "Stealer Log",
         "mode": "block_regex",
         "pattern": (
-            r"(?im)^\s*(?:url|host|hostname|origin|action_url|web|website|site|target|uri|portal|link)\s*[:=]\s*(?P<url>[^\s\r\n]+)"
+            r"(?im)^[ \t]*(?:url|host|hostname|origin|action_url|web|website|site|target|uri|portal|link)\s*[:=]\s*(?P<url>[^\s\r\n]+)"
             r"(?:\r?\n\s*(?:soft(?:ware)?|browser|application|program|profile)\s*[:=][^\r\n]*)?"
             r"\r?\n\s*(?:user(?:\s*name)?|userid|login|mail|email|account)\s*[:=]\s*(?P<username>[^\r\n]*)"
             r"\r?\n\s*(?:pass(?:word)?|passwd|pwd|secret)\s*[:=][ \t]*(?P<password>[^\r\n]+)"
@@ -242,7 +388,7 @@ BUILTIN_PARSERS = [
         "stealer_family": "Stealer Log",
         "mode": "block_regex",
         "pattern": (
-            r"(?im)^\s*(?:url|host|hostname|origin|web|website|site|target|portal|link)\s*[:=]\s*(?P<url>[^\s\r\n]+)"
+            r"(?im)^[ \t]*(?:url|host|hostname|origin|web|website|site|target|portal|link)\s*[:=]\s*(?P<url>[^\s\r\n]+)"
             r"(?:\r?\n[^\r\n]{0,200}){0,4}?\r?\n\s*"
             r"(?:user(?:\s*name)?|userid|login|mail|email|account)\s*[:=]\s*(?P<username>[^\r\n]*)"
             r"(?:\r?\n[^\r\n]{0,200}){0,4}?\r?\n\s*"
@@ -256,7 +402,7 @@ BUILTIN_PARSERS = [
         "stealer_family": "RedLine",
         "mode": "block_regex",
         "pattern": (
-            r"(?im)^\s*(?:soft(?:ware)?|browser|application|program|profile)\s*[:=][^\r\n]*"
+            r"(?im)^[ \t]*(?:soft(?:ware)?|browser|application|program|profile)\s*[:=][^\r\n]*"
             r"\r?\n\s*(?:host|url|hostname|origin|web|website|site|target|uri|portal|link)\s*[:=]\s*(?P<url>[^\s\r\n]+)"
             r"(?:\r?\n[^\r\n]{0,160}){0,3}?\r?\n\s*"
             r"(?:login|user(?:\s*name)?|userid|mail|email|account)\s*[:=]\s*(?P<username>[^\r\n]*)"
@@ -271,7 +417,7 @@ BUILTIN_PARSERS = [
         "stealer_family": "Raccoon / Meta",
         "mode": "block_regex",
         "pattern": (
-            r"(?im)^\s*(?:Host|URL|Web|Website|Server|Origin|Target|URI|Portal)\s*[:=]\s*(?P<url>[^\s\r\n]+)"
+            r"(?im)^[ \t]*(?:Host|URL|Web|Website|Server|Origin|Target|URI|Portal)\s*[:=]\s*(?P<url>[^\s\r\n]+)"
             r"(?:\r?\n[^\r\n]{0,160}){0,3}?\r?\n\s*"
             r"(?:Login|User(?:\s*Name)?|UserId|Account|Email)\s*[:=]\s*(?P<username>[^\r\n]*)"
             r"\r?\n\s*(?:Password|Passwd|Pass|Pwd|Secret)\s*[:=][ \t]*(?P<password>[^\r\n]+)"
@@ -409,10 +555,11 @@ def _is_non_cred_path(path: str) -> bool:
             return True
     return _is_non_cred_filename(parts[-1])
 
-_scheduler_started = False
+_scheduler_thread: Optional[threading.Thread] = None
+_sync_all_lock = threading.Lock()
 _scheduler_lock = threading.Lock()
 _db_init_lock = threading.Lock()
-_db_initialized = False
+_db_initialized = ""  # path of the database that is ready
 
 
 def now_iso() -> str:
@@ -507,6 +654,11 @@ def init_db() -> None:
                     conn.execute(f"ALTER TABLE cs_jobs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
                 except sqlite3.OperationalError:
                     pass
+            for column in ("stage TEXT NOT NULL DEFAULT ''", "stage_detail TEXT NOT NULL DEFAULT ''", "progress REAL"):
+                try:
+                    conn.execute(f"ALTER TABLE cs_jobs ADD COLUMN {column}")
+                except sqlite3.OperationalError:
+                    pass
             for column in ("messages_read", "messages_remaining"):
                 try:
                     conn.execute(f"ALTER TABLE cs_sources_tg ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
@@ -517,6 +669,11 @@ def init_db() -> None:
                 migrated = conn.execute("UPDATE cs_sources_tg SET max_messages=0 WHERE max_messages=50").rowcount
                 conn.execute("INSERT INTO cs_settings(key,value) VALUES('_tg_default_50_migrated','1')")
                 logger.info("Migrated %d Telegram channels from the old 50-message default to unlimited", migrated)
+            for table, column in (("cs_watchlist", "last_checked_at"), ("cs_unparsed_queue", "source_type")):
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+                except sqlite3.OperationalError:
+                    pass
             ts = now_iso()
             for key, val in DEFAULT_SETTINGS.items():
                 conn.execute(
@@ -542,59 +699,47 @@ def init_db() -> None:
                         p["description"], p["sample_text"], ts,
                     ),
                 )
-            # Remove dangerous catch-all / corrupted custom parsers
+            # Nothing can still be running when the database is first opened.
+            conn.execute("UPDATE cs_sources_local SET status = 'ready' WHERE status = 'scanning'")
+            conn.execute("UPDATE cs_sources_tg SET status = 'idle' WHERE status IN ('syncing', 'stopping')")
             conn.execute(
-                """
-                DELETE FROM cs_parsers 
-                WHERE is_builtin = 0 
-                  AND (
-                    name IN (
-                        'Generic Line-Sequential Credential Parser',
-                        'Generic Credential / Combo Parser',
-                        'apple_cdn_ipsw_url_fallback_parser',
-                        'Machine_Mac_Identifier_Parser',
-                        'KeyValueEmailIdentifierParser',
-                        'identifier_list_parser',
-                        'ASP.NET / Form Field Credential Dumper Parser',
-                        'redline_encoded_traffic_parser',
-                        'ASPNet_FormField_Coupon_Parser',
-                        'Generic Two-Line Combo Parser',
-                        'telegram_tag_watermark_stealer_block',
-                        'generic_credential_note_parser',
-                        'email_password_multiline_combo_parser'
-                    )
-                    OR pattern LIKE '%[^\r\n]%\r%\n%[^\r\n]%\r%\n%[^\r\n]%'
-                  )
-                """
+                """UPDATE cs_jobs SET status = 'cancelled', finished_at = ?, current_file = '',
+                   error_msg = 'Interrupted because MANTIS stopped.' WHERE status = 'running'""", (ts,)
             )
-            # Purge corrupted records generated by rogue parsers (if any exist)
-            has_corrupt = conn.execute("SELECT 1 FROM cs_credentials WHERE domain LIKE '%=%' LIMIT 1").fetchone()
-            if has_corrupt:
-                conn.execute(
-                    """
-                    DELETE FROM cs_credentials 
-                    WHERE parser_name IN ('Generic Line-Sequential Credential Parser', 'Generic Credential / Combo Parser')
-                       OR domain LIKE '%=%'
-                       OR domain LIKE '%---%'
-                       OR username IN ('URL', 'Username', 'Password', 'Host', 'Soft', 'Application', 'Login', 'Pass', 'Pwd')
-                       OR password_plain LIKE 'Application: %'
-                       OR password_plain LIKE 'Soft: %'
-                    """
-                )
-            # Reset any orphaned scanning states from interrupted jobs
-            try:
-                conn.execute("UPDATE cs_sources_local SET status = 'ready' WHERE status = 'scanning'")
-                conn.execute("UPDATE cs_jobs SET status = 'stopped' WHERE status = 'running'")
-            except sqlite3.OperationalError:
-                pass
 
             # Ensure FTS5 trigram virtual table and sync triggers exist
             _ensure_fts_index(conn)
+            _upgrade_stored_records(conn)
 
             conn.commit()
-            _db_initialized = True
+            _db_initialized = CS_DB_PATH
         finally:
             conn.close()
+
+
+def _upgrade_stored_records(conn: sqlite3.Connection) -> None:
+    """One-time, in-place upgrades of records written by earlier versions."""
+    conn.execute(
+        """CREATE TRIGGER IF NOT EXISTS cs_credentials_unlink AFTER DELETE ON cs_credentials BEGIN
+             DELETE FROM cs_watchlist_matches WHERE credential_id = old.id;
+           END"""
+    )
+    if not conn.execute("SELECT 1 FROM cs_settings WHERE key = '_watchlist_links_built'").fetchone():
+        conn.execute("UPDATE cs_credentials SET matched_watchlist = 0 WHERE matched_watchlist != 0")
+        for rule in conn.execute("SELECT id, target_type, value FROM cs_watchlist").fetchall():
+            _rescan_watchlist_rule(conn, dict(rule))
+        conn.execute("INSERT INTO cs_settings(key, value) VALUES('_watchlist_links_built', '1')")
+    if conn.execute("SELECT 1 FROM cs_credentials WHERE length(password_hash) = 64 LIMIT 1").fetchone() and _cred_cipher_key():
+        conn.create_function("keyed_fingerprint", 1, _keyed_fingerprint, deterministic=True)
+        conn.execute(
+            """UPDATE OR IGNORE cs_credentials SET password_hash = keyed_fingerprint(password_hash)
+               WHERE length(password_hash) = 64 AND password_hash NOT GLOB '*[^0-9a-f]*'"""
+        )
+    for row in conn.execute(
+        "SELECT id, sample_snippet FROM cs_unparsed_queue WHERE sample_snippet != '' AND sample_snippet NOT LIKE 'enc:v2:%'"
+    ).fetchall():
+        conn.execute("UPDATE cs_unparsed_queue SET sample_snippet = ? WHERE id = ?",
+                     (_encrypt_password_for_storage(row["sample_snippet"]), row["id"]))
 
 
 def _ensure_fts_index(conn: sqlite3.Connection) -> None:
@@ -603,16 +748,19 @@ def _ensure_fts_index(conn: sqlite3.Connection) -> None:
         row = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='cs_credentials_fts'"
         ).fetchone()
-        fts_created = False
-        if not row:
-            conn.executescript("""
+        fts_created = not row
+        # Re-sighting a record used to rewrite its index entry every time.
+        conn.execute("DROP TRIGGER IF EXISTS cs_credentials_au")
+        if fts_created:
+            conn.execute("""
                 CREATE VIRTUAL TABLE IF NOT EXISTS cs_credentials_fts USING fts5(
                     domain, url, username, email, victim_ip, source_name,
                     content='cs_credentials',
                     content_rowid='id',
                     tokenize='trigram'
-                );
-
+                )
+            """)
+        conn.executescript("""
                 CREATE TRIGGER IF NOT EXISTS cs_credentials_ai AFTER INSERT ON cs_credentials BEGIN
                   INSERT INTO cs_credentials_fts(rowid, domain, url, username, email, victim_ip, source_name)
                   VALUES (new.id, new.domain, new.url, new.username, new.email, new.victim_ip, new.source_name);
@@ -623,14 +771,16 @@ def _ensure_fts_index(conn: sqlite3.Connection) -> None:
                   VALUES('delete', old.id, old.domain, old.url, old.username, old.email, old.victim_ip, old.source_name);
                 END;
 
-                CREATE TRIGGER IF NOT EXISTS cs_credentials_au AFTER UPDATE ON cs_credentials BEGIN
+                CREATE TRIGGER IF NOT EXISTS cs_credentials_text_au AFTER UPDATE ON cs_credentials
+                WHEN old.domain IS NOT new.domain OR old.url IS NOT new.url OR old.username IS NOT new.username
+                  OR old.email IS NOT new.email OR old.victim_ip IS NOT new.victim_ip OR old.source_name IS NOT new.source_name
+                BEGIN
                   INSERT INTO cs_credentials_fts(cs_credentials_fts, rowid, domain, url, username, email, victim_ip, source_name)
                   VALUES('delete', old.id, old.domain, old.url, old.username, old.email, old.victim_ip, old.source_name);
                   INSERT INTO cs_credentials_fts(rowid, domain, url, username, email, victim_ip, source_name)
                   VALUES (new.id, new.domain, new.url, new.username, new.email, new.victim_ip, new.source_name);
                 END;
-            """)
-            fts_created = True
+        """)
 
         if fts_created:
             has_rows = conn.execute("SELECT 1 FROM cs_credentials LIMIT 1").fetchone()
@@ -643,7 +793,7 @@ def _ensure_fts_index(conn: sqlite3.Connection) -> None:
 
 
 def ensure_db() -> None:
-    if not _db_initialized:
+    if _db_initialized != CS_DB_PATH:
         init_db()
 
 
@@ -684,36 +834,58 @@ def get_settings() -> Dict[str, Any]:
             "max_archive_mb": max(10, min(2048, int(raw.get("max_archive_mb", 250) or 250))),
             "max_files_per_sync": max(10, min(5000, int(raw.get("max_files_per_sync", 200) or 200))),
             "extra_extensions": _extra_extensions(raw.get("extra_extensions", DEFAULT_SETTINGS["extra_extensions"])),
+            "retention_days": max(0, min(3650, int(raw.get("retention_days", 0) or 0))),
             "last_weekly_run": raw.get("last_weekly_run", ""),
+            "schedule_changed_at": raw.get("schedule_changed_at", ""),
         }
     finally:
         conn.close()
 
 
-def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
-    ensure_db()
-    current = get_settings()
-    updated = {
-        "weekly_enabled": "true" if payload.get("weekly_enabled", current["weekly_enabled"]) else "false",
-        "weekly_day": payload.get("weekly_day", current["weekly_day"]) if payload.get("weekly_day", current["weekly_day"]) in WEEKDAYS else current["weekly_day"],
-        "weekly_hour_utc": str(max(0, min(23, int(payload.get("weekly_hour_utc", current["weekly_hour_utc"]))))),
-        "auto_ai_parse": "true" if payload.get("auto_ai_parse", current["auto_ai_parse"]) else "false",
-        "ephemeral_delete_archives": "true" if payload.get("ephemeral_delete_archives", current["ephemeral_delete_archives"]) else "false",
-        "delete_after_parse": "true" if payload.get("delete_after_parse", current.get("delete_after_parse", False)) else "false",
-        "max_archive_mb": str(max(10, min(2048, int(payload.get("max_archive_mb", current["max_archive_mb"]))))),
-        "max_files_per_sync": str(max(10, min(5000, int(payload.get("max_files_per_sync", current["max_files_per_sync"]))))),
-        "extra_extensions": ",".join(_extra_extensions(payload.get("extra_extensions", current["extra_extensions"]))),
-    }
+def _set_setting(key: str, value: str) -> None:
     conn = connect_db()
     try:
-        for k, v in updated.items():
+        with conn:
             conn.execute(
-                "INSERT INTO cs_settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (k, v),
+                "INSERT INTO cs_settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value)
             )
-        conn.commit()
     finally:
         conn.close()
+
+
+def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
+    current = get_settings()
+
+    def flag(key: str) -> str:
+        value = payload.get(key, current[key])
+        return "true" if value is True or str(value).strip().lower() in ("true", "1", "yes", "on") else "false"
+
+    def number(key: str, low: int, high: int) -> str:
+        try:
+            return str(max(low, min(high, int(payload.get(key, current[key])))))
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} must be a whole number.") from None
+
+    day = payload.get("weekly_day", current["weekly_day"])
+    if day not in WEEKDAYS:
+        raise ValueError("weekly_day must be a day of the week.")
+    updated = {
+        "weekly_enabled": flag("weekly_enabled"),
+        "weekly_day": day,
+        "weekly_hour_utc": number("weekly_hour_utc", 0, 23),
+        "auto_ai_parse": flag("auto_ai_parse"),
+        "ephemeral_delete_archives": flag("ephemeral_delete_archives"),
+        "delete_after_parse": flag("delete_after_parse"),
+        "max_archive_mb": number("max_archive_mb", 10, 2048),
+        "max_files_per_sync": number("max_files_per_sync", 10, 5000),
+        "retention_days": number("retention_days", 0, 3650),
+        "extra_extensions": ",".join(_extra_extensions(payload.get("extra_extensions", current["extra_extensions"]))),
+    }
+    schedule = (updated["weekly_enabled"] == "true", updated["weekly_day"], int(updated["weekly_hour_utc"]))
+    if schedule != (current["weekly_enabled"], current["weekly_day"], current["weekly_hour_utc"]):
+        updated["schedule_changed_at"] = now_iso()  # a new schedule starts at its next slot
+    for key, value in updated.items():
+        _set_setting(key, value)
     return get_settings()
 
 
@@ -794,14 +966,14 @@ def extract_email(username: str) -> str:
 def detect_stealer_family(filename: str = "", content: str = "", default_family: str = "Unknown") -> str:
     combined = (f"{filename}\n{content[:2500]}").lower()
     markers = [
-        ("LummaC2", ["lummac2", "lumma", "lid="]),
+        ("LummaC2", ["lummac2", "lumma"]),
         ("RedLine", ["redline", "build id:", "redline stealer", "redline_market_bot"]),
         ("Vidar", ["vidar", "vidar stealer"]),
         ("Stealc", ["stealc"]),
-        ("Raccoon", ["raccoon", "record id:"]),
+        ("Raccoon", ["raccoon"]),
         ("MetaStealer", ["metastealer", "meta stealer", "metastealer_bot"]),
         ("RisePro", ["risepro"]),
-        ("Aurora", ["aurora stealer", "aurora"]),
+        ("Aurora", ["aurora stealer"]),
         ("Mystic", ["mystic stealer"]),
         ("Taurus", ["taurus"]),
         ("Formbook", ["formbook", "xloader"]),
@@ -904,7 +1076,7 @@ def test_parser_pattern(
     pattern: str,
     mode: str = "block_regex",
     stealer_family: str = "Custom",
-    max_matches: int = 50000,
+    max_matches: int = 2_000_000,
 ) -> Dict[str, Any]:
     if not pattern or not pattern.strip():
         raise ValueError("Regex pattern cannot be empty.")
@@ -920,7 +1092,7 @@ def test_parser_pattern(
     if mode == "line_regex":
         for line in (sample_text or "").splitlines():
             line_s = line.strip()
-            if not line_s:
+            if not line_s or len(line_s) > MAX_LINE_CHARS:
                 continue
             m = compiled.search(line_s)
             if not m:
@@ -996,11 +1168,11 @@ def _read_text_file(fpath: str, max_bytes: int = 25 * 1024 * 1024) -> str:
 
 
 def _fallback_domain_from_filename(filename: str) -> str:
-    stem = os.path.splitext(os.path.basename(filename or ""))[0]
-    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", stem).strip("-._").lower()
-    if cleaned in _GENERIC_CRED_STEMS:
-        return ""
-    return cleaned[:120]
+    """Uses a file name as the domain only when it is one, e.g. "portal.example.com.txt"."""
+    stem = os.path.splitext(os.path.basename(filename or ""))[0].strip().lower()
+    if len(stem) <= 180 and _HOSTNAME_RE.fullmatch(stem):
+        return stem[4:] if stem.startswith("www.") else stem
+    return ""
 
 
 _STEALER_URL_KEYS = {
@@ -1096,8 +1268,6 @@ def _parse_order_agnostic_blocks(content: str, stealer_family: str = "Stealer Lo
         if p_val.lower() in {"unknown", "[not_saved]", "null", "none"} and not url_val:
             return
         if re.match(r"^[=\-*_~#]{2,}$", p_val) or re.match(r"^[=\-*_~#]{2,}$", url_val):
-            return
-        if len(matches) >= 50000:
             return
         _append_dedup_match(matches, seen, url_val, u_val, p_val, stealer_family or "Stealer Log")
 
@@ -1221,9 +1391,9 @@ def parse_text_with_parsers(
     best_parser_name = ""
     best_parser_id = 0
     best_score = 0.0
+    order_agnostic_id = next((int(p["id"]) for p in parsers if p.get("name") == ORDER_AGNOSTIC_PARSER), 0)
 
     # 1. Detect if the content is a multi-line stealer log (Passwords.txt, or lines starting with URL:, Host:, Username:, Password:)
-    fn_lower = (filename or "").lower()
     is_pwd_fn = _is_password_filename(filename)
     sample_text = (content or "")[:25000]
     sample_lines = sample_text.splitlines()
@@ -1241,8 +1411,8 @@ def parse_text_with_parsers(
         ag_score = _score_matches(ag_matches)
         if ag_matches and ag_score > 0:
             best_matches = ag_matches
-            best_parser_name = "Order-Agnostic Stealer Parser"
-            best_parser_id = 0
+            best_parser_name = ORDER_AGNOSTIC_PARSER
+            best_parser_id = order_agnostic_id
             best_score = ag_score
 
         # Also test structured built-in stealer block regexes
@@ -1323,8 +1493,8 @@ def parse_text_with_parsers(
         ag_score = _score_matches(ag_matches)
         if ag_matches and ag_score > best_score:
             best_matches = ag_matches
-            best_parser_name = "Order-Agnostic Stealer Parser"
-            best_parser_id = 0
+            best_parser_name = ORDER_AGNOSTIC_PARSER
+            best_parser_id = order_agnostic_id
             best_score = ag_score
 
     if not best_matches and fallback_parsers:
@@ -1357,38 +1527,87 @@ def parse_text_with_parsers(
 # Watchlist Matching & Credential Upsert
 # ---------------------------------------------------------------------------
 def list_watchlist(conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+    """Watchlist rules with the number of stored records that match each one now."""
     ensure_db()
     own = conn is None
     if own:
         conn = connect_db()
     try:
-        rows = conn.execute("SELECT * FROM cs_watchlist ORDER BY id DESC").fetchall()
+        rows = conn.execute(
+            """
+            SELECT w.id, w.target_type, w.value, w.description, w.created_at, w.last_checked_at,
+                   (SELECT COUNT(*) FROM cs_watchlist_matches m WHERE m.watchlist_id = w.id) AS hits_count
+            FROM cs_watchlist w ORDER BY w.id DESC
+            """
+        ).fetchall()
         return [dict(r) for r in rows]
     finally:
         if own:
             conn.close()
 
 
-def _matches_watchlist(domain: str, url: str, username: str, email: str, rules: List[Dict[str, Any]]) -> Optional[int]:
+def _matching_rules(domain: str, url: str, username: str, email: str, rules: List[Dict[str, Any]]) -> List[int]:
+    """Ids of every watchlist rule a record matches. Domains match on label boundaries only."""
     dl = (domain or "").lower()
     ul = (url or "").lower()
     usrl = (username or "").lower()
     eml = (email or "").lower()
+    hosts = {dl, extract_domain(ul)}
+    mail_domains = {v.rsplit("@", 1)[1] for v in (usrl, eml) if "@" in v}
+
+    def under(host: str, target: str) -> bool:
+        return host == target or host.endswith("." + target)
+
+    hits = []
     for r in rules:
         val = (r.get("value") or "").strip().lower().lstrip("@")
         ttype = r.get("target_type", "domain")
         if not val:
             continue
         if ttype == "domain":
-            if dl == val or dl.endswith("." + val) or val in ul:
-                return int(r["id"])
+            matched = any(under(h, val) for h in hosts)
         elif ttype == "email_domain":
-            if eml.endswith("@" + val) or eml.endswith("." + val) or ("@" + val) in usrl:
-                return int(r["id"])
-        elif ttype == "keyword":
-            if val in dl or val in ul or val in usrl or val in eml:
-                return int(r["id"])
-    return None
+            matched = any(under(d, val) for d in mail_domains)
+        else:
+            matched = val in dl or val in ul or val in usrl or val in eml
+        if matched:
+            hits.append(int(r["id"]))
+    return hits
+
+
+def _like_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _rescan_watchlist_rule(conn: sqlite3.Connection, rule: Dict[str, Any]) -> int:
+    """Links every stored record matching `rule`. SQL narrows the candidates; Python applies the exact rule."""
+    like = f"%{_like_escape(rule['value'])}%"
+    rows = conn.execute(
+        r"""SELECT id, domain, url, username, email FROM cs_credentials
+            WHERE domain LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\' OR username LIKE ? ESCAPE '\' OR email LIKE ? ESCAPE '\'""",
+        (like,) * 4,
+    )
+    ids = [(r["id"],) for r in rows if _matching_rules(r["domain"], r["url"], r["username"], r["email"], [rule])]
+    conn.executemany(f"INSERT OR IGNORE INTO cs_watchlist_matches(watchlist_id, credential_id) VALUES({int(rule['id'])}, ?)", ids)
+    conn.executemany("UPDATE cs_credentials SET matched_watchlist = 1 WHERE id = ?", ids)
+    conn.execute("UPDATE cs_watchlist SET last_checked_at = ? WHERE id = ?", (now_iso(), rule["id"]))
+    return len(ids)
+
+
+def _normalize_watchlist_value(target_type: str, value: str) -> str:
+    val = (value or "").strip().lower()
+    if not val:
+        raise ValueError("Enter a value to monitor.")
+    if target_type == "keyword":
+        if len(val) < 3:
+            raise ValueError("Keywords need at least 3 characters.")
+        return val[:200]
+    val = re.sub(r"^[a-z][a-z0-9+.-]*://", "", val).rsplit("@", 1)[-1]
+    val = re.split(r"[/?#:]", val, maxsplit=1)[0].strip(".")
+    val = re.sub(r"^(?:\*\.|www\.)", "", val)
+    if not _HOSTNAME_RE.fullmatch(val):
+        raise ValueError("Enter a valid domain, for example example.com.")
+    return val
 
 
 _UPSERT_SQL = """
@@ -1402,7 +1621,8 @@ ON CONFLICT(domain, username, password_hash) DO UPDATE SET
     email = CASE WHEN cs_credentials.email = '' THEN excluded.email ELSE cs_credentials.email END,
     password_plain = excluded.password_plain,
     last_seen = excluded.last_seen,
-    sightings = cs_credentials.sightings + 1,
+    sightings = cs_credentials.sightings
+        + (excluded.source_name != cs_credentials.source_name OR excluded.file_name != cs_credentials.file_name),
     matched_watchlist = MAX(cs_credentials.matched_watchlist, excluded.matched_watchlist)
 """
 
@@ -1438,17 +1658,18 @@ def _upsert_credentials_accurate(
     default_fam = vinfo.get("stealer_family") or "Unknown"
 
     rows_to_upsert: List[Tuple[Any, ...]] = []
-    matched_rule_hits: Dict[int, int] = {}
+    watch_links: List[Tuple[int, str, str, str]] = []
     inserted_new = 0
     try:
         if rules is None:
             rules = list_watchlist(conn)
         has_rules = bool(rules)
+        cipher_key = _cred_cipher_key()
         for item in creds:
             pass_plain = str(item.get("password_plain") or "")
             if not pass_plain:
                 continue
-            pass_hash = hashlib.sha256(pass_plain.encode("utf-8", "ignore")).hexdigest()
+            pass_hash = _keyed_fingerprint(hashlib.sha256(pass_plain.encode("utf-8", "ignore")).hexdigest(), cipher_key)
             domain, url, username, email = _normalize_cred_fields(
                 str(item.get("domain") or ""),
                 str(item.get("url") or ""),
@@ -1457,12 +1678,11 @@ def _upsert_credentials_accurate(
             )
             fam = (item.get("stealer_family") or default_fam)[:64]
 
-            rule_id = _matches_watchlist(domain, url, username, email, rules) if has_rules else None
-            matched_flag = 1 if rule_id is not None else 0
-            if rule_id is not None:
-                matched_rule_hits[rule_id] = matched_rule_hits.get(rule_id, 0) + 1
+            rule_ids = _matching_rules(domain, url, username, email, rules) if has_rules else []
+            matched_flag = 1 if rule_ids else 0
+            watch_links += [(rid, domain, username, pass_hash) for rid in rule_ids]
 
-            stored_pass = _encrypt_password_for_storage(pass_plain)
+            stored_pass = _encrypt_password_for_storage(pass_plain, cipher_key)
             rows_to_upsert.append((
                 domain, url, username, email, stored_pass, pass_hash, fam,
                 vip, vcountry, vos, vhwid,
@@ -1503,8 +1723,13 @@ def _upsert_credentials_accurate(
                 ).fetchone()[0]
             conn.executemany(_UPSERT_SQL, batch)
 
-        for rid, hits in matched_rule_hits.items():
-            conn.execute("UPDATE cs_watchlist SET hits_count = hits_count + ? WHERE id = ?", (hits, rid))
+        conn.executemany(
+            """INSERT OR IGNORE INTO cs_watchlist_matches(watchlist_id, credential_id)
+               SELECT ?, id FROM cs_credentials WHERE domain = ? AND username = ? AND password_hash = ?""",
+            watch_links,
+        )
+        if has_rules:
+            conn.execute("UPDATE cs_watchlist SET last_checked_at = ?", (ts,))
 
         conn.commit()
 
@@ -1516,36 +1741,22 @@ def _upsert_credentials_accurate(
 
 def add_watchlist_target(target_type: str, value: str, description: str = "") -> Dict[str, Any]:
     ensure_db()
-    ttype = target_type if target_type in ("domain", "email_domain", "keyword") else "domain"
-    clean_val = (value or "").strip().lower()
-    if ttype in ("domain", "email_domain"):
-        clean_val = clean_val.lstrip("@")
-    if not clean_val:
-        raise ValueError("Watchlist target value is required.")
+    if target_type not in ("domain", "email_domain", "keyword"):
+        raise ValueError("Unsupported target type. Use domain, email domain, or keyword.")
+    clean_val = _normalize_watchlist_value(target_type, value)
     conn = connect_db()
-    ts = now_iso()
     try:
-        conn.execute(
-            """
-            INSERT INTO cs_watchlist(target_type, value, description, hits_count, created_at)
-            VALUES(?, ?, ?, 0, ?)
-            ON CONFLICT(value) DO UPDATE SET target_type=excluded.target_type, description=excluded.description
-            """,
-            (ttype, clean_val, description.strip()[:240], ts),
-        )
-        # Retroactively flag existing credentials matching this rule
-        rows = conn.execute("SELECT id, domain, url, username, email FROM cs_credentials").fetchall()
-        rule_obj = [{"id": 1, "target_type": ttype, "value": clean_val}]
-        matched_ids = [
-            (r["id"],) for r in rows
-            if _matches_watchlist(r["domain"], r["url"], r["username"], r["email"], rule_obj) is not None
-        ]
-        if matched_ids:
-            conn.executemany("UPDATE cs_credentials SET matched_watchlist = 1 WHERE id = ?", matched_ids)
-        conn.execute("UPDATE cs_watchlist SET hits_count = ? WHERE value = ?", (len(matched_ids), clean_val))
-        conn.commit()
-        row = conn.execute("SELECT * FROM cs_watchlist WHERE value = ?", (clean_val,)).fetchone()
-        return dict(row) if row else {}
+        with conn:
+            cur = conn.execute(
+                """INSERT INTO cs_watchlist(target_type, value, description, hits_count, created_at)
+                   VALUES(?, ?, ?, 0, ?) ON CONFLICT(value) DO NOTHING""",
+                (target_type, clean_val, (description or "").strip()[:240], now_iso()),
+            )
+            if not cur.rowcount:
+                raise DuplicateError(f"{clean_val} is already on the watchlist.")
+            rule_id = int(cur.lastrowid)
+            _rescan_watchlist_rule(conn, {"id": rule_id, "target_type": target_type, "value": clean_val})
+        return next(w for w in list_watchlist(conn) if w["id"] == rule_id)
     finally:
         conn.close()
 
@@ -1554,9 +1765,16 @@ def delete_watchlist_target(item_id: int) -> bool:
     ensure_db()
     conn = connect_db()
     try:
-        cur = conn.execute("DELETE FROM cs_watchlist WHERE id = ?", (int(item_id),))
-        conn.commit()
-        return cur.rowcount > 0
+        with conn:
+            conn.execute(
+                """UPDATE cs_credentials SET matched_watchlist = 0
+                   WHERE id IN (SELECT credential_id FROM cs_watchlist_matches WHERE watchlist_id = ?)
+                     AND NOT EXISTS (SELECT 1 FROM cs_watchlist_matches m
+                                     WHERE m.credential_id = cs_credentials.id AND m.watchlist_id != ?)""",
+                (int(item_id), int(item_id)),
+            )
+            conn.execute("DELETE FROM cs_watchlist_matches WHERE watchlist_id = ?", (int(item_id),))
+            return conn.execute("DELETE FROM cs_watchlist WHERE id = ?", (int(item_id),)).rowcount > 0
     finally:
         conn.close()
 
@@ -1564,9 +1782,9 @@ def delete_watchlist_target(item_id: int) -> bool:
 # ---------------------------------------------------------------------------
 # Jobs Tracker Helpers
 # ---------------------------------------------------------------------------
-def _job_create(job_type: str, source_label: str, files_total: int = 0) -> str:
+def _job_create(job_type: str, source_label: str, files_total: int = 0, job_id: str = "") -> str:
     ensure_db()
-    job_id = f"cs-{uuid.uuid4().hex[:10]}"
+    job_id = job_id or f"cs-{uuid.uuid4().hex[:10]}"
     conn = connect_db()
     try:
         conn.execute(
@@ -1582,6 +1800,9 @@ def _job_create(job_type: str, source_label: str, files_total: int = 0) -> str:
     return job_id
 
 
+_UNSET = object()
+
+
 def _job_update(
     job_id: str,
     *,
@@ -1594,12 +1815,16 @@ def _job_update(
     creds_new: Optional[int] = None,
     unparsed_files: Optional[int] = None,
     current_file: Optional[str] = None,
+    stage: Optional[str] = None,
+    stage_detail: Optional[str] = None,
+    progress: Any = _UNSET,
     log_msg: Optional[str] = None,
     status: Optional[str] = None,
     error_msg: Optional[str] = None,
 ) -> None:
     conn = connect_db()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM cs_jobs WHERE id = ?", (job_id,)).fetchone()
         if not row:
             return
@@ -1608,7 +1833,12 @@ def _job_update(
             logs.append(f"[{now_iso()}] {log_msg}")
             if len(logs) > 200:
                 logs = logs[-200:]
-        finished_at = now_iso() if status in ("completed", "failed", "paused") else row["finished_at"]
+        finished_at = row["finished_at"]
+        if status is not None and status != "running":
+            finished_at = now_iso()
+            current_file = stage = stage_detail = ""
+            if status == "completed":
+                progress = 1.0
         conn.execute(
             """
             UPDATE cs_jobs SET
@@ -1621,6 +1851,9 @@ def _job_update(
                 creds_new = ?,
                 unparsed_files = ?,
                 current_file = ?,
+                stage = ?,
+                stage_detail = ?,
+                progress = ?,
                 log_lines = ?,
                 status = ?,
                 error_msg = ?,
@@ -1637,6 +1870,9 @@ def _job_update(
                 creds_new if creds_new is not None else row["creds_new"],
                 unparsed_files if unparsed_files is not None else row["unparsed_files"],
                 current_file if current_file is not None else row["current_file"],
+                stage if stage is not None else row["stage"],
+                stage_detail if stage_detail is not None else row["stage_detail"],
+                row["progress"] if progress is _UNSET else progress,
                 json.dumps(logs),
                 status if status is not None else row["status"],
                 error_msg if error_msg is not None else row["error_msg"],
@@ -1649,25 +1885,101 @@ def _job_update(
         conn.close()
 
 
-def list_jobs(limit: int = 30) -> List[Dict[str, Any]]:
+class ImportCancelled(Exception):
+    """The user cancelled a running import."""
+
+
+_cancel_requests: set = set()
+
+
+def cancel_import(job_id: str) -> None:
+    """Asks a running evidence import to stop at its next progress check."""
+    job = get_job(job_id)
+    if not job:
+        raise LookupError("Job not found.")
+    if job["job_type"] != "upload" or job["status"] != "running":
+        raise DuplicateError("Only a running evidence import can be cancelled.")
+    _cancel_requests.add(job_id)
+
+
+class _JobProgress:
+    """Writes measured progress to a job row at most twice per second.
+
+    `fraction` is the share of evidence bytes already parsed, or None while the amount of
+    remaining work is unknown (for example, during archive extraction).
+    """
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        self.stage = ""
+        self.next_at = 0.0
+
+    def __call__(self, fraction: Optional[float], stage: str, name: str, detail: str = "", **counts: int) -> None:
+        if self.job_id in _cancel_requests:
+            raise ImportCancelled()
+        now = time.monotonic()
+        if now < self.next_at and stage == self.stage:
+            return
+        self.stage, self.next_at = stage, now + 0.5
+        _job_update(self.job_id, progress=None if fraction is None else max(0.0, min(1.0, fraction)),
+                    stage=stage, stage_detail=detail, current_file=name, **counts)
+
+
+STAGE_EXTRACT = "Extracting archive"
+STAGE_PARSE = "Parsing evidence"
+
+
+def _mb(size: float) -> str:
+    return f"{size / 1048576:,.1f} MB"
+
+
+def get_job(job_id: str) -> Optional[Dict[str, Any]]:
     ensure_db()
     conn = connect_db()
     try:
-        rows = conn.execute(
-            "SELECT * FROM cs_jobs ORDER BY started_at DESC LIMIT ?",
-            (max(1, min(100, int(limit))),),
-        ).fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            try:
-                d["log_lines"] = json.loads(d.get("log_lines") or "[]")
-            except Exception:
-                d["log_lines"] = []
-            out.append(d)
-        return out
+        row = conn.execute("SELECT * FROM cs_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _job_dict(row) if row else None
     finally:
         conn.close()
+
+
+def _job_dict(row: sqlite3.Row) -> Dict[str, Any]:
+    d = dict(row)
+    try:
+        d["log_lines"] = json.loads(d.get("log_lines") or "[]")
+    except ValueError:
+        d["log_lines"] = []
+    d["trigger"] = "scheduled" if d["job_type"] == "weekly_auto" else "manual"
+    return d
+
+
+def list_jobs(limit: int = 30, status: str = "", job_type: str = "") -> List[Dict[str, Any]]:
+    ensure_db()
+    clauses, params = ["1=1"], []
+    for column, value in (("status", status), ("job_type", job_type)):
+        if value and value.lower() != "all":
+            clauses.append(f"{column} = ?")
+            params.append(value)
+    conn = connect_db()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM cs_jobs WHERE {' AND '.join(clauses)} ORDER BY started_at DESC, rowid DESC LIMIT ?",
+            params + [max(1, min(200, int(limit)))],
+        ).fetchall()
+        return [_job_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def _job_outcome(stats: Dict[str, Any]) -> Tuple[str, str]:
+    """Final (status, message) for an ingestion run."""
+    errors = stats.get("errors") or []
+    detail = "; ".join(errors[:3]) + (f"; and {len(errors) - 3} more" if len(errors) > 3 else "")
+    if errors:
+        return ("partial" if stats["found"] or stats["files"] > len(errors) else "failed"), detail
+    if not stats["files"]:
+        return "skipped", "No supported evidence files were found."
+    return "completed", ""
 
 
 def clear_jobs(keep_running: bool = True) -> int:
@@ -1688,47 +2000,62 @@ def clear_jobs(keep_running: bool = True) -> int:
 # ---------------------------------------------------------------------------
 # Unparsed Queue & AI Agent Parser Studio
 # ---------------------------------------------------------------------------
-def queue_unparsed_file(file_path: str, file_name: str, source_name: str, content: str) -> int:
+def queue_unparsed_file(file_path: str, file_name: str, source_name: str, content: str, source_type: str = "local") -> int:
     ensure_db()
-    lines = (content or "").splitlines()[:35]
-    snippet = "\n".join(lines)[:4000]
+    snippet = "\n".join((content or "").splitlines()[:35])[:4000]
     if not snippet.strip():
         return 0
+    if file_path.startswith(("upload://", "ephemeral://")):
+        # Many archives contain a file with the same name; identify these by content.
+        file_path = f"{file_path}#{hashlib.sha256(content.encode('utf-8', 'ignore')).hexdigest()[:16]}"
     conn = connect_db()
     try:
-        existing = conn.execute(
-            "SELECT id FROM cs_unparsed_queue WHERE file_path = ? AND status = 'pending'",
-            (file_path,),
-        ).fetchone()
-        if existing:
-            return int(existing["id"])
-        cur = conn.execute(
-            """
-            INSERT INTO cs_unparsed_queue(file_path, file_name, source_name, sample_snippet, status, created_at)
-            VALUES(?, ?, ?, ?, 'pending', ?)
-            """,
-            (file_path, file_name[:220], source_name[:120], snippet, now_iso()),
-        )
-        conn.commit()
-        return int(cur.lastrowid)
+        with conn:
+            existing = conn.execute(
+                "SELECT id FROM cs_unparsed_queue WHERE file_path = ? AND source_name = ? AND status = 'pending'",
+                (file_path, source_name[:120]),
+            ).fetchone()
+            if existing:
+                return int(existing["id"])
+            cur = conn.execute(
+                """
+                INSERT INTO cs_unparsed_queue(file_path, file_name, source_name, source_type, sample_snippet, status, created_at)
+                VALUES(?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (file_path, file_name[:220], source_name[:120], source_type, _encrypt_password_for_storage(snippet), now_iso()),
+            )
+            return int(cur.lastrowid)
     finally:
         conn.close()
 
 
-def list_unparsed_queue(status: str = "pending") -> List[Dict[str, Any]]:
+def list_unparsed_queue(status: str = "pending", limit: int = 100, redact: bool = True) -> List[Dict[str, Any]]:
     ensure_db()
     conn = connect_db()
     try:
-        if status == "all":
-            rows = conn.execute("SELECT * FROM cs_unparsed_queue ORDER BY id DESC LIMIT 100").fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM cs_unparsed_queue WHERE status = ? ORDER BY id DESC LIMIT 100",
-                (status,),
-            ).fetchall()
-        return [dict(r) for r in rows]
+        where, params = ("", []) if status == "all" else ("WHERE status = ?", [status])
+        rows = conn.execute(f"SELECT * FROM cs_unparsed_queue {where} ORDER BY id DESC LIMIT ?", params + [limit]).fetchall()
     finally:
         conn.close()
+    items = []
+    for r in rows:
+        item = dict(r)
+        snippet = _decrypt_password_from_storage(item["sample_snippet"])
+        item["sample_snippet"] = redact_evidence(snippet) if redact else snippet
+        if redact:
+            item["original_available"] = os.path.isfile(item.pop("file_path") or "")
+        items.append(item)
+    return items
+
+
+def _finish_unparsed(conn: sqlite3.Connection, status: str, item_id: Optional[int] = None) -> int:
+    """Resolves queue items and drops the evidence excerpt, which is no longer needed."""
+    sql = "UPDATE cs_unparsed_queue SET status = ?, sample_snippet = '' WHERE status = 'pending'"
+    args: List[Any] = [status]
+    if item_id is not None:
+        sql += " AND id = ?"
+        args.append(int(item_id))
+    return conn.execute(sql, args).rowcount
 
 
 def _heuristic_synthesize_parser(sample_text: str, hint_family: str = "") -> Dict[str, Any]:
@@ -1821,7 +2148,7 @@ def _heuristic_synthesize_parser(sample_text: str, hint_family: str = "") -> Dic
         if len(ordered_fields) == 3:
             key_map = {"url": uk, "username": lk, "password": pk}
             parts = [f"(?:{key_map[fld]})\\s*[:=]\\s*(?P<{fld}>[^\\r\\n]+)" for fld, _ in ordered_fields]
-            pattern = r"(?im)^\s*" + r"[^\r\n]*(?:\r?\n[^\r\n]*){0,2}?\r?\n\s*".join(parts)
+            pattern = r"(?im)^[ \t]*" + r"[^\r\n]*(?:\r?\n[^\r\n]*){0,2}?\r?\n\s*".join(parts)
             return {
                 "name": "Auto Multi-Line Key-Value Parser",
                 "stealer_family": hint_family or "Custom Stealer Log",
@@ -1851,36 +2178,33 @@ def get_mantis_ai_status(*, scope_id: Optional[str] = None) -> Dict[str, Any]:
 
         pub = ai_mod.get_settings(mask=True, scope_id=scope_id)
         provider = str(pub.get("provider") or "").strip()
-        provider_label = str(pub.get("provider_label") or provider or "MANTIS AI")
-        model = str(pub.get("model") or "").strip()
-        available = bool(pub.get("available"))
-        reason = "" if available else str(pub.get("unavailable_reason") or f"Incomplete AI configuration for {provider_label} in MANTIS AI.")
+        availability = pub["availability"]
         return {
-            "available": available,
+            "available": bool(availability["available"]),
+            "state": availability["state"],
             "provider": provider,
-            "provider_label": provider_label,
-            "model": model,
-            "reason": reason,
+            "provider_label": str(pub.get("provider_label") or provider or "MANTIS AI"),
+            "model": str(pub.get("model") or "").strip(),
+            "reason": " ".join(filter(None, (availability["message"], availability["reason"]))),
         }
-    except Exception as exc:
+    except Exception:
+        logger.exception("MANTIS AI status check failed")
         return {
-            "available": False,
-            "provider": "",
-            "provider_label": "",
-            "model": "",
-            "reason": f"MANTIS AI status unavailable ({exc}).",
+            "available": False, "state": "disconnected", "provider": "", "provider_label": "", "model": "",
+            "reason": "MANTIS AI status is unavailable.",
         }
 
 
 def ai_generate_parser(sample_snippet: str, hint_family: str = "", *, scope_id: Optional[str] = None) -> Dict[str, Any]:
-    """Uses MANTIS AI to generate and test a named-group Python regex (requires configured MANTIS AI)."""
+    """Uses MANTIS AI to write a named-group regex. The provider only ever receives redacted evidence;
+    the result is checked locally against the original sample."""
     ai_status = get_mantis_ai_status(scope_id=scope_id)
     if not ai_status.get("available"):
-        raise ValueError(ai_status.get("reason") or "AI Agent Parser is disabled because no AI provider is configured in MANTIS AI.")
+        raise ValueError(ai_status.get("reason") or "MANTIS AI is not configured.")
 
     snippet = (sample_snippet or "").strip()[:5000]
     if not snippet:
-        raise ValueError("Sample snippet is required to generate a parser.")
+        raise ValueError("Sample text is required to generate a parser.")
 
     used_llm = False
     model_used = "heuristic-synthesizer"
@@ -1890,61 +2214,52 @@ def ai_generate_parser(sample_snippet: str, hint_family: str = "", *, scope_id: 
     try:
         import ai_service as ai_mod
         settings = ai_mod._settings_raw(scope_id=scope_id)
-        if ai_mod._settings_available(settings):
-            model_used = str(settings.get("model") or "mantis-ai")
-            system_prompt = (
-                "You are MANTIS AI, an expert reverse engineer and threat intelligence parser generator.\n"
-                "Given a raw sample of a credential stealer log or combo list, write ONE valid Python `re` regular expression "
-                "to extract every credential entry.\n"
-                "CRITICAL REQUIREMENTS:\n"
-                "1. Return ONLY a single valid JSON object (no markdown fences) with keys: "
-                "\"name\", \"stealer_family\", \"mode\" (\"line_regex\" or \"block_regex\"), \"pattern\", \"explanation\".\n"
-                "2. The `pattern` MUST contain Python named capture groups: (?P<url>...) or (?P<domain>...), (?P<username>...), and (?P<password>...).\n"
-                "3. Keep regex non-greedy and safe against catastrophic backtracking.\n"
-                "4. Test mentally against every block/line in the user's sample."
-            )
-            user_prompt = (
-                f"Optional hint family: {hint_family or 'Auto-detect'}\n\n"
-                f"RAW SAMPLE:\n{snippet}"
-            )
-            raw_out = ai_mod.AIProvider(settings).generate([
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ], response_format="json_object")
-            parsed_json = ai_mod.parse_structured_json(raw_out, expect_array=False)
-            ai_mod.log_audit(settings.get("model"), "credential_stealer", "ai_generate_parser", None, False, "ok", "")
-            if isinstance(parsed_json, dict) and parsed_json.get("pattern"):
-                mode = parsed_json.get("mode", "block_regex")
-                if mode not in ("line_regex", "block_regex"):
-                    mode = "block_regex"
-                test_res = test_parser_pattern(
-                    snippet,
-                    parsed_json["pattern"],
-                    mode,
-                    parsed_json.get("stealer_family") or hint_family or "AI Custom",
-                )
-                if test_res["count"] > 0 and not _is_dangerous_catchall_regex(parsed_json["pattern"]):
-                    used_llm = True
-                    candidate = {
-                        "name": str(parsed_json.get("name") or "AI Generated Stealer Parser")[:80],
-                        "stealer_family": str(parsed_json.get("stealer_family") or hint_family or "AI Custom")[:48],
-                        "mode": mode,
-                        "pattern": str(parsed_json["pattern"]),
-                        "explanation": str(parsed_json.get("explanation") or "Generated by MANTIS AI.")[:300],
-                    }
-                else:
-                    warning = "AI pattern rejected (overly broad catch-all or matched 0 rows); switched to heuristic structural synthesis."
+        system_prompt = (
+            "You are MANTIS AI, a parser generator for defensive analysis of credential stealer logs.\n"
+            "Given a REDACTED sample (all values are placeholders), write ONE valid Python `re` regular expression "
+            "to extract every credential entry.\n"
+            "CRITICAL REQUIREMENTS:\n"
+            "1. Return ONLY a single valid JSON object (no markdown fences) with keys: "
+            "\"name\", \"stealer_family\", \"mode\" (\"line_regex\" or \"block_regex\"), \"pattern\", \"explanation\".\n"
+            "2. The `pattern` MUST contain Python named capture groups: (?P<url>...) or (?P<domain>...), (?P<username>...), and (?P<password>...).\n"
+            "3. Match on labels and separators, never on the placeholder values. Real values may contain any character.\n"
+            "4. Keep the regex non-greedy and safe against catastrophic backtracking."
+        )
+        raw_out = ai_mod.AIProvider(settings).generate([
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"Optional hint family: {hint_family or 'Auto-detect'}\n\nREDACTED SAMPLE:\n{redact_evidence(snippet)}"},
+        ], response_format="json_object")
+        parsed_json = ai_mod.parse_structured_json(raw_out, expect_array=False)
+        ai_mod.log_audit(settings.get("model"), "credential_stealer", "ai_generate_parser", None, False, "ok", "")
+        if isinstance(parsed_json, dict) and parsed_json.get("pattern"):
+            mode = parsed_json.get("mode") if parsed_json.get("mode") in ("line_regex", "block_regex") else "block_regex"
+            pattern = str(parsed_json["pattern"])
+            family = str(parsed_json.get("stealer_family") or hint_family or "AI Custom")[:48]
+            _validate_parser_pattern(pattern, mode, _stress_texts(snippet))
+            if not _is_dangerous_catchall_regex(pattern) and test_parser_pattern(snippet, pattern, mode, family)["count"]:
+                used_llm = True
+                model_used = str(settings.get("model") or "mantis-ai")
+                candidate = {
+                    "name": str(parsed_json.get("name") or "AI Generated Stealer Parser")[:80],
+                    "stealer_family": family,
+                    "mode": mode,
+                    "pattern": pattern,
+                    "explanation": str(parsed_json.get("explanation") or "Generated by MANTIS AI.")[:300],
+                }
+        if candidate is None:
+            warning = "The AI pattern was too broad or matched nothing, so MANTIS built one from the sample structure instead."
     except Exception as exc:
-        warning = f"MANTIS AI unavailable or returned invalid regex ({exc}); used structural heuristic synthesizer."
+        logger.warning("AI parser generation fell back to the heuristic: %s", exc)
+        warning = "MANTIS AI did not return a usable pattern, so MANTIS built one from the sample structure instead."
 
     if candidate is None:
         candidate = _heuristic_synthesize_parser(snippet, hint_family=hint_family)
-        model_used = "heuristic-synthesizer"
+        _validate_parser_pattern(candidate["pattern"], candidate["mode"], _stress_texts(snippet))
 
     test_out = test_parser_pattern(snippet, candidate["pattern"], candidate["mode"], candidate["stealer_family"])
     return {
         "parser": candidate,
-        "test_matches": test_out["matches"][:50],
+        "test_matches": _redacted_matches(test_out["matches"], 50),
         "match_count": test_out["count"],
         "used_llm": used_llm,
         "model": model_used,
@@ -1966,89 +2281,92 @@ def save_parser_and_reparse(
     if not clean_name:
         raise ValueError("Parser name is required.")
     clean_mode = mode if mode in ("line_regex", "block_regex") else "block_regex"
-    # Validate regex before storing
-    re.compile(pattern)
+    sample = (sample_text or "")[:4000]
+    _validate_parser_pattern(pattern, clean_mode, _stress_texts(sample))
     if _is_dangerous_catchall_regex(pattern):
-        raise ValueError("Pattern rejected: Overly broad catch-all regex with no specific anchors, delimiters, or key labels. Catch-all patterns corrupt multi-line stealer logs.")
+        raise ValueError("Pattern rejected: it matches almost any text. Add labels or delimiters so it cannot corrupt multi-line logs.")
 
     conn = connect_db()
     try:
-        conn.execute(
-            """
-            INSERT INTO cs_parsers(name, stealer_family, mode, pattern, description, sample_text, is_builtin, enabled, created_at)
-            VALUES(?, ?, ?, ?, ?, ?, 0, 1, ?)
-            ON CONFLICT(name) DO UPDATE SET
-                stealer_family = excluded.stealer_family,
-                mode = excluded.mode,
-                pattern = excluded.pattern,
-                description = excluded.description,
-                sample_text = excluded.sample_text,
-                enabled = 1
-            """,
-            (
-                clean_name,
-                (stealer_family or "Custom")[:64],
-                clean_mode,
-                pattern,
-                description[:300],
-                sample_text[:4000],
-                now_iso(),
-            ),
-        )
-        conn.commit()
+        with conn:
+            cur = conn.execute(
+                """
+                INSERT INTO cs_parsers(name, stealer_family, mode, pattern, description, sample_text, is_builtin, enabled, created_at)
+                VALUES(?, ?, ?, ?, ?, ?, 0, 1, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    stealer_family = excluded.stealer_family,
+                    mode = excluded.mode,
+                    pattern = excluded.pattern,
+                    description = excluded.description,
+                    sample_text = excluded.sample_text,
+                    enabled = 1
+                WHERE cs_parsers.is_builtin = 0
+                """,
+                (
+                    clean_name, (stealer_family or "Custom")[:64], clean_mode, pattern,
+                    (description or "")[:300], redact_evidence(sample), now_iso(),
+                ),
+            )
+            if not cur.rowcount:
+                raise ValueError("A built-in parser already uses this name. Choose another name.")
         parser_row = dict(conn.execute("SELECT * FROM cs_parsers WHERE name = ?", (clean_name,)).fetchone())
     finally:
         conn.close()
 
-    reparse_stats = {"files_reparsed": 0, "creds_found": 0, "creds_new": 0}
+    reparse_stats = {"files_reparsed": 0, "creds_found": 0, "creds_new": 0, "excerpt_only": 0}
     if reparse_queue:
         reparse_stats = reparse_pending_queue()
-
     return {"parser": parser_row, "reparse": reparse_stats}
 
 
 def reparse_pending_queue() -> Dict[str, int]:
+    """Retries every pending file. `excerpt_only` counts files whose original is gone, so only the
+    stored excerpt could be read and the evidence should be imported again."""
     ensure_db()
-    pending = list_unparsed_queue("pending")
     parsers = list_parsers()
-    files_reparsed = 0
-    total_found = 0
-    total_new = 0
-    conn = connect_db()
-    try:
-        for item in pending:
-            fpath = item.get("file_path") or ""
-            content = ""
-            if fpath and os.path.exists(fpath) and os.path.isfile(fpath):
-                try:
-                    content = _read_text_file(fpath, max_bytes=15 * 1024 * 1024)
-                except Exception:
-                    content = item.get("sample_snippet") or ""
-            else:
-                content = item.get("sample_snippet") or ""
-            if not content.strip():
-                continue
+    out = {"files_reparsed": 0, "creds_found": 0, "creds_new": 0, "excerpt_only": 0}
+    for item in list_unparsed_queue("pending", limit=100_000, redact=False):
+        fpath = item.get("file_path") or ""
+        content = ""
+        on_disk = os.path.isfile(fpath)
+        if on_disk:
+            try:
+                content = _read_text_file(fpath, max_bytes=_STREAM_THRESHOLD_BYTES)
+            except OSError:
+                on_disk = False
+        content = content or item.get("sample_snippet") or ""
+        if not content.strip():
+            continue
+        name = item.get("file_name") or "snippet.txt"
+        vinfo = parse_victim_system_info(content, name)
+        creds, pname = parse_text_with_parsers(content, name, victim_info=vinfo, parsers=parsers)
+        if not creds:
+            continue
+        source_type = item.get("source_type") or "local"
+        source_name = item.get("source_name") or "Queue Reparse"
+        if on_disk and os.path.getsize(fpath) > _STREAM_THRESHOLD_BYTES:
+            found, new_c, _, parsers = _ingest_large_text_file_stream(
+                fpath, source_type=source_type, source_name=source_name, rel_name=name,
+                victim_info=vinfo, parsers=parsers, settings={},
+            )
+        else:
+            found, new_c = _upsert_credentials_accurate(creds, source_type, source_name, name, pname, victim_info=vinfo)
+        conn = connect_db()
+        try:
+            with conn:
+                _finish_unparsed(conn, "parsed", item["id"])
+        finally:
+            conn.close()
+        out["files_reparsed"] += 1
+        out["creds_found"] += found
+        out["creds_new"] += new_c
+        out["excerpt_only"] += 0 if on_disk else 1
+    return out
 
-            vinfo = parse_victim_system_info(content, item.get("file_name") or "")
-            creds, pname = parse_text_with_parsers(content, item.get("file_name") or "", victim_info=vinfo, parsers=parsers)
-            if creds:
-                src_type = "upload" if (not fpath or fpath.startswith(("upload://", "ephemeral://"))) else "local"
-                found, new_c = _upsert_credentials_accurate(
-                    creds,
-                    src_type,
-                    item.get("source_name") or "Queue Reparse",
-                    item.get("file_name") or "snippet.txt",
-                    pname,
-                    victim_info=vinfo,
-                )
-                conn.execute("UPDATE cs_unparsed_queue SET status = 'parsed' WHERE id = ?", (item["id"],))
-                files_reparsed += 1
-                total_found += found
-                total_new += new_c
-        conn.commit()
-    finally:
-        conn.close()
-    return {"files_reparsed": files_reparsed, "creds_found": total_found, "creds_new": total_new}
+
+def list_public_parsers() -> List[Dict[str, Any]]:
+    """Parser catalog for the API. Older custom parsers may hold raw evidence as their sample."""
+    return [p if p["is_builtin"] else {**p, "sample_text": redact_evidence(p["sample_text"])} for p in list_parsers()]
 
 
 def delete_parser(parser_id: int) -> bool:
@@ -2066,9 +2384,8 @@ def dismiss_unparsed_item(unparsed_id: int) -> bool:
     ensure_db()
     conn = connect_db()
     try:
-        cur = conn.execute("UPDATE cs_unparsed_queue SET status = 'ignored' WHERE id = ?", (int(unparsed_id),))
-        conn.commit()
-        return cur.rowcount > 0
+        with conn:
+            return _finish_unparsed(conn, "ignored", unparsed_id) > 0
     finally:
         conn.close()
 
@@ -2078,10 +2395,100 @@ def dismiss_all_unparsed() -> int:
     conn = connect_db()
     try:
         with conn:
-            cur = conn.execute("UPDATE cs_unparsed_queue SET status = 'ignored' WHERE status = 'pending'")
-            return cur.rowcount
+            return _finish_unparsed(conn, "ignored")
     finally:
         conn.close()
+
+
+def _select_credential_files(names: List[str]) -> List[str]:
+    """Within each victim folder that has a password file, keeps only its password files.
+
+    `names` are paths relative to the scanned root. Folders without one keep all
+    their files, so a combo list next to extracted victim folders is still read.
+    """
+    def group(name: str) -> str:
+        parts = name.replace("\\", "/").split("/")
+        return parts[0] if len(parts) > 1 else ""
+
+    with_passwords = {group(n) for n in names if _is_password_filename(n)}
+    return [n for n in names if group(n) not in with_passwords or _is_password_filename(n)]
+
+
+def _run_extractor(cmd: List[str], cwd: str, on_unpack: Callable[[int, int], None] = lambda done, total: None) -> int:
+    """Runs an external unpacker, stopping it at the time, size, or disk limit."""
+    proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    deadline = time.monotonic() + 600
+    pause = 0.1
+    try:
+        while True:
+            try:
+                code = proc.wait(timeout=pause)
+            except subprocess.TimeoutExpired:
+                code = None
+            size = count = 0
+            for dirpath, _, filenames in os.walk(cwd):
+                for fn in filenames:
+                    count += 1
+                    try:
+                        size += os.lstat(os.path.join(dirpath, fn)).st_size
+                    except OSError:
+                        pass
+            if size > MAX_EXTRACT_BYTES or count > MAX_EXTRACT_FILES:
+                raise ArchiveLimitError("The archive expands beyond the extraction limit.")
+            on_unpack(size, 0)
+            if code is not None:
+                return code
+            if time.monotonic() > deadline:
+                raise ArchiveLimitError("Archive extraction timed out.")
+            if shutil.disk_usage(cwd).free < DISK_FLOOR_BYTES:
+                raise ArchiveLimitError("Archive extraction stopped because free disk space is low.")
+            pause = min(1.0, pause * 2)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def _extract_zip(archive_path: str, out_dir: str, pwds: List[str],
+                 on_unpack: Callable[[int, int], None] = lambda done, total: None) -> None:
+    root = os.path.realpath(out_dir)
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        wanted = []
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            base = os.path.basename(name).lower()
+            if info.is_dir() or not base.endswith(TEXT_EXTS + ARCHIVE_EXTS):
+                continue
+            if any(p.lower() in NON_CRED_DIRNAMES for p in name.split("/")[:-1]):
+                continue
+            if base not in SYSINFO_FILENAMES and _is_non_cred_filename(base):
+                continue
+            target = os.path.realpath(os.path.join(root, name))
+            if not target.startswith(root + os.sep):
+                logger.warning("Skipped an archive entry that points outside the extraction folder")
+                continue
+            wanted.append((info, target))
+        if len(wanted) > MAX_EXTRACT_FILES or sum(i.file_size for i, _ in wanted) > MAX_EXTRACT_BYTES:
+            raise ArchiveLimitError("The archive expands beyond the extraction limit.")
+        if sum(i.file_size for i, _ in wanted) > shutil.disk_usage(root).free - DISK_FLOOR_BYTES:
+            raise ArchiveLimitError("Not enough free disk space to extract this archive.")
+        total = sum(i.file_size for i, _ in wanted)
+        for pwd in pwds:
+            done = 0
+            pwd_bytes = pwd.encode("utf-8") if pwd else None
+            try:
+                for info, target in wanted:
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    with zf.open(info, pwd=pwd_bytes) as src, open(target, "wb") as dst:
+                        while chunk := src.read(1024 * 1024):
+                            dst.write(chunk)
+                            done += len(chunk)
+                            on_unpack(done, total)
+                return
+            except (RuntimeError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError):
+                continue  # wrong password or damaged entry
+    raise ValueError("The ZIP archive is damaged or requires a different password.")
 
 
 # ---------------------------------------------------------------------------
@@ -2096,68 +2503,30 @@ def _extract_passwords_from_text(text: str) -> List[str]:
     return found
 
 
-def _extract_archive_to_dir(archive_path: str, out_dir: str, password_candidates: Optional[List[str]] = None) -> None:
+def _extract_archive_to_dir(archive_path: str, out_dir: str, password_candidates: Optional[List[str]] = None,
+                            on_unpack: Callable[[int, int], None] = lambda done, total: None) -> None:
+    """Unpacks an archive. `on_unpack(done, total)` receives bytes; total is 0 when it is unknown."""
     if os.path.getsize(archive_path) == 0:
         raise ValueError("The archive is empty (0 bytes).")
-
-    pwds = []
-    for p in (password_candidates or []) + COMMON_ARCHIVE_PASSWORDS:
-        if p not in pwds:
-            pwds.append(p)
-
-    lower = archive_path.lower()
-    if lower.endswith(".zip") and zipfile.is_zipfile(archive_path):
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            infos = [i for i in zf.infolist() if not i.is_dir() and i.file_size <= 25 * 1024 * 1024]
-            probe_info = next((i for i in infos if i.file_size > 0), None)
-            has_pwd_files = any(
-                _is_password_filename(i.filename)
-                for i in infos
-            )
-            for pwd in pwds:
-                try:
-                    pwd_bytes = pwd.encode("utf-8") if pwd else None
-                    if probe_info is not None:
-                        with zf.open(probe_info, pwd=pwd_bytes) as pf:
-                            pf.read(64)
-                    for info in infos:
-                        fn_low = info.filename.lower()
-                        if not fn_low.endswith((".txt", ".log", ".csv", ".zip", ".rar", ".7z")):
-                            continue
-                        base_low = os.path.basename(info.filename).lower()
-                        is_nested_archive = base_low.endswith((".zip", ".rar", ".7z"))
-                        if not is_nested_archive and _is_non_cred_filename(base_low):
-                            continue
-                        if not is_nested_archive and has_pwd_files and (not _is_password_filename(base_low) and base_low not in {"system.txt", "userinformation.txt", "information.txt", "info.txt"}):
-                            continue
-                        safe_rel = os.path.normpath(info.filename).lstrip("\\/")
-                        if ".." in safe_rel.split(os.sep):
-                            continue
-                        parts = [p.lower() for p in safe_rel.split(os.sep)[:-1]]
-                        if any(p in NON_CRED_DIRNAMES for p in parts):
-                            continue
-                        target_path = os.path.join(out_dir, safe_rel)
-                        os.makedirs(os.path.dirname(target_path), exist_ok=True)
-                        with zf.open(info, pwd=pwd_bytes) as src, open(target_path, "wb") as dst:
-                            shutil.copyfileobj(src, dst)
-                    return
-                except Exception:
-                    continue
-        raise ValueError("The ZIP archive is damaged or requires a different password.")
+    pwds = list(dict.fromkeys((password_candidates or []) + COMMON_ARCHIVE_PASSWORDS))
 
     ext = Path(archive_path).suffix.lower()
-    if ext not in (".rar", ".7z"):
-        raise ValueError("The file is not a valid ZIP archive.")
+    if ext == ".zip":
+        if not zipfile.is_zipfile(archive_path):
+            raise ValueError("The file is not a valid ZIP archive.")
+        _extract_zip(archive_path, out_dir, pwds, on_unpack)
+        return
+    if ext not in ARCHIVE_EXTS:
+        raise ValueError("Unsupported archive type.")
 
     seven_zip = shutil.which("7z") or shutil.which("7zz")
     if not seven_zip and os.name == "nt":
         for env_var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
             program_dir = os.environ.get(env_var)
-            if program_dir:
-                candidate = Path(program_dir) / "7-Zip" / "7z.exe"
-                if candidate.is_file():
-                    seven_zip = str(candidate)
-                    break
+            candidate = Path(program_dir or "") / "7-Zip" / "7z.exe"
+            if program_dir and candidate.is_file():
+                seven_zip = str(candidate)
+                break
     bsdtar = shutil.which("bsdtar")
     if not bsdtar and os.name == "nt":
         candidate = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "tar.exe"
@@ -2165,9 +2534,7 @@ def _extract_archive_to_dir(archive_path: str, out_dir: str, password_candidates
             bsdtar = str(candidate)
 
     archive = os.path.abspath(archive_path)
-    commands = []
-    if seven_zip:
-        commands.extend([seven_zip, "x", "-y", f"-p{pwd}", "--", archive] for pwd in pwds)
+    commands = [[seven_zip, "x", "-y", f"-p{pwd}", "--", archive] for pwd in pwds] if seven_zip else []
     if bsdtar:
         commands.append([bsdtar, "-xf", archive])
     if not commands:
@@ -2175,33 +2542,15 @@ def _extract_archive_to_dir(archive_path: str, out_dir: str, password_candidates
 
     for cmd in commands:
         # Failed password attempts can leave partial files. Only keep a successful extraction.
-        with tempfile.TemporaryDirectory(dir=out_dir) as attempt_dir:
+        with tempfile.TemporaryDirectory(dir=out_dir, ignore_cleanup_errors=True) as attempt_dir:
             try:
-                proc = subprocess.run(
-                    cmd, cwd=attempt_dir, stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600,
-                )
+                code = _run_extractor(cmd, attempt_dir, on_unpack)
             except OSError:
                 continue
-            except subprocess.TimeoutExpired:
-                raise ValueError("Archive extraction timed out.") from None
-            if proc.returncode == 0:
+            if code == 0:
                 for entry in Path(attempt_dir).iterdir():
-                    dest = Path(out_dir) / entry.name
-                    if dest.exists():
-                        if dest.is_dir():
-                            shutil.rmtree(dest, ignore_errors=True)
-                        else:
-                            try:
-                                dest.unlink(missing_ok=True)
-                            except Exception:
-                                pass
-                    try:
-                        shutil.move(str(entry), str(dest))
-                    except Exception:
-                        pass
+                    shutil.move(str(entry), str(Path(out_dir) / entry.name))
                 return
-
     raise ValueError(f"Could not unpack the {ext.upper()[1:]} archive. Check its password, integrity, and whether all parts are available.")
 
 
@@ -2216,24 +2565,28 @@ def _handle_unparsed_file(
     settings: Dict[str, Any],
     job_id: Optional[str] = None,
 ) -> Tuple[int, int, int, List[Dict[str, Any]]]:
-    """Queues an unrecognized non-empty text file and optionally invokes Auto-AI Parser."""
+    """Queues an unrecognized non-empty text file and optionally asks MANTIS AI for a parser."""
     if not (content or "").strip() or _is_non_cred_filename(rel_name):
         return 0, 0, 0, parsers
-    qid = queue_unparsed_file(stored_path, rel_name, source_name, content)
+    qid = queue_unparsed_file(stored_path, rel_name, source_name, content, source_type)
     if not qid:
         return 0, 0, 0, parsers
-    if settings.get("auto_ai_parse") and get_mantis_ai_status().get("available"):
+    # `settings` is shared by the whole run, which bounds AI requests per job.
+    attempts = settings.get("_ai_attempts", 0)
+    if settings.get("auto_ai_parse") and attempts < MAX_AI_PARSERS_PER_RUN and get_mantis_ai_status().get("available"):
+        settings["_ai_attempts"] = attempts + 1
         try:
-            gen = ai_generate_parser(
-                "\n".join(content.splitlines()[:35]),
-                hint_family=victim_info.get("stealer_family", ""),
-            )
+            excerpt = "\n".join(content.splitlines()[:35])
+            gen = ai_generate_parser(excerpt, hint_family=victim_info.get("stealer_family", ""))
             if gen.get("match_count", 0) > 0:
                 p_spec = gen["parser"]
+                taken = {p["name"] for p in parsers}
+                name, n = p_spec["name"], 2
+                while name in taken:
+                    name, n = f"{p_spec['name'][:90]} ({n})", n + 1
                 save_parser_and_reparse(
-                    p_spec["name"], p_spec["stealer_family"], p_spec["mode"],
-                    p_spec["pattern"], p_spec.get("explanation", ""), "\n".join(content.splitlines()[:25]),
-                    reparse_queue=False,
+                    name, p_spec["stealer_family"], p_spec["mode"],
+                    p_spec["pattern"], p_spec.get("explanation", ""), excerpt, reparse_queue=False,
                 )
                 parsers = list_parsers()
                 creds2, pname2 = parse_text_with_parsers(content, rel_name, victim_info=victim_info, parsers=parsers)
@@ -2243,15 +2596,15 @@ def _handle_unparsed_file(
                     )
                     conn = connect_db()
                     try:
-                        conn.execute("UPDATE cs_unparsed_queue SET status = 'parsed' WHERE id = ?", (qid,))
-                        conn.commit()
+                        with conn:
+                            _finish_unparsed(conn, "parsed", qid)
                     finally:
                         conn.close()
                     if job_id:
-                        _job_update(job_id, log_msg=f"AI Auto-Parser '{p_spec['name']}' matched {f2} credentials in {rel_name}")
+                        _job_update(job_id, log_msg=f"New parser '{name}' matched {f2} records in {rel_name}")
                     return f2, n2, 0, parsers
         except Exception as exc:
-            logger.debug("Auto-AI parse skipped for %s: %s", rel_name, exc)
+            logger.warning("Automatic parser generation failed for a queued file: %s", exc)
     return 0, 0, 1, parsers
 
 
@@ -2283,8 +2636,9 @@ def _record_uploaded_source(fname: str, files_count: int, creds_found: int, unpa
         conn.close()
 
 
-_STREAM_THRESHOLD_BYTES = 10 * 1024 * 1024
-_STREAM_CHUNK_BYTES = 16 * 1024 * 1024
+_STREAM_THRESHOLD_BYTES = 10 * 1024 * 1024  # larger files are never read whole
+_STREAM_MIN_BYTES = 1024 * 1024
+_STREAM_CHUNK_BYTES = 256 * 1024  # small enough to report progress about once a second
 
 
 def _detect_stream_encoding(head: bytes) -> Tuple[str, int]:
@@ -2304,6 +2658,10 @@ def _decode_stream_bytes(raw: bytes, enc: str) -> str:
     return raw.decode(enc, errors="ignore").replace("\ufeff", "").replace("\x00", "")
 
 
+class _FormatNotDetected(Exception):
+    """The start of a file did not identify its format."""
+
+
 def _ingest_large_text_file_stream(
     tf: str,
     *,
@@ -2314,12 +2672,15 @@ def _ingest_large_text_file_stream(
     parsers: List[Dict[str, Any]],
     settings: Dict[str, Any],
     job_id: Optional[str] = None,
-    single_file_mode: bool = True,
-    base_found: int = 0,
-    base_new: int = 0,
+    on_progress: Callable[[float, int], None] = lambda fraction, found: None,
     force_parser_name: Optional[str] = None,
+    is_ephemeral: bool = False,
 ) -> Tuple[int, int, int, List[Dict[str, Any]]]:
-    """Streams multi-MB / multi-GB text files in 16 MB line-aligned chunks with batched SQLite upserts."""
+    """Streams large text files in line-aligned chunks with batched SQLite upserts.
+
+    `on_progress(fraction, found)` runs after every chunk with the share of bytes parsed.
+    Raises _FormatNotDetected when the first part of a file small enough to read whole matches no parser.
+    """
     ensure_db()
     file_size = os.path.getsize(tf)
     if file_size <= 0:
@@ -2347,8 +2708,10 @@ def _ingest_large_text_file_stream(
     t_start = time.time()
     try:
         start_count = int(conn.execute("SELECT COUNT(*) FROM cs_credentials").fetchone()[0])
+        if not sample_creds and file_size <= _STREAM_THRESHOLD_BYTES:
+            raise _FormatNotDetected()
         if not sample_creds:
-            stored_unparsed = f"upload://{rel_name}" if source_type == "upload" else tf
+            stored_unparsed = f"ephemeral://{rel_name}" if is_ephemeral else tf
             f2, _, unp2, parsers = _handle_unparsed_file(
                 stored_unparsed,
                 rel_name,
@@ -2370,12 +2733,12 @@ def _ingest_large_text_file_stream(
                 end_count = int(conn.execute("SELECT COUNT(*) FROM cs_credentials").fetchone()[0])
                 return f2, max(0, end_count - start_count), 0, parsers
 
-        # Lock onto the winning parser specification so we run ONLY 1 regex per 16 MB chunk
+        # Lock onto the winning parser specification so we run ONLY 1 regex per chunk
         parser_spec = next((p for p in parsers if p.get("name") == pname), None)
         parser_id = int(parser_spec["id"]) if parser_spec else 0
-        is_block_mode = (parser_spec is not None and parser_spec.get("mode") == "block_regex") or (
-            pname == "Order-Agnostic KV Block Fallback"
-        )
+        if pname == ORDER_AGNOSTIC_PARSER:
+            parser_spec = None  # matched by _parse_order_agnostic_blocks, not by the listed regex
+        is_block_mode = pname == ORDER_AGNOSTIC_PARSER or (parser_spec is not None and parser_spec.get("mode") == "block_regex")
         default_fam = vinfo.get("stealer_family") or (parser_spec.get("stealer_family") if parser_spec else "") or "Unknown"
         fallback_dom = _fallback_domain_from_filename(rel_name)
         rules = list_watchlist(conn)
@@ -2384,10 +2747,7 @@ def _ingest_large_text_file_stream(
         if job_id:
             _job_update(
                 job_id,
-                files_processed=0 if single_file_mode else None,
-                files_total=mb_total if single_file_mode else None,
-                current_file=f"{rel_name} (0/{mb_total} MB — 0%)",
-                log_msg=f"Streaming {rel_name} ({mb_total} MB) using parser '{pname}' in 16 MB batches...",
+                log_msg=f"Streaming {rel_name} ({mb_total} MB) using parser '{pname}'...",
             )
 
         with open(tf, "rb") as fb:
@@ -2418,8 +2778,8 @@ def _ingest_large_text_file_stream(
                                 extra_ln += ex
                         buf += extra_ln
                         guard += 1
-                        if not _decode_stream_bytes(extra_ln, enc).strip():
-                            break
+                        if not _decode_stream_bytes(extra_ln, enc).strip(" \t\r\n=-*_~#"):
+                            break  # blank line or separator
 
                 chunk_idx += 1
                 chunk_text = _decode_stream_bytes(buf, enc)
@@ -2432,10 +2792,11 @@ def _ingest_large_text_file_stream(
                         parser_spec["pattern"],
                         parser_spec.get("mode", "block_regex"),
                         default_fam,
-                        max_matches=2_000_000,
                     )["matches"]
                 else:
                     chunk_creds = _parse_order_agnostic_blocks(chunk_text, default_fam)
+                if not chunk_creds:  # the format changed part-way through the file
+                    chunk_creds, _ = parse_text_with_parsers(chunk_text, rel_name, victim_info=vinfo, parsers=parsers, update_match_stats=False)
 
                 if chunk_creds and fallback_dom:
                     fb_dom = fallback_dom.lower()
@@ -2460,17 +2821,9 @@ def _ingest_large_text_file_stream(
                     total_found += f_cnt
 
                 bytes_done = fb.tell()
-                mb_done = min(mb_total, max(1, bytes_done // (1024 * 1024)))
-                pct = min(100, int((bytes_done * 100) / max(1, file_size)))
-                if job_id:
-                    _job_update(
-                        job_id,
-                        files_processed=mb_done if single_file_mode else None,
-                        files_total=mb_total if single_file_mode else None,
-                        current_file=f"{rel_name} ({mb_done}/{mb_total} MB — {pct}%)",
-                        creds_found=base_found + total_found,
-                        log_msg=f"Stream chunk #{chunk_idx}: {mb_done}/{mb_total} MB ({pct}%), {total_found:,} parsed so far" if chunk_idx % 5 == 0 or pct == 100 else None,
-                    )
+                on_progress(min(1.0, bytes_done / file_size), total_found)
+                if job_id and chunk_idx % 20 == 0:
+                    _job_update(job_id, log_msg=f"{rel_name}: {_mb(bytes_done)} of {_mb(file_size)}, {total_found:,} parsed so far")
 
         end_count = int(conn.execute("SELECT COUNT(*) FROM cs_credentials").fetchone()[0])
         total_new = max(0, end_count - start_count)
@@ -2482,16 +2835,26 @@ def _ingest_large_text_file_stream(
         if job_id:
             _job_update(
                 job_id,
-                files_processed=mb_total if single_file_mode else None,
-                files_total=mb_total if single_file_mode else None,
-                creds_found=base_found + total_found,
-                creds_new=base_new + total_new,
                 log_msg=f"Completed streaming {rel_name} ({mb_total} MB): {total_found:,} matches ({total_new:,} new) in {elapsed:.1f}s ({mb_total / elapsed:.1f} MB/s).",
             )
     finally:
         conn.close()
 
     return total_found, total_new, 0, parsers
+
+
+def _file_size(path: str) -> int:
+    """Bytes of evidence in a file. ZIP archives count unpacked, so they weigh what they cost to parse."""
+    if path.lower().endswith(".zip"):
+        try:
+            with zipfile.ZipFile(path) as zf:
+                return sum(i.file_size for i in zf.infolist() if i.filename.lower().endswith(TEXT_EXTS + ARCHIVE_EXTS))
+        except (OSError, ValueError, zipfile.BadZipFile):
+            pass
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
 
 
 def _ingest_directory_files(
@@ -2504,37 +2867,58 @@ def _ingest_directory_files(
     password_hints: Optional[List[str]] = None,
     is_ephemeral: bool = False,
     delete_after_parse: bool = False,
-    on_progress: Optional[Callable[[str, int, int, int], None]] = None,
+    on_progress: Optional[Callable[..., None]] = None,
     force_parser_name: Optional[str] = None,
+    settings: Optional[Dict[str, Any]] = None,
+    depth: int = 0,
 ) -> Dict[str, Any]:
     """Scans local text files and archives and parses credentials into the database."""
     parsers = list_parsers()
-    settings = get_settings()
-    delete_after_parse = bool(delete_after_parse or settings.get("delete_after_parse", False))
-    stats = {"files": 0, "found": 0, "new": 0, "unparsed": 0, "deleted": 0, "archive_errors": []}
+    settings = settings if settings is not None else get_settings()
+    delete_after_parse = bool(delete_after_parse or settings.get("delete_after_parse", False)) and not is_ephemeral
+    stats: Dict[str, Any] = {"files": 0, "found": 0, "new": 0, "unparsed": 0, "deleted": 0, "errors": []}
     text_files: List[str] = []
     archive_files: List[str] = []
+    victim_dirs: Dict[str, Dict[str, str]] = {}
     processed = 0
 
-    def report_progress(activity: str, found: int = 0, new: int = 0, unparsed: int = 0) -> None:
-        found += stats["found"]
-        new += stats["new"]
-        unparsed += stats["unparsed"]
+    if job_id and on_progress is None:
+        on_progress = _JobProgress(job_id)
+    # Progress is measured in bytes of evidence, so one large file advances the bar as it is read.
+    total_bytes = done_bytes = 0
+
+    def report_progress(fraction: Optional[float], stage: str, name: str, detail: str = "", *,
+                        size: int = 0, found: int = 0, new: int = 0, unparsed: int = 0) -> None:
+        """`fraction` is the finished share of the current item, which is `size` bytes."""
+        if on_progress is None:
+            return
+        overall = None if fraction is None else (done_bytes + fraction * size) / max(1, total_bytes)
+        extra = {"files_processed": processed} if job_id else {}
+        on_progress(overall, stage, name, detail, creds_found=stats["found"] + found,
+                    creds_new=stats["new"] + new, unparsed_files=stats["unparsed"] + unparsed, **extra)
+
+    def record_error(message: str) -> None:
+        stats["errors"].append(message)
         if job_id:
-            _job_update(
-                job_id, files_processed=processed, current_file=activity,
-                creds_found=found, creds_new=new, unparsed_files=unparsed,
-            )
-        if on_progress:
-            on_progress(activity, found, new, unparsed)
+            _job_update(job_id, log_msg=message)
+
+    def delete_original(path: str, name: str) -> None:
+        try:
+            os.remove(path)
+            stats["deleted"] += 1
+            if job_id:
+                _job_update(job_id, log_msg=f"Deleted after parsing: {name}")
+        except OSError as exc:
+            logger.warning("Could not delete a parsed evidence file: %s", exc)
 
     if os.path.isfile(root_dir):
         low = root_dir.lower()
-        if low.endswith((".zip", ".rar", ".7z")):
+        if low.endswith(ARCHIVE_EXTS):
             archive_files.append(root_dir)
-        elif low.endswith((".txt", ".log", ".csv")):
+        elif low.endswith(TEXT_EXTS):
             text_files.append(root_dir)
     else:
+        candidates = []
         for dirpath, dirnames, filenames in os.walk(root_dir):
             # Prune non-cred directories from traversal in-place (autofills, cookies, discord, steam, etc.)
             dirnames[:] = [d for d in dirnames if d.lower() not in NON_CRED_DIRNAMES]
@@ -2543,210 +2927,214 @@ def _ingest_directory_files(
                 low = fn.lower()
                 if is_ephemeral and os.path.islink(full):
                     continue
-                if _is_non_cred_filename(low):
+                if low in SYSINFO_FILENAMES:
+                    try:
+                        victim_dirs[dirpath] = parse_victim_system_info(_read_text_file(full, max_bytes=200_000), low)
+                    except OSError:
+                        pass
+                elif _is_non_cred_filename(low):
                     continue
-                if low.endswith((".txt", ".log", ".csv")):
-                    text_files.append(full)
-                elif low.endswith((".zip", ".rar", ".7z")):
+                elif low.endswith(TEXT_EXTS):
+                    candidates.append(os.path.relpath(full, root_dir))
+                elif low.endswith(ARCHIVE_EXTS):
                     archive_files.append(full)
             if not recursive:
                 break
+        text_files = [os.path.join(root_dir, n) for n in _select_credential_files(candidates)]
 
-    # Collect per-directory victim telemetry first from System.txt / UserInformation.txt across ALL text files
-    dir_victim_map: Dict[str, Dict[str, str]] = {}
-    for tf in text_files:
-        bn = os.path.basename(tf).lower()
-        if bn in ("system.txt", "userinformation.txt", "information.txt", "info.txt"):
-            try:
-                dir_victim_map[os.path.dirname(tf)] = parse_victim_system_info(_read_text_file(tf, max_bytes=200_000), bn)
-            except Exception:
-                pass
-
-    # If the directory tree contains specific Passwords.txt / All Passwords.txt files (e.g. extracted RedLine/Meta/Vidar bots),
-    # prioritize and parse ONLY those credential files, discarding extraneous non-credential text files.
-    cred_named_files = [
-        tf for tf in text_files
-        if _is_password_filename(tf)
-    ]
-    if cred_named_files:
-        text_files = cred_named_files
+    def victim_info_for(path: str) -> Dict[str, str]:
+        """Telemetry from the nearest System.txt at or above the file."""
+        folder = os.path.dirname(path)
+        while True:
+            if folder in victim_dirs:
+                return dict(victim_dirs[folder])
+            parent = os.path.dirname(folder)
+            if folder == root_dir or parent == folder:
+                return {}
+            folder = parent
 
     total_items = len(text_files) + len(archive_files)
+    sizes = {path: _file_size(path) for path in text_files + archive_files}
+    total_bytes = sum(sizes.values())
     if job_id:
         _job_update(job_id, files_total=total_items, log_msg=f"Discovered {len(text_files)} text files and {len(archive_files)} archives in {source_name}")
 
-    streamed_single_large = False
-    next_progress_at = 0.0
     for index, tf in enumerate(text_files):
         rel_name = os.path.basename(tf)
-        if (job_id or on_progress) and time.monotonic() >= next_progress_at:
-            report_progress(f"Parsing log {index + 1:,} of {len(text_files):,} ({rel_name})")
-            next_progress_at = time.monotonic() + 1.0
+        position = f"file {index + 1:,} of {total_items:,}" if total_items > 1 else ""
+        if index:
+            done_bytes += sizes[text_files[index - 1]]
+        report_progress(0, STAGE_PARSE, rel_name, position)
         processed += 1
         stats["files"] += 1
-        if _is_non_cred_filename(rel_name):
-            continue
         try:
-            fsize = os.path.getsize(tf)
-        except Exception:
-            continue
-        if fsize == 0:
-            continue
+            fsize = sizes[tf]
+            if fsize == 0:
+                continue
+            vinfo = victim_info_for(tf)
+            streamed = fsize > _STREAM_MIN_BYTES
+            if streamed:
+                def report_stream(fraction: float, found: int, name=rel_name, size=fsize, position=position) -> None:
+                    read = f"{_mb(fraction * size)} of {_mb(size)}"
+                    report_progress(fraction, STAGE_PARSE, name, f"{position} · {read}" if position else read, size=size, found=found)
 
-        parent_vinfo = dict(dir_victim_map.get(os.path.dirname(tf), {}))
-        if fsize > _STREAM_THRESHOLD_BYTES:
-            single_mode = (total_items == 1)
-            if single_mode:
-                streamed_single_large = True
-            f_s, n_s, u_s, parsers = _ingest_large_text_file_stream(
-                tf,
-                source_type=source_type,
-                source_name=source_name,
-                rel_name=rel_name,
-                victim_info=parent_vinfo,
-                parsers=parsers,
-                settings=settings,
-                job_id=job_id,
-                single_file_mode=single_mode,
-                base_found=stats["found"],
-                base_new=stats["new"],
-                force_parser_name=force_parser_name,
-            )
-            stats["found"] += f_s
-            stats["new"] += n_s
-            stats["unparsed"] += u_s
-            if delete_after_parse and not is_ephemeral and os.path.isfile(tf):
                 try:
-                    os.remove(tf)
-                    stats["deleted"] += 1
-                    if job_id:
-                        _job_update(job_id, log_msg=f"Deleted parsed large text file: {rel_name}")
-                except Exception as exc:
-                    logger.warning("Could not delete %s: %s", tf, exc)
+                    found, new, unparsed, parsers = _ingest_large_text_file_stream(
+                        tf,
+                        source_type=source_type,
+                        source_name=source_name,
+                        rel_name=rel_name,
+                        victim_info=vinfo,
+                        parsers=parsers,
+                        settings=settings,
+                        job_id=job_id,
+                        on_progress=report_stream,
+                        force_parser_name=force_parser_name,
+                        is_ephemeral=is_ephemeral,
+                    )
+                except _FormatNotDetected:
+                    streamed = False
+            if not streamed:
+                content = _read_text_file(tf, max_bytes=_STREAM_THRESHOLD_BYTES)
+                if not vinfo.get("stealer_family"):
+                    vinfo["stealer_family"] = detect_stealer_family(tf, content, "")
+                creds, pname = parse_text_with_parsers(content, rel_name, victim_info=vinfo, parsers=parsers, force_parser_name=force_parser_name)
+                if creds:
+                    found, new = _upsert_credentials_accurate(creds, source_type, source_name, rel_name, pname, victim_info=vinfo)
+                    unparsed = 0
+                else:
+                    found, new, unparsed, parsers = _handle_unparsed_file(
+                        f"ephemeral://{rel_name}" if is_ephemeral else tf,
+                        rel_name, source_type, source_name, content, vinfo, parsers, settings, job_id=job_id,
+                    )
+        except (OSError, sqlite3.Error, RuntimeError) as exc:
+            logger.warning("Evidence file could not be processed: %s", exc)
+            record_error(f"{rel_name}: could not be processed ({type(exc).__name__})")
             continue
-
-        try:
-            content = _read_text_file(tf, max_bytes=_STREAM_THRESHOLD_BYTES)
-        except Exception:
-            continue
-
-        if not parent_vinfo.get("stealer_family"):
-            parent_vinfo["stealer_family"] = detect_stealer_family(tf, content, "")
-
-        creds, pname = parse_text_with_parsers(content, rel_name, victim_info=parent_vinfo, parsers=parsers, force_parser_name=force_parser_name)
-        if creds:
-            found_c, new_c = _upsert_credentials_accurate(
-                creds, source_type, source_name, rel_name, pname, victim_info=parent_vinfo
-            )
-            stats["found"] += found_c
-            stats["new"] += new_c
-            if delete_after_parse and not is_ephemeral and os.path.isfile(tf):
-                try:
-                    os.remove(tf)
-                    stats["deleted"] += 1
-                    if job_id:
-                        _job_update(job_id, log_msg=f"Deleted parsed text file: {rel_name}")
-                except Exception as exc:
-                    logger.warning("Could not delete %s: %s", tf, exc)
-        else:
-            stored_path = "" if is_ephemeral else tf
-            f2, n2, unp2, parsers = _handle_unparsed_file(
-                stored_path or f"ephemeral://{rel_name}",
-                rel_name,
-                source_type,
-                source_name,
-                content,
-                parent_vinfo,
-                parsers,
-                settings,
-                job_id=job_id,
-            )
-            stats["found"] += f2
-            stats["new"] += n2
-            stats["unparsed"] += unp2
-            if delete_after_parse and not is_ephemeral and f2 > 0 and os.path.isfile(tf):
-                try:
-                    os.remove(tf)
-                    stats["deleted"] += 1
-                    if job_id:
-                        _job_update(job_id, log_msg=f"Deleted parsed text file: {rel_name}")
-                except Exception as exc:
-                    logger.warning("Could not delete %s: %s", tf, exc)
+        stats["found"] += found
+        stats["new"] += new
+        stats["unparsed"] += unparsed
+        # Never delete evidence that produced nothing or is waiting for a parser.
+        if delete_after_parse and found and not unparsed:
+            delete_original(tf, rel_name)
 
     # Process archives via temporary directory
+    if text_files:
+        done_bytes += sizes[text_files[-1]]
     for af in archive_files:
         stats["files"] += 1
         aname = os.path.basename(af)
+        asize = sizes[af]
 
-        def report_archive(activity: str, found: int, new: int, unparsed: int) -> None:
-            report_progress(f"{aname} — {activity}", found, new, unparsed)
+        # `name` is the file inside the archive.
+        def report_archive(fraction, stage, name, detail="", creds_found=0, creds_new=0, unparsed_files=0, aname=aname, asize=asize) -> None:
+            report_progress(fraction, stage, name, " · ".join(p for p in (f"in {aname}", detail) if p),
+                            size=asize, found=creds_found, new=creds_new, unparsed=unparsed_files)
 
-        report_progress(f"Extracting {aname}")
+        def report_unpack(done: int, total: int, aname=aname) -> None:
+            detail = f"{done * 100 // total}% unpacked, {_mb(done)} of {_mb(total)}" if total else f"{_mb(done)} unpacked"
+            report_progress(None, STAGE_EXTRACT, aname, detail)
+
+        report_progress(None, STAGE_EXTRACT, aname)
         tmp_ext = tempfile.mkdtemp(prefix="cs_archive_")
         try:
-            try:
-                _extract_archive_to_dir(af, tmp_ext, password_candidates=password_hints)
-            except (ValueError, OSError, zipfile.BadZipFile) as exc:
-                error = f"{aname}: {exc}"
-                stats["archive_errors"].append(error)
-                if job_id:
-                    _job_update(job_id, log_msg=error)
-                continue
-            report_progress(f"{aname} — Finding logs")
-            sub_stats = _ingest_directory_files(
+            if depth >= MAX_ARCHIVE_DEPTH:
+                raise ArchiveLimitError(f"archives nested more than {MAX_ARCHIVE_DEPTH} levels deep are not opened")
+            _extract_archive_to_dir(af, tmp_ext, password_candidates=password_hints, on_unpack=report_unpack)
+            sub = _ingest_directory_files(
                 tmp_ext,
                 source_type=source_type,
                 source_name=f"{source_name} / {aname}",
-                recursive=True,
                 password_hints=password_hints,
-                job_id=None,
                 is_ephemeral=True,
-                delete_after_parse=False,
-                on_progress=report_archive if job_id or on_progress else None,
+                on_progress=report_archive if on_progress else None,
+                force_parser_name=force_parser_name,
+                settings=settings,
+                depth=depth + 1,
             )
-            stats["files"] += sub_stats["files"]
-            stats["found"] += sub_stats["found"]
-            stats["new"] += sub_stats["new"]
-            stats["unparsed"] += sub_stats["unparsed"]
-            stats["archive_errors"].extend(sub_stats["archive_errors"])
-            if delete_after_parse and not is_ephemeral and os.path.isfile(af):
-                try:
-                    os.remove(af)
-                    stats["deleted"] += 1
-                    if job_id:
-                        _job_update(job_id, log_msg=f"Deleted parsed archive: {aname}")
-                except Exception as exc:
-                    logger.warning("Could not delete %s: %s", af, exc)
+            for key in ("files", "found", "new", "unparsed"):
+                stats[key] += sub[key]
+            for message in sub["errors"]:
+                record_error(f"{aname} / {message}")
+            if delete_after_parse and sub["found"] and not sub["unparsed"] and not sub["errors"]:
+                delete_original(af, aname)
+        except (ValueError, OSError, zipfile.BadZipFile) as exc:
+            record_error(f"{aname}: {exc}")
         finally:
             shutil.rmtree(tmp_ext, ignore_errors=True)
             processed += 1
+            done_bytes += asize
             if job_id:
                 _job_update(
                     job_id, files_processed=processed, creds_found=stats["found"],
                     creds_new=stats["new"], unparsed_files=stats["unparsed"],
                 )
 
-    # Prune any empty directories left after file deletion
-    if delete_after_parse and not is_ephemeral and os.path.isdir(root_dir):
-        for dirpath, dirnames, filenames in os.walk(root_dir, topdown=False):
+    # Prune folders this run emptied
+    if stats["deleted"] and os.path.isdir(root_dir):
+        for dirpath, _, _ in os.walk(root_dir, topdown=False):
             if dirpath != root_dir:
                 try:
-                    if not os.listdir(dirpath):
-                        os.rmdir(dirpath)
-                except Exception:
+                    os.rmdir(dirpath)  # only succeeds when empty
+                except OSError:
                     pass
 
     if job_id:
-        del_note = f", {stats['deleted']} deleted after parse" if stats.get("deleted", 0) > 0 else ""
+        del_note = f", {stats['deleted']} deleted after parsing" if stats["deleted"] else ""
         _job_update(
             job_id,
-            files_processed=None if streamed_single_large else total_items,
+            files_processed=total_items,
             creds_found=stats["found"],
             creds_new=stats["new"],
             unparsed_files=stats["unparsed"],
             log_msg=f"Scan finished: {stats['files']} files{del_note}, {stats['found']} parsed ({stats['new']} new).",
         )
     return stats
+
+
+def _is_upload_record(source: Dict[str, Any]) -> bool:
+    return str(source.get("folder_path") or "").startswith("upload://")
+
+
+def _claim_local_source(source_id: int) -> bool:
+    conn = connect_db()
+    try:
+        with conn:
+            return conn.execute(
+                "UPDATE cs_sources_local SET status = 'scanning' WHERE id = ? AND status != 'scanning'", (int(source_id),)
+            ).rowcount > 0
+    finally:
+        conn.close()
+
+
+def _scan_local_source(src: Dict[str, Any], job_id: str, settings: Dict[str, Any], *, delete_after_parse: bool,
+                       parser_name: Optional[str] = None) -> Dict[str, Any]:
+    """Scans one claimed source and records the outcome on it."""
+    status, stats = "error", None
+    try:
+        if not os.path.exists(src["folder_path"]):
+            raise ValueError(f"{src['label']}: the folder or file is not available")
+        stats = _ingest_directory_files(
+            src["folder_path"], source_type="local", source_name=src["label"] or src["folder_path"],
+            recursive=bool(src.get("recursive", 1)), job_id=job_id, delete_after_parse=delete_after_parse,
+            force_parser_name=parser_name, settings=settings,
+        )
+        status = "error" if _job_outcome(stats)[0] == "failed" else "ready"
+        return stats
+    finally:
+        conn = connect_db()
+        try:
+            with conn:
+                if stats is None:
+                    conn.execute("UPDATE cs_sources_local SET status = ? WHERE id = ?", (status, src["id"]))
+                else:
+                    conn.execute(
+                        """UPDATE cs_sources_local SET status = ?, last_scanned_at = ?, files_scanned = ?,
+                                  total_creds = total_creds + ? WHERE id = ?""",
+                        (status, now_iso(), stats["files"], stats["new"], src["id"]),
+                    )
+        finally:
+            conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -2854,88 +3242,53 @@ def add_and_scan_local_folder(
     parser_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     ensure_db()
-    clean_path = os.path.normpath((folder_path or "").strip().strip('"'))
-    if not clean_path or not os.path.exists(clean_path):
+    raw_path = (folder_path or "").strip().strip('"')
+    if not raw_path:
+        raise ValueError("Enter a folder or file path.")
+    clean_path = os.path.normpath(raw_path)
+    if not os.path.exists(clean_path):
         raise ValueError(f"Path does not exist: {clean_path}")
+    if os.path.isfile(clean_path) and not clean_path.lower().endswith(TEXT_EXTS + ARCHIVE_EXTS):
+        raise ValueError(f"Unsupported file type. Use {', '.join(TEXT_EXTS + ARCHIVE_EXTS)}.")
 
     clean_label = (label or os.path.basename(clean_path) or clean_path)[:120]
     conn = connect_db()
-    ts = now_iso()
     try:
-        conn.execute(
-            """
-            INSERT INTO cs_sources_local(folder_path, label, recursive, auto_weekly, delete_after_parse, status, created_at)
-            VALUES(?, ?, ?, ?, ?, 'scanning', ?)
-            ON CONFLICT(folder_path) DO UPDATE SET
-                label = excluded.label,
-                recursive = excluded.recursive,
-                auto_weekly = excluded.auto_weekly,
-                delete_after_parse = excluded.delete_after_parse,
-                status = 'scanning'
-            """,
-            (clean_path, clean_label, 1 if recursive else 0, 1 if auto_weekly else 0, 1 if delete_after_parse else 0, ts),
-        )
-        conn.commit()
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO cs_sources_local(folder_path, label, recursive, auto_weekly, delete_after_parse, status, created_at)
+                VALUES(?, ?, ?, ?, ?, 'ready', ?)
+                ON CONFLICT(folder_path) DO UPDATE SET
+                    label = excluded.label,
+                    recursive = excluded.recursive,
+                    auto_weekly = excluded.auto_weekly,
+                    delete_after_parse = excluded.delete_after_parse
+                """,
+                (clean_path, clean_label, int(bool(recursive)), int(bool(auto_weekly)), int(bool(delete_after_parse)), now_iso()),
+            )
         src_row = dict(conn.execute("SELECT * FROM cs_sources_local WHERE folder_path = ?", (clean_path,)).fetchone())
     finally:
         conn.close()
+    if not _claim_local_source(src_row["id"]):
+        raise DuplicateError("This source is already being scanned.")
+    src_row["status"] = "scanning"
 
     job_id = _job_create("local_folder", clean_label)
 
-    def _run():
+    def _run() -> None:
         try:
-            stats = _ingest_directory_files(
-                clean_path,
-                source_type="local",
-                source_name=clean_label,
-                recursive=recursive,
-                job_id=job_id,
-                is_ephemeral=False,
-                delete_after_parse=delete_after_parse,
-                force_parser_name=parser_name,
-            )
-            if stats["archive_errors"] and os.path.isfile(clean_path) and stats["files"] == 1:
-                raise ValueError(stats["archive_errors"][0])
-            c2 = connect_db()
-            try:
-                c2.execute(
-                    """
-                    UPDATE cs_sources_local SET
-                        status = 'ready',
-                        last_scanned_at = ?,
-                        files_scanned = ?,
-                        total_creds = total_creds + ?
-                    WHERE id = ?
-                    """,
-                    (now_iso(), stats["files"], stats["new"], src_row["id"]),
-                )
-                c2.commit()
-            finally:
-                c2.close()
-            del_note = f" ({stats['deleted']} deleted after parse)" if stats.get("deleted", 0) > 0 else ""
-            _job_update(
-                job_id,
-                status="completed",
-                creds_found=stats["found"],
-                creds_new=stats["new"],
-                unparsed_files=stats["unparsed"],
-                log_msg=f"Completed scan: {stats['files']} files{del_note}, {stats['found']} parsed ({stats['new']} new), {stats['unparsed']} unrecognized.",
-            )
+            stats = _scan_local_source(src_row, job_id, get_settings(), delete_after_parse=delete_after_parse, parser_name=parser_name)
+            status, message = _job_outcome(stats)
+            _job_update(job_id, status=status, error_msg=message)
         except Exception as exc:
-            logger.exception("Local folder scan failed")
-            c2 = connect_db()
-            try:
-                c2.execute("UPDATE cs_sources_local SET status = 'error' WHERE id = ?", (src_row["id"],))
-                c2.commit()
-            finally:
-                c2.close()
+            logger.exception("Local evidence scan failed")
             _job_update(job_id, status="failed", error_msg=str(exc), log_msg=f"Scan failed: {exc}")
 
     if background:
         threading.Thread(target=_run, daemon=True, name=f"cs-local-{job_id}").start()
     else:
         _run()
-
     return {"source": src_row, "job_id": job_id}
 
 
@@ -2952,16 +3305,17 @@ def scan_local_source_by_id(
     finally:
         conn.close()
     if not row:
-        raise ValueError("Local folder source not found.")
-    row_dict = dict(row)
-    del_opt = bool(row_dict.get("delete_after_parse", 0)) if delete_after_parse is None else bool(delete_after_parse)
+        raise LookupError("Local folder source not found.")
+    src = dict(row)
+    if _is_upload_record(src):
+        raise ValueError("Uploaded evidence is not kept on disk. Upload the file again to rescan it.")
     return add_and_scan_local_folder(
-        row_dict["folder_path"],
-        row_dict["label"],
-        bool(row_dict.get("recursive", 1)),
-        bool(row_dict.get("auto_weekly", 1)),
+        src["folder_path"],
+        src["label"],
+        bool(src.get("recursive", 1)),
+        bool(src.get("auto_weekly", 1)),
         background=background,
-        delete_after_parse=del_opt,
+        delete_after_parse=bool(src.get("delete_after_parse", 0)) if delete_after_parse is None else bool(delete_after_parse),
         parser_name=parser_name,
     )
 
@@ -2981,123 +3335,106 @@ def ingest_staged_files(
     staged_files: List[Tuple[str, str]],
     source_label: str = "Browser Upload",
     parser_name: Optional[str] = None,
+    job_id: str = "",
 ) -> Dict[str, Any]:
     """Ingests files uploaded directly from the browser (already saved into a temp dir)."""
-    job_id = _job_create("upload", source_label, files_total=len(staged_files))
-    total_found = 0
-    total_new = 0
-    total_unparsed = 0
-    files_processed = 0
+    job_id = _job_create("upload", source_label, files_total=len(staged_files), job_id=job_id)
+    progress = _JobProgress(job_id)
+    sizes = [_file_size(path) for _, path in staged_files]
+    total_bytes = max(1, sum(sizes))
+    totals: Dict[str, Any] = {"files": 0, "found": 0, "new": 0, "unparsed": 0, "errors": []}
     file_summaries: List[Dict[str, Any]] = []
-    failed_archives = 0
-    parsers = list_parsers()
-    settings = get_settings()
-
+    settings = {**get_settings(), "delete_after_parse": False}
     try:
-        for idx, (fname, fpath) in enumerate(staged_files, 1):
-            _job_update(job_id, files_processed=idx, current_file=fname)
-            files_processed += 1
-            low = fname.lower()
-            if low.endswith((".zip", ".rar", ".7z")):
+        for idx, (fname, fpath) in enumerate(staged_files):
+            _job_update(job_id, files_processed=idx, current_file=fname, stage_detail="")
+            before = sum(sizes[:idx])
+            if not fname.lower().endswith(TEXT_EXTS + ARCHIVE_EXTS):
+                stats: Dict[str, Any] = {"files": 1, "found": 0, "new": 0, "unparsed": 0, "errors": [f"{fname}: unsupported file type"]}
+            else:
+                def on_progress(fraction, stage, name, detail="", creds_found=0, creds_new=0, unparsed_files=0, before=before, size=sizes[idx]) -> None:
+                    overall = None if fraction is None else (before + fraction * size) / total_bytes
+                    progress(overall, stage, name, detail, creds_found=totals["found"] + creds_found,
+                             creds_new=totals["new"] + creds_new, unparsed_files=totals["unparsed"] + unparsed_files)
+
                 stats = _ingest_directory_files(
-                    fpath,
-                    source_type="upload",
-                    source_name=fname,
-                    is_ephemeral=True,
-                    force_parser_name=parser_name,
+                    fpath, source_type="upload", source_name=fname, is_ephemeral=True,
+                    force_parser_name=parser_name, settings=settings, on_progress=on_progress,
                 )
-                total_found += stats["found"]
-                total_new += stats["new"]
-                total_unparsed += stats["unparsed"]
-                if not stats["archive_errors"] or stats["files"] > 1:
+                if _job_outcome(stats)[0] != "failed":
                     _record_uploaded_source(fname, stats["files"], stats["found"], stats["unparsed"])
-                else:
-                    failed_archives += 1
-                for error in stats["archive_errors"]:
-                    _job_update(job_id, log_msg=error)
-                file_summaries.append({
-                    "file_name": fname,
-                    "creds_found": stats["found"],
-                    "creds_new": stats["new"],
-                    "unparsed": stats["unparsed"],
-                    "archive_errors": stats["archive_errors"],
-                })
-            elif low.endswith((".txt", ".log", ".csv")):
-                fsize = os.path.getsize(fpath) if os.path.exists(fpath) else 0
-                f_c = 0
-                n_c = 0
-                u_c = 0
-                pname = ""
-                if fsize > _STREAM_THRESHOLD_BYTES:
-                    f_c, n_c, u_c, parsers = _ingest_large_text_file_stream(
-                        fpath,
-                        source_type="upload",
-                        source_name=fname,
-                        rel_name=fname,
-                        victim_info={},
-                        parsers=parsers,
-                        settings=settings,
-                        job_id=job_id,
-                        single_file_mode=(len(staged_files) == 1),
-                        base_found=total_found,
-                        base_new=total_new,
-                        force_parser_name=parser_name,
-                    )
-                    pname = "streamed"
-                else:
-                    content = _read_text_file(fpath, max_bytes=_STREAM_THRESHOLD_BYTES)
-                    vinfo = parse_victim_system_info(content, fname)
-                    creds, pname = parse_text_with_parsers(
-                        content, fname, victim_info=vinfo, parsers=parsers, force_parser_name=parser_name
-                    )
-                    if creds:
-                        f_c, n_c = _upsert_credentials_accurate(
-                            creds, "upload", fname, fname, pname, victim_info=vinfo
-                        )
-                    elif content.strip():
-                        f_c, n_c, u_c, parsers = _handle_unparsed_file(
-                            f"upload://{fname}",
-                            fname,
-                            "upload",
-                            fname,
-                            content,
-                            vinfo,
-                            parsers,
-                            settings,
-                            job_id=job_id,
-                        )
-                total_found += f_c
-                total_new += n_c
-                total_unparsed += u_c
-                _record_uploaded_source(fname, 1, f_c, u_c)
-                file_summaries.append({
-                    "file_name": fname,
-                    "creds_found": f_c,
-                    "creds_new": n_c,
-                    "unparsed": u_c,
-                    "parser": pname if f_c else "",
-                })
-        all_failed = failed_archives > 0 and failed_archives == files_processed
+            for key in ("files", "found", "new", "unparsed"):
+                totals[key] += stats[key]
+            totals["errors"] += stats["errors"]
+            for error in stats["errors"]:
+                _job_update(job_id, log_msg=error)
+            file_summaries.append({
+                "file_name": fname,
+                "creds_found": stats["found"],
+                "creds_new": stats["new"],
+                "unparsed": stats["unparsed"],
+                "archive_errors": stats["errors"],
+            })
+        status, message = _job_outcome(totals)
         _job_update(
-            job_id,
-            status="failed" if all_failed else "completed",
-            error_msg="Could not unpack any uploaded archive." if all_failed else None,
-            creds_found=total_found,
-            creds_new=total_new,
-            unparsed_files=total_unparsed,
-            log_msg=f"Upload finished: {total_found} credentials parsed ({total_new} new), {total_unparsed} queued for AI Parser.",
+            job_id, status=status, error_msg=message, files_processed=len(staged_files), current_file="",
+            creds_found=totals["found"], creds_new=totals["new"], unparsed_files=totals["unparsed"],
+            log_msg=f"Import finished: {totals['found']} records parsed ({totals['new']} new), {totals['unparsed']} files not recognized.",
         )
+    except ImportCancelled:
+        job = get_job(job_id) or {}
+        totals["found"], totals["new"] = job.get("creds_found", 0), job.get("creds_new", 0)
+        status, message = "cancelled", "Import cancelled. Records parsed before the cancellation were kept."
+        _job_update(job_id, status=status, error_msg=message, log_msg=message)
     except Exception as exc:
-        _job_update(job_id, status="failed", error_msg=str(exc))
+        logger.exception("Evidence upload failed")
+        status, message = "failed", f"The import stopped unexpectedly ({type(exc).__name__})."
+        _job_update(job_id, status=status, error_msg=message, log_msg=message)
+    finally:
+        _cancel_requests.discard(job_id)
 
     return {
         "job_id": job_id,
-        "files_processed": files_processed,
-        "creds_found": total_found,
-        "creds_new": total_new,
-        "unparsed_files": total_unparsed,
+        "status": status,
+        "error": message,
+        "files_processed": len(file_summaries),
+        "creds_found": totals["found"],
+        "creds_new": totals["new"],
+        "unparsed_files": totals["unparsed"],
         "file_summaries": file_summaries,
     }
+
+
+def _eligible_sources(scheduled: bool) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(local, telegram) sources a full synchronization would process."""
+    local = [s for s in list_local_sources() if not _is_upload_record(s) and (s.get("auto_weekly", 1) or not scheduled)]
+    return local, list_tg_sources()
+
+
+def _claim_tg_source(channel_id: int) -> bool:
+    conn = connect_db()
+    try:
+        with conn:
+            return conn.execute(
+                "UPDATE cs_sources_tg SET status='syncing' WHERE id=? AND status NOT IN ('syncing', 'stopping')", (int(channel_id),)
+            ).rowcount > 0
+    finally:
+        conn.close()
+
+
+def _run_tg_sync(channel: Dict[str, Any], job_id: str) -> Dict[str, Any]:
+    """Runs a claimed channel sync. A failure is stored on the channel so it never stays 'syncing'."""
+    try:
+        return asyncio.run(_sync_tg_channel_coro(channel, job_id))
+    except Exception as exc:
+        message = str(getattr(exc, "detail", exc))
+        conn = connect_db()
+        try:
+            with conn:
+                conn.execute("UPDATE cs_sources_tg SET status = 'error', last_error = ? WHERE id = ?", (message[:400], channel["id"]))
+        finally:
+            conn.close()
+        raise RuntimeError(message) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -3200,6 +3537,7 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
     settings = get_settings()
     max_bytes = int(settings.get("max_archive_mb", 250)) * 1024 * 1024
     ephemeral = bool(settings.get("ephemeral_delete_archives", True))
+    run_settings = {**settings, "delete_after_parse": False}
 
     client = TelegramClient(StringSession(session_str), api_id, api_hash)
     await client.connect()
@@ -3207,11 +3545,10 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
              "skipped": 0, "remaining": 0, "last_id": int(channel_row.get("last_message_id") or 0),
              "status": "ready"}
     skip_reasons = {"extension not allowed": 0, "exceeds max_archive_mb": 0,
-                    "link fetch failed": 0, "disk floor": 0}
+                    "external link": 0, "disk floor": 0}
     saved_files = saved_new = 0
     stop_reason = ""
-    tmp_stage = tempfile.mkdtemp(prefix=f"cs_tg_{channel_row['username']}_")
-    preserve_stage = False
+    tmp_stage = tempfile.mkdtemp(prefix="cs_tg_")
     chan_title = channel_row.get("title") or channel_row["username"]
     entity = None
 
@@ -3249,13 +3586,12 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
         mode = channel_row.get("download_mode", "all")
         message_limit = int(channel_row.get("max_messages") or 0)
         file_limit = int(settings.get("max_files_per_sync", 200))
-        extra = tuple(settings.get("extra_extensions", []))
         allowed_ext = (
-            (".txt", ".log", ".csv") if mode == "txt"
-            else (".zip", ".rar", ".7z") if mode == "archives"
-            else (".txt", ".log", ".csv", ".zip", ".rar", ".7z") + extra
+            TEXT_EXTS if mode == "txt"
+            else ARCHIVE_EXTS if mode == "archives"
+            else TEXT_EXTS + ARCHIVE_EXTS  # only what the importer can read
         )
-        _job_update(job_id, files_total=message_limit, log_msg=f"Reading @{channel_row['username']} from message {stats['last_id'] + 1} onward")
+        _job_update(job_id, stage="Reading messages", progress=None, log_msg=f"Reading @{channel_row['username']} from message {stats['last_id'] + 1} onward")
 
         while True:
             if should_stop():
@@ -3264,7 +3600,6 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
             if shutil.disk_usage(tempfile.gettempdir()).free < DISK_FLOOR_BYTES:
                 stop_reason = "Free disk space is below the 2 GiB safety floor"
                 skip_reasons["disk floor"] += 1
-                preserve_stage = True
                 break
             if stats["files"] >= file_limit:
                 stop_reason = f"Stopped after {stats['files']} files"
@@ -3286,7 +3621,8 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
                     if msg.id <= stats["last_id"]:
                         continue
                     # Message progress moves even for text-only or skipped attachments.
-                    _job_update(job_id, files_processed=stats["messages"] + 1, current_file="")
+                    _job_update(job_id, files_processed=stats["messages"] + 1, current_file="",
+                                stage_detail=f"{stats['messages'] + 1:,} messages read")
                     text = msg.message or ""
                     pwd_hints = _extract_passwords_from_text(text)
                     if text and len(text) > 20:
@@ -3307,8 +3643,10 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
                         _job_update(job_id, files_downloaded=stats["files"], current_file="")
                         s = _ingest_directory_files(
                             path, source_type="telegram", source_name=f"@{channel_row['username']}",
-                            recursive=True, job_id=None, password_hints=pwd_hints, is_ephemeral=ephemeral,
+                            password_hints=pwd_hints, is_ephemeral=ephemeral, settings=run_settings,
                         )
+                        for error in s["errors"]:
+                            _job_update(job_id, log_msg=error)
                         stats["found"] += s["found"]
                         stats["new"] += s["new"]
                         stats["unparsed"] += s["unparsed"]
@@ -3337,7 +3675,6 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
                             if shutil.disk_usage(tempfile.gettempdir()).free < DISK_FLOOR_BYTES:
                                 stop_reason = "Free disk space is below the 2 GiB safety floor"
                                 skip_reasons["disk floor"] += 1
-                                preserve_stage = True
                                 partial_message = True
                             else:
                                 dest_file = os.path.join(msg_dir, re.sub(r'[<>:"/\\|?*]', "_", fname))
@@ -3356,48 +3693,12 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
                         links = [u for u in URL_EXTRACT_RE.findall(text)
                                  if any(dom in u.lower() for dom in ("pixeldrain.com", "gofile.io", "mediafire.com", "mega.nz")) or
                                  urllib.parse.urlparse(u).path.lower().endswith(allowed_ext)]
-                        if len(links) > MAX_LINKS_PER_MESSAGE:
-                            excess = len(links) - MAX_LINKS_PER_MESSAGE
-                            stats["skipped"] += excess
-                            skip_reasons["link limit"] = skip_reasons.get("link limit", 0) + excess
-                            _job_update(job_id, files_skipped=stats["skipped"], log_msg=f"Message {msg.id}: skipped {excess} links beyond the {MAX_LINKS_PER_MESSAGE}-link limit")
-                        for u in links[:MAX_LINKS_PER_MESSAGE]:
-                            if should_stop():
-                                stop_reason = "Stopped by analyst"
-                                partial_message = True
-                                break
-                            if stats["files"] >= file_limit:
-                                partial_message = True
-                                break
-                            if shutil.disk_usage(tempfile.gettempdir()).free < DISK_FLOOR_BYTES:
-                                stop_reason = "Free disk space is below the 2 GiB safety floor"
-                                skip_reasons["disk floor"] += 1
-                                preserve_stage = True
-                                partial_message = True
-                                break
-                            _job_update(job_id, current_file=u[:80])
-                            try:
-                                dl_files = _download_external_link(
-                                    u, msg_dir, max_bytes=max_bytes, job_id=job_id,
-                                    remaining_files=file_limit - stats["files"],
-                                    should_stop=should_stop, on_file=ingest_file)
-                            except TelegramSyncStopped:
-                                stop_reason = "Stopped by analyst"
-                                partial_message = True
-                                break
-                            if not dl_files:
-                                stats["skipped"] += 1
-                                if shutil.disk_usage(tempfile.gettempdir()).free < DISK_FLOOR_BYTES:
-                                    stop_reason = "Free disk space is below the 2 GiB safety floor"
-                                    skip_reasons["disk floor"] += 1
-                                    preserve_stage = True
-                                    partial_message = True
-                                    _job_update(job_id, files_skipped=stats["skipped"], log_msg=f"Stopped downloading {u[:80]}: disk floor reached", current_file="")
-                                    break
-                                skip_reasons["link fetch failed"] += 1
-                                _job_update(job_id, files_skipped=stats["skipped"], log_msg=f"Link fetch failed: {u[:80]}", current_file="")
+                        if links:
+                            stats["skipped"] += len(links)
+                            skip_reasons["external link"] += len(links)
+                            _job_update(job_id, files_skipped=stats["skipped"], log_msg=f"Message {msg.id}: skipped {len(links)} external links (not collected)")
 
-                    if ephemeral and not preserve_stage:
+                    if ephemeral:
                         shutil.rmtree(msg_dir, ignore_errors=True)
                     if partial_message:
                         stop_reason = stop_reason or f"Stopped after {stats['files']} files"
@@ -3407,7 +3708,6 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
                 persist_cursor()
             except Exception:
                 # Keep every completed message, even when a later message in this batch fails.
-                preserve_stage = True
                 stats["last_id"] = batch_cursor
                 persist_cursor(status="error")
                 raise
@@ -3426,7 +3726,7 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
         persist_cursor(status=stats["status"], error=message)
         reasons = ", ".join(f"{n} {reason}" for reason, n in skip_reasons.items() if n) or "none"
         _job_update(job_id, files_processed=stats["messages"],
-                    files_total=stats["messages"] if stats["status"] == "ready" else message_limit,
+                    files_total=stats["messages"] if stats["status"] == "ready" else 0,
                     files_downloaded=stats["files"], files_skipped=stats["skipped"],
                     messages_remaining=stats["remaining"], status=stats["status"] if stats["status"] == "paused" else None,
                     error_msg=message if stats["status"] == "paused" else "",
@@ -3434,33 +3734,26 @@ async def _sync_tg_channel_coro(channel_row: Dict[str, Any], job_id: str) -> Dic
         return stats
     finally:
         await client.disconnect()
-        if ephemeral and not preserve_stage:
+        if ephemeral:
             shutil.rmtree(tmp_stage, ignore_errors=True)
 
 
 def sync_tg_source_async(channel_id: int) -> Dict[str, Any]:
     ensure_db()
-    conn = connect_db()
-    try:
-        row = conn.execute("SELECT * FROM cs_sources_tg WHERE id = ?", (int(channel_id),)).fetchone()
-        if not row:
-            raise ValueError("Telegram channel source not found.")
-        chan = dict(row)
-        claimed = conn.execute("UPDATE cs_sources_tg SET status = 'syncing' WHERE id = ? AND status NOT IN ('syncing', 'stopping')", (int(channel_id),))
-        if not claimed.rowcount:
-            raise ValueError("This Telegram channel is already syncing or stopping.")
-        conn.commit()
-    finally:
-        conn.close()
-
+    chan = next((c for c in list_tg_sources() if c["id"] == int(channel_id)), None)
+    if not chan:
+        raise ValueError("Telegram channel source not found.")
+    if not _claim_tg_source(channel_id):
+        raise ValueError("This Telegram channel is already syncing or stopping.")
     job_id = _job_create("tg_sync", f"@{chan['username']}")
 
-    def _run():
+    def _run() -> None:
         try:
-            stats = asyncio.run(_sync_tg_channel_coro(chan, job_id))
+            stats = _run_tg_sync(chan, job_id)
+            paused = stats["status"] == "paused"
             _job_update(
                 job_id,
-                status="paused" if stats["status"] == "paused" else "completed",
+                status="paused" if paused else "completed",
                 files_processed=stats["messages"],
                 files_downloaded=stats["files"],
                 files_skipped=stats["skipped"],
@@ -3468,20 +3761,10 @@ def sync_tg_source_async(channel_id: int) -> Dict[str, Any]:
                 creds_found=stats["found"],
                 creds_new=stats["new"],
                 unparsed_files=stats["unparsed"],
-                log_msg=f"Telegram sync {'paused' if stats['status'] == 'paused' else 'finished'}: {stats['messages']} messages, {stats['files']} files, {stats['found']} creds parsed ({stats['new']} new).",
+                log_msg=f"Telegram sync {'paused' if paused else 'finished'}: {stats['messages']} messages, {stats['files']} files, {stats['found']} records parsed ({stats['new']} new).",
             )
         except Exception as exc:
-            err_str = str(getattr(exc, "detail", exc))
-            c2 = connect_db()
-            try:
-                c2.execute(
-                    "UPDATE cs_sources_tg SET status = 'error', last_error = ? WHERE id = ?",
-                    (err_str[:400], chan["id"]),
-                )
-                c2.commit()
-            finally:
-                c2.close()
-            _job_update(job_id, status="failed", error_msg=err_str, log_msg=f"Telegram sync failed: {err_str}")
+            _job_update(job_id, status="failed", error_msg=str(exc), log_msg=f"Telegram sync failed: {exc}")
 
     threading.Thread(target=_run, daemon=True, name=f"cs-tg-{job_id}").start()
     return {"job_id": job_id, "channel": chan["username"]}
@@ -3489,70 +3772,52 @@ def sync_tg_source_async(channel_id: int) -> Dict[str, Any]:
 
 def sync_all_async(job_type: str = "weekly_auto") -> Dict[str, Any]:
     ensure_db()
-    local_sources = [s for s in list_local_sources() if s.get("auto_weekly", 1) or job_type != "weekly_auto"]
-    tg_sources = list_tg_sources()
-    job_id = _job_create(job_type, f"Full Sync ({len(local_sources)} local, {len(tg_sources)} TG)")
+    scheduled = job_type == "weekly_auto"
+    local_sources, tg_sources = _eligible_sources(scheduled)
+    if scheduled:
+        _set_setting("last_weekly_run", now_iso())
+    if not local_sources and not tg_sources:
+        if not scheduled:
+            raise ValueError(NO_SOURCES_MESSAGE)
+        job_id = _job_create(job_type, "Scheduled synchronization")
+        _job_update(job_id, status="skipped", error_msg=NO_SOURCES_MESSAGE, log_msg=NO_SOURCES_MESSAGE)
+        return {"job_id": job_id, "local_count": 0, "tg_count": 0}
+    with _sync_all_lock:
+        if any(j["job_type"] in ("weekly_auto", "manual_all") for j in list_jobs(200, status="running")):
+            raise DuplicateError("A full synchronization is already running.")
+        job_id = _job_create(job_type, f"Full synchronization ({len(local_sources)} local, {len(tg_sources)} Telegram)")
 
-    def _run():
-        totals = {"files": 0, "found": 0, "new": 0, "unparsed": 0, "messages": 0, "skipped": 0, "remaining": 0}
+    def _run() -> None:
+        totals: Dict[str, Any] = {"files": 0, "found": 0, "new": 0, "unparsed": 0, "messages": 0, "skipped": 0, "remaining": 0}
+        errors: List[str] = []
+        succeeded = 0
         settings = get_settings()
         try:
-            for src in local_sources:
-                if not os.path.exists(src["folder_path"]):
+            for kind, src in [("local", s) for s in local_sources] + [("tg", c) for c in tg_sources]:
+                name = src["label"] if kind == "local" else f"@{src['username']}"
+                if not (_claim_local_source if kind == "local" else _claim_tg_source)(src["id"]):
+                    _job_update(job_id, log_msg=f"Skipped {name}: it is already being synchronized")
                     continue
-                _job_update(job_id, log_msg=f"Scanning local folder: {src['label']}")
-                del_opt = bool(src.get("delete_after_parse", 0)) or bool(settings.get("delete_after_parse", False))
-                st = _ingest_directory_files(
-                    src["folder_path"],
-                    source_type="local",
-                    source_name=src["label"] or src["folder_path"],
-                    recursive=bool(src.get("recursive", 1)),
-                    job_id=job_id,
-                    is_ephemeral=False,
-                    delete_after_parse=del_opt,
-                )
-                totals["files"] += st["files"]
-                totals["found"] += st["found"]
-                totals["new"] += st["new"]
-                totals["unparsed"] += st["unparsed"]
-
-            for ch in tg_sources:
-                _job_update(job_id, log_msg=f"Syncing Telegram channel: @{ch['username']}")
+                _job_update(job_id, progress=None, stage="Synchronizing source", stage_detail=name, log_msg=f"Synchronizing {name}")
                 try:
-                    conn = connect_db()
-                    try:
-                        claimed = conn.execute("UPDATE cs_sources_tg SET status='syncing' WHERE id=? AND status NOT IN ('syncing', 'stopping')", (ch["id"],))
-                        conn.commit()
-                    finally:
-                        conn.close()
-                    if not claimed.rowcount:
-                        _job_update(job_id, log_msg=f"Skipped @{ch['username']}: channel already syncing or stopping")
-                        continue
-                    st = asyncio.run(_sync_tg_channel_coro(ch, job_id))
-                    totals["files"] += st["files"]
-                    totals["found"] += st["found"]
-                    totals["new"] += st["new"]
-                    totals["unparsed"] += st["unparsed"]
-                    totals["messages"] += st["messages"]
-                    totals["skipped"] += st["skipped"]
-                    totals["remaining"] += st["remaining"]
-                except Exception as ch_exc:
-                    err_s = str(getattr(ch_exc, "detail", ch_exc))
-                    _job_update(job_id, log_msg=f"Skipped @{ch['username']}: {err_s}")
-
-            conn = connect_db()
-            try:
-                conn.execute(
-                    "INSERT INTO cs_settings(key, value) VALUES('last_weekly_run', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (now_iso(),),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-
+                    if kind == "local":
+                        st = _scan_local_source(src, job_id, settings, delete_after_parse=bool(src.get("delete_after_parse", 0)))
+                        errors += st["errors"]
+                    else:
+                        st = _run_tg_sync(src, job_id)
+                    succeeded += 1
+                    for key in totals:
+                        totals[key] += st.get(key, 0)
+                except Exception as exc:
+                    logger.warning("Source synchronization failed: %s", exc)
+                    errors.append(f"{name}: {exc}")
+                    _job_update(job_id, log_msg=f"Failed {name}: {exc}")
+            status = ("failed" if errors and not succeeded else "partial" if errors
+                      else "paused" if totals["remaining"] else "completed" if succeeded else "skipped")
             _job_update(
                 job_id,
-                status="paused" if totals["remaining"] else "completed",
+                status=status,
+                error_msg="; ".join(errors[:3]) if errors else ("" if succeeded else "Every source was already being synchronized."),
                 files_processed=totals["messages"] if tg_sources else totals["files"],
                 files_downloaded=totals["files"],
                 files_skipped=totals["skipped"],
@@ -3560,9 +3825,10 @@ def sync_all_async(job_type: str = "weekly_auto") -> Dict[str, Any]:
                 creds_found=totals["found"],
                 creds_new=totals["new"],
                 unparsed_files=totals["unparsed"],
-                log_msg=f"Full sync completed: {totals['files']} files, {totals['found']} parsed ({totals['new']} new).",
+                log_msg=f"Synchronization finished: {totals['files']} files, {totals['found']} parsed ({totals['new']} new), {len(errors)} errors.",
             )
         except Exception as exc:
+            logger.exception("Full synchronization failed")
             _job_update(job_id, status="failed", error_msg=str(exc))
 
     threading.Thread(target=_run, daemon=True, name=f"cs-all-{job_id}").start()
@@ -3572,64 +3838,60 @@ def sync_all_async(job_type: str = "weekly_auto") -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Search, Overview & Export APIs
 # ---------------------------------------------------------------------------
-def get_overview() -> Dict[str, Any]:
-    ensure_db()
+def get_overview(*, scope_id: Optional[str] = None) -> Dict[str, Any]:
+    schedule = get_schedule_status()
     conn = connect_db()
     try:
-        total_creds = conn.execute("SELECT COUNT(*) FROM cs_credentials").fetchone()[0]
-        unique_domains = conn.execute("SELECT COUNT(DISTINCT domain) FROM cs_credentials WHERE domain != ''").fetchone()[0]
-        watchlist_hits = conn.execute("SELECT COUNT(*) FROM cs_credentials WHERE matched_watchlist = 1").fetchone()[0]
-        pending_unparsed = conn.execute("SELECT COUNT(*) FROM cs_unparsed_queue WHERE status = 'pending'").fetchone()[0]
-        active_parsers = conn.execute("SELECT COUNT(*) FROM cs_parsers WHERE enabled = 1").fetchone()[0]
+        def scalar(sql: str) -> int:
+            return int(conn.execute(sql).fetchone()[0])
 
-        families = [
-            {"family": r[0] or "Unknown", "count": r[1]}
-            for r in conn.execute(
-                "SELECT stealer_family, COUNT(*) AS cnt FROM cs_credentials GROUP BY stealer_family ORDER BY cnt DESC LIMIT 12"
-            ).fetchall()
-        ]
-        top_domains = [
-            {"domain": r[0], "count": r[1]}
-            for r in conn.execute(
-                "SELECT domain, COUNT(*) AS cnt FROM cs_credentials WHERE domain != '' GROUP BY domain ORDER BY cnt DESC LIMIT 10"
-            ).fetchall()
-        ]
+        since = (datetime.now(timezone.utc) - timedelta(days=29)).strftime("%Y-%m-%d")
         return {
             "metrics": {
-                "total_credentials": total_creds,
-                "unique_domains": unique_domains,
-                "watchlist_hits": watchlist_hits,
-                "pending_unparsed": pending_unparsed,
-                "active_parsers": active_parsers,
-                "local_sources": len(list_local_sources()),
+                "total_credentials": scalar("SELECT COUNT(*) FROM cs_credentials"),
+                "unique_domains": scalar("SELECT COUNT(DISTINCT domain) FROM cs_credentials WHERE domain != ''"),
+                "watchlist_hits": scalar("SELECT COUNT(*) FROM cs_credentials WHERE matched_watchlist = 1"),
+                "watchlist_assets": scalar("SELECT COUNT(*) FROM cs_watchlist"),
+                "pending_unparsed": scalar("SELECT COUNT(*) FROM cs_unparsed_queue WHERE status = 'pending'"),
+                "active_parsers": scalar("SELECT COUNT(*) FROM cs_parsers WHERE enabled = 1"),
+                "active_sources": schedule["active_sources"],
+                "local_sources": len([s for s in list_local_sources() if not _is_upload_record(s)]),
                 "tg_sources": len(list_tg_sources()),
             },
-            "families": families,
-            "top_domains": top_domains,
+            "families": list_families(),
+            "top_domains": [
+                {"domain": r[0], "count": r[1]}
+                for r in conn.execute(
+                    "SELECT domain, COUNT(*) AS cnt FROM cs_credentials WHERE domain != '' GROUP BY domain ORDER BY cnt DESC LIMIT 10"
+                )
+            ],
+            # Import date, the only timestamp every record reliably has.
+            "trend": [
+                {"date": r[0], "count": r[1]}
+                for r in conn.execute(
+                    "SELECT substr(first_seen, 1, 10) AS d, COUNT(*) FROM cs_credentials WHERE first_seen >= ? GROUP BY d ORDER BY d", (since,)
+                )
+            ],
+            "recent_watchlist_hits": [
+                dict(r) for r in conn.execute(
+                    "SELECT id, domain, first_seen FROM cs_credentials WHERE matched_watchlist = 1 ORDER BY id DESC LIMIT 5"
+                )
+            ],
             "settings": get_settings(),
-            "ai_status": get_mantis_ai_status(),
+            "schedule": schedule,
+            "ai_status": get_mantis_ai_status(scope_id=scope_id),
         }
     finally:
         conn.close()
 
 
-def _build_cs_fts_query(clean_q: str) -> Optional[str]:
-    """Tokenize query string into safe AND-joined FTS5 trigram terms."""
-    raw_tokens = clean_q.split()
-    valid_terms = []
-    for t in raw_tokens:
-        clean = t.strip('"\' ,;:')
-        if len(clean) >= 3:
-            valid_terms.append('"' + clean.replace('"', '""') + '"')
-    if valid_terms:
-        return " AND ".join(valid_terms)
-    return None
 
 
 _CRED_ENC_PREFIX_V1 = "enc:v1:"
 _CRED_ENC_PREFIX = "enc:v2:"
 CS_KEY_PATH = os.environ.get("MANTIS_CS_KEY_FILE") or os.path.join(DATA_DIR, "credential_stealer.key")
 _CS_DATA_KEY_LOCK = threading.Lock()
+_CS_KEY_CACHE: Dict[str, Any] = {}
 
 
 def _legacy_v1_cipher_key() -> Optional[bytes]:
@@ -3653,30 +3915,35 @@ def _cred_cipher_key_with_source() -> Tuple[Optional[bytes], str]:
     Priority:
       1. MANTIS_CS_DATA_KEY env var (portable across backup/restore & secret rotation).
       2. Dedicated key file CS_KEY_PATH (auto-generated with 0600 permissions on POSIX).
+    An unreadable or damaged key file is an error: replacing it would make stored records unrecoverable.
     """
     env_key = (os.environ.get("MANTIS_CS_DATA_KEY") or "").strip()
     if env_key:
         return hashlib.sha256(b"mantis-cs-data-key-v2:" + env_key.encode("utf-8")).digest(), "env:MANTIS_CS_DATA_KEY"
     key_path = CS_KEY_PATH
+    source = f"file:{os.path.basename(key_path)}"
     with _CS_DATA_KEY_LOCK:
         try:
-            if os.path.isfile(key_path):
+            if not os.path.exists(key_path):
+                os.makedirs(os.path.dirname(key_path) or ".", exist_ok=True)
+                try:
+                    with open(key_path, "xb") as fh:
+                        fh.write(os.urandom(32).hex().encode("ascii"))
+                    os.chmod(key_path, 0o600)
+                except FileExistsError:
+                    pass  # another process created it first
+            st = os.stat(key_path)
+            stamp = (key_path, st.st_mtime_ns, st.st_size)
+            if _CS_KEY_CACHE.get("stamp") != stamp:
                 with open(key_path, "rb") as fh:
                     raw = fh.read().strip()
-                if len(raw) >= 32:
-                    return hashlib.sha256(b"mantis-cs-data-key-v2:" + raw).digest(), f"file:{os.path.basename(key_path)}"
-            os.makedirs(os.path.dirname(key_path) or ".", exist_ok=True)
-            generated = os.urandom(32).hex().encode("ascii")
-            with open(key_path, "wb") as fh:
-                fh.write(generated)
-            try:
-                os.chmod(key_path, 0o600)
-            except OSError:
-                pass
-            return hashlib.sha256(b"mantis-cs-data-key-v2:" + generated).digest(), f"file:{os.path.basename(key_path)}"
-        except Exception as exc:
-            logger.warning("Dedicated credential_stealer key unavailable: %s", exc)
-            return _legacy_v1_cipher_key(), "fallback:session_secret"
+                if len(raw) < 32:
+                    raise ValueError("key file is damaged")
+                _CS_KEY_CACHE.update(stamp=stamp, key=hashlib.sha256(b"mantis-cs-data-key-v2:" + raw).digest())
+            return _CS_KEY_CACHE["key"], source
+        except (OSError, ValueError) as exc:
+            logger.error("Stealer Intelligence encryption key is unavailable: %s", exc)
+            return None, "unavailable"
 
 
 def _cred_cipher_key() -> Optional[bytes]:
@@ -3684,30 +3951,135 @@ def _cred_cipher_key() -> Optional[bytes]:
     return key
 
 
-def _encrypt_password_for_storage(pw: str) -> str:
-    """Encrypt a plaintext password with AES-256-GCM (v2 dedicated key)."""
+def _encrypt_password_for_storage(pw: str, key: Optional[bytes] = None) -> str:
+    """Encrypt with AES-256-GCM (v2 dedicated key). Raises instead of ever storing plaintext.
+
+    Bulk imports pass `key` so the key file is checked once per batch, not once per record."""
     if not pw or pw.startswith(_CRED_ENC_PREFIX):
         return pw
     if pw.startswith(_CRED_ENC_PREFIX_V1):
         pw = _decrypt_password_from_storage(pw)
         if not pw:
             return ""
-    key = _cred_cipher_key()
+    key = key or _cred_cipher_key()
     if not key:
-        return pw
+        raise RuntimeError("The Stealer Intelligence encryption key is unavailable, so evidence was not stored.")
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    import base64
+    nonce = os.urandom(12)
+    ct = AESGCM(key).encrypt(nonce, pw.encode("utf-8", "replace"), None)
+    return (
+        _CRED_ENC_PREFIX
+        + base64.urlsafe_b64encode(nonce).decode("ascii")
+        + ":"
+        + base64.urlsafe_b64encode(ct).decode("ascii")
+    )
+
+
+def _keyed_fingerprint(sha256_hex: str, key: Optional[bytes] = None) -> str:
+    """Keyed form of a password hash. A bare SHA-256 beside the encrypted value could be cracked offline."""
+    key = key or _cred_cipher_key()
+    if not key:
+        raise RuntimeError("The Stealer Intelligence encryption key is unavailable, so evidence was not stored.")
+    return "h2:" + hmac.new(key, sha256_hex.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def _credential_filters(q: str, family: str, source_type: str, watchlist_only: bool, source_name: str,
+                        date_from: str, date_to: str, use_fts: bool) -> Tuple[str, List[Any]]:
+    clauses: List[str] = ["1=1"]
+    params: List[Any] = []
+    # Every term must match. The trigram index needs three characters; shorter terms use LIKE.
+    terms = [t for t in (raw.strip("\"' ,;:") for raw in (q or "").split()) if t][:12]
+    indexed = [t for t in terms if use_fts and len(t) >= 3]
+    if indexed:
+        clauses.append("id IN (SELECT rowid FROM cs_credentials_fts WHERE cs_credentials_fts MATCH ?)")
+        params.append(" AND ".join('"' + t.replace('"', '""') + '"' for t in indexed))
+    for t in terms:
+        if t in indexed:
+            continue
+        columns = ("domain", "url", "username", "email", "victim_ip", "source_name")
+        clauses.append("(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in columns) + ")")
+        params += [f"%{_like_escape(t)}%"] * len(columns)
+    for column, value in (("stealer_family", family), ("source_type", source_type)):
+        value = (value or "").strip()
+        if value and value.lower() != "all":
+            clauses.append(f"{column} = ?")
+            params.append(value)
+    if (source_name or "").strip():
+        clauses.append(_SOURCE_GROUP_SQL)
+        params += _source_group_args(source_name.strip())
+    if watchlist_only:
+        clauses.append("matched_watchlist = 1")
+    for value, op, suffix in ((date_from, ">=", ""), (date_to, "<=", "T23:59:59Z")):
+        value = (value or "").strip()
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                raise ValueError("Dates must use the format YYYY-MM-DD.") from None
+            clauses.append(f"last_seen {op} ?")
+            params.append(value + suffix)
+    return " AND ".join(clauses), params
+
+
+# A source and everything unpacked from it ("archive.zip", "archive.zip / inner.zip").
+_SOURCE_GROUP_SQL = "(source_name = ? OR substr(source_name, 1, ?) = ?)"
+
+
+def _source_group_args(key: str) -> List[Any]:
+    return [key, len(key) + 3, key + " / "]
+
+
+def _mask_account(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    at = text.rfind("@")
+    local = text[:at] if at > 0 else text
+    prefix = local[:2] if len(local) > 3 else local[:1]
+    return f"{prefix}•••{text[at:] if at > 0 else ''}"
+
+
+def _mask_ip(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "." in text:
+        parts = text.split(".")
+        if len(parts) == 4:
+            return f"{parts[0]}.{parts[1]}.x.x"
+    if ":" in text:
+        parts = text.split(":")
+        return ":".join(parts[:2]) + ":xxxx"
+    return "masked"
+
+
+def _public_record(row: sqlite3.Row, include_plaintext: bool) -> Dict[str, Any]:
+    item = dict(row)
+    item.pop("password_hash", None)
+    stored = str(item.get("password_plain") or "")
+    item["password_encrypted_at_rest"] = stored.startswith(_CRED_ENC_PREFIX)
+    item["password_masked"] = not include_plaintext
+    item["account_masked"] = not include_plaintext
+    item["is_malware_family"] = is_malware_family(item.get("stealer_family"))
+    # The mask is constant: it reveals neither characters nor length.
+    item["password_plain"] = _decrypt_password_from_storage(stored) if include_plaintext else (PASSWORD_MASK if stored else "")
+    if not include_plaintext:
+        item["username"] = _mask_account(item.get("username"))
+        item["email"] = _mask_account(item.get("email"))
+        item["victim_ip"] = _mask_ip(item.get("victim_ip"))
+    return item
+
+
+def _with_search_filters(run: Callable[[str, List[Any]], Any], **filters: Any) -> Any:
+    """Runs a query with the text index, or without it when this SQLite build lacks trigram FTS5."""
     try:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        import base64
-        nonce = os.urandom(12)
-        ct = AESGCM(key).encrypt(nonce, pw.encode("utf-8"), None)
-        return (
-            _CRED_ENC_PREFIX
-            + base64.urlsafe_b64encode(nonce).decode("ascii")
-            + ":"
-            + base64.urlsafe_b64encode(ct).decode("ascii")
-        )
-    except Exception:
-        return pw
+        return run(*_credential_filters(use_fts=True, **filters))
+    except sqlite3.OperationalError as exc:
+        if "fts" not in str(exc).lower():
+            raise
+        logger.warning("Text index unavailable, using a slower search: %s", exc)
+        return run(*_credential_filters(use_fts=False, **filters))
 
 
 def _decrypt_password_from_storage(stored: str) -> str:
@@ -3772,12 +4144,16 @@ def encrypt_legacy_plaintext_credentials(batch_size: int = 1000) -> int:
     return int(migrate_credential_encryption(batch_size=batch_size).get("migrated", 0))
 
 
-def _mask_password_value(pw: str) -> str:
-    if not pw:
-        return ""
-    if len(pw) <= 2:
-        return "••••••••"
-    return f"{pw[0]}{'•' * min(8, max(4, len(pw) - 2))}{pw[-1]}"
+
+
+_CRED_SORT_SQL = {
+    "last_seen_desc": "COALESCE(NULLIF(last_seen, ''), first_seen) DESC, id DESC",
+    "first_seen_desc": "COALESCE(NULLIF(first_seen, ''), last_seen) DESC, id DESC",
+    "sightings_desc": "COALESCE(sightings, 1) DESC, id DESC",
+    "domain_asc": "LOWER(COALESCE(domain, '')) ASC, id DESC",
+    "family_asc": "LOWER(COALESCE(stealer_family, '')) ASC, id DESC",
+    "newest": "id DESC",
+}
 
 
 def search_credentials(
@@ -3788,91 +4164,82 @@ def search_credentials(
     limit: int = 100,
     offset: int = 0,
     include_plaintext: bool = False,
+    source_name: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    sort: str = "last_seen_desc",
 ) -> Dict[str, Any]:
     ensure_db()
-    clauses = ["1=1"]
-    params: List[Any] = []
-
-    clean_q = (q or "").strip()
-    use_fts = False
-
-    if clean_q:
-        fts_expr = _build_cs_fts_query(clean_q)
-        if fts_expr:
-            clauses.append("id IN (SELECT rowid FROM cs_credentials_fts WHERE cs_credentials_fts MATCH ?)")
-            params.append(fts_expr)
-            use_fts = True
-        else:
-            like = f"%{clean_q}%"
-            clauses.append("(domain LIKE ? OR url LIKE ? OR username LIKE ? OR email LIKE ? OR victim_ip LIKE ? OR source_name LIKE ?)")
-            params.extend([like, like, like, like, like, like])
-
-    if family and family.strip() and family.strip().lower() != "all":
-        clauses.append("stealer_family = ?")
-        params.append(family.strip())
-    if source_type and source_type.strip() and source_type.strip().lower() != "all":
-        clauses.append("source_type = ?")
-        params.append(source_type.strip())
-    if watchlist_only:
-        clauses.append("matched_watchlist = 1")
-
-    where_sql = " AND ".join(clauses)
     lim = max(1, min(500, int(limit or 100)))
     off = max(0, int(offset or 0))
-
+    order_sql = _CRED_SORT_SQL.get(str(sort or "").strip().lower(), _CRED_SORT_SQL["last_seen_desc"])
     conn = connect_db()
+
+    def run(where: str, params: List[Any]) -> Tuple[int, List[sqlite3.Row]]:
+        total = conn.execute(f"SELECT COUNT(*) FROM cs_credentials WHERE {where}", params).fetchone()[0]
+        return total, conn.execute(
+            f"SELECT * FROM cs_credentials WHERE {where} ORDER BY {order_sql} LIMIT ? OFFSET ?", params + [lim, off]
+        ).fetchall()
+
     try:
-        try:
-            total = conn.execute(f"SELECT COUNT(*) FROM cs_credentials WHERE {where_sql}", params).fetchone()[0]
-            rows = conn.execute(
-                f"SELECT * FROM cs_credentials WHERE {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
-                params + [lim, off],
-            ).fetchall()
-        except sqlite3.OperationalError as op_err:
-            # If FTS query encountered an error, gracefully fallback to LIKE search
-            if use_fts and clean_q:
-                logger.warning("[FTS5] Search query failed in FTS5, falling back to LIKE: %s", op_err)
-                fb_clauses = ["1=1"]
-                fb_params: List[Any] = []
-                like = f"%{clean_q}%"
-                fb_clauses.append("(domain LIKE ? OR url LIKE ? OR username LIKE ? OR email LIKE ? OR victim_ip LIKE ? OR source_name LIKE ?)")
-                fb_params.extend([like, like, like, like, like, like])
-                if family and family.strip() and family.strip().lower() != "all":
-                    fb_clauses.append("stealer_family = ?")
-                    fb_params.append(family.strip())
-                if source_type and source_type.strip() and source_type.strip().lower() != "all":
-                    fb_clauses.append("source_type = ?")
-                    fb_params.append(source_type.strip())
-                if watchlist_only:
-                    fb_clauses.append("matched_watchlist = 1")
-                where_fb = " AND ".join(fb_clauses)
-                total = conn.execute(f"SELECT COUNT(*) FROM cs_credentials WHERE {where_fb}", fb_params).fetchone()[0]
-                rows = conn.execute(
-                    f"SELECT * FROM cs_credentials WHERE {where_fb} ORDER BY id DESC LIMIT ? OFFSET ?",
-                    fb_params + [lim, off],
-                ).fetchall()
-            else:
-                raise
-        items = []
-        for r in rows:
-            item = dict(r)
-            raw_stored = str(item.get("password_plain") or "")
-            decrypted = _decrypt_password_from_storage(raw_stored)
-            item["password_encrypted_at_rest"] = raw_stored.startswith(_CRED_ENC_PREFIX)
-            if not include_plaintext:
-                item["password_plain"] = _mask_password_value(decrypted)
-                item["password_masked"] = True
-            else:
-                item["password_plain"] = decrypted
-                item["password_masked"] = False
-            items.append(item)
+        total, rows = _with_search_filters(
+            run, q=q, family=family, source_type=source_type, watchlist_only=watchlist_only,
+            source_name=source_name, date_from=date_from, date_to=date_to,
+        )
         return {
             "total": total,
             "limit": lim,
             "offset": off,
+            "sort": str(sort or "last_seen_desc"),
             "plaintext_included": bool(include_plaintext),
-            "items": items,
+            "items": [_public_record(r, include_plaintext) for r in rows],
         }
+    finally:
+        conn.close()
+
+
+def cleanup_expired_credentials(retention_days: Optional[int] = None, dry_run: bool = True) -> Dict[str, Any]:
+    """Preview or delete credential records older than retention_days based on last_seen/first_seen. Disabled when 0."""
+    ensure_db()
+    days = get_settings().get("retention_days", 0) if retention_days is None else int(retention_days)
+    if days < 1:
+        return {"enabled": False, "retention_days": 0, "cutoff": "", "affected_count": 0, "deleted_count": 0, "dry_run": bool(dry_run)}
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn = connect_db()
+    try:
+        where = "COALESCE(NULLIF(last_seen, ''), first_seen) != '' AND COALESCE(NULLIF(last_seen, ''), first_seen) < ?"
+        affected = int(conn.execute(f"SELECT COUNT(*) FROM cs_credentials WHERE {where}", (cutoff,)).fetchone()[0] or 0)
+        deleted = 0
+        if not dry_run and affected > 0:
+            with conn:
+                conn.execute(
+                    f"DELETE FROM cs_watchlist_matches WHERE credential_id IN (SELECT id FROM cs_credentials WHERE {where})",
+                    (cutoff,),
+                )
+                deleted = conn.execute(f"DELETE FROM cs_credentials WHERE {where}", (cutoff,)).rowcount
+        return {
+            "enabled": True, "retention_days": days, "cutoff": cutoff,
+            "affected_count": affected, "deleted_count": deleted, "dry_run": bool(dry_run),
+        }
+    finally:
+        conn.close()
+
+
+def get_credential(cred_id: int, include_plaintext: bool = False) -> Optional[Dict[str, Any]]:
+    """One record with the watchlist assets it matches."""
+    ensure_db()
+    conn = connect_db()
+    try:
+        row = conn.execute("SELECT * FROM cs_credentials WHERE id = ?", (int(cred_id),)).fetchone()
+        if not row:
+            return None
+        item = _public_record(row, include_plaintext)
+        item["watchlist"] = [dict(r) for r in conn.execute(
+            """SELECT w.id, w.target_type, w.value, w.description FROM cs_watchlist w
+               JOIN cs_watchlist_matches m ON m.watchlist_id = w.id WHERE m.credential_id = ? ORDER BY w.value""",
+            (int(cred_id),),
+        )]
+        return item
     finally:
         conn.close()
 
@@ -3893,9 +4260,29 @@ def delete_all_credentials() -> int:
     conn = connect_db()
     try:
         with conn:
-            deleted = conn.execute("DELETE FROM cs_credentials").rowcount
-            conn.execute("UPDATE cs_watchlist SET hits_count = 0 WHERE hits_count != 0")
-        return deleted
+            conn.execute("DELETE FROM cs_watchlist_matches")
+            return conn.execute("DELETE FROM cs_credentials").rowcount
+    finally:
+        conn.close()
+
+
+# Labels that describe how a file is laid out. They say nothing about the malware that collected the records.
+_FORMAT_LABELS = {"", "unknown", "generic", "stealer log", "ulp combo", "email combo", "account combo", "kv inline"}
+
+
+def is_malware_family(label: Any) -> bool:
+    text = str(label or "").strip().lower()
+    return text not in _FORMAT_LABELS and not text.startswith(("custom", "ai custom"))
+
+
+def list_families() -> List[Dict[str, Any]]:
+    ensure_db()
+    conn = connect_db()
+    try:
+        return [
+            {"family": r[0] or "Unknown", "count": r[1], "identified": is_malware_family(r[0])}
+            for r in conn.execute("SELECT stealer_family, COUNT(*) AS cnt FROM cs_credentials GROUP BY stealer_family ORDER BY cnt DESC")
+        ]
     finally:
         conn.close()
 
@@ -3954,90 +4341,124 @@ def delete_credentials_by_sources(
     ensure_db()
     if delete_all:
         return delete_all_credentials()
-
-    if not source_keys and not raw_sources:
-        return 0
-
     conn = connect_db()
     try:
-        total_deleted = 0
+        deleted = 0
         with conn:
-            all_raw = set(raw_sources or [])
-            if source_keys:
-                for sk in source_keys:
-                    sk = (sk or "").strip()
-                    if not sk:
-                        continue
-                    cur = conn.execute(
-                        "DELETE FROM cs_credentials WHERE source_name = ? OR source_name LIKE ? || ' / %'",
-                        (sk, sk),
-                    )
-                    total_deleted += cur.rowcount
-
-            if all_raw:
-                raw_list = list(all_raw)
-                batch_size = 400
-                for i in range(0, len(raw_list), batch_size):
-                    chunk = raw_list[i : i + batch_size]
-                    placeholders = ",".join("?" for _ in chunk)
-                    cur = conn.execute(
-                        f"DELETE FROM cs_credentials WHERE source_name IN ({placeholders})",
-                        chunk,
-                    )
-                    total_deleted += cur.rowcount
-
-            # Recalculate watchlist hits
-            w_rows = conn.execute("SELECT id, target_type, value FROM cs_watchlist").fetchall()
-            for w_id, ttype, val in w_rows:
-                if ttype == "domain":
-                    cnt = conn.execute(
-                        "SELECT count(id) FROM cs_credentials WHERE domain = ? OR domain LIKE ? || '.%'",
-                        (val, val),
-                    ).fetchone()[0]
-                else:
-                    cnt = conn.execute(
-                        "SELECT count(id) FROM cs_credentials WHERE username = ? OR email = ?",
-                        (val, val),
-                    ).fetchone()[0]
-                conn.execute("UPDATE cs_watchlist SET hits_count = ? WHERE id = ?", (cnt, w_id))
-
-        return total_deleted
+            for key in {(k or "").strip() for k in source_keys or []} - {""}:
+                deleted += conn.execute(f"DELETE FROM cs_credentials WHERE {_SOURCE_GROUP_SQL}", _source_group_args(key)).rowcount
+            for name in set(raw_sources or []):
+                deleted += conn.execute("DELETE FROM cs_credentials WHERE source_name = ?", (name,)).rowcount
+        return deleted
     finally:
         conn.close()
 
 
+def _csv_safe(value: Any) -> Any:
+    """Evidence is attacker-controlled: stop spreadsheets from running it as a formula."""
+    return "'" + value if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
 
-def export_credentials_csv(
+
+def iter_credentials_csv(
     q: str = "",
     family: str = "",
     source_type: str = "",
     watchlist_only: bool = False,
     include_plaintext: bool = False,
-) -> str:
-    data = search_credentials(
-        q=q,
-        family=family,
-        source_type=source_type,
-        watchlist_only=watchlist_only,
-        limit=5000,
-        offset=0,
-        include_plaintext=include_plaintext,
-    )
+    source_name: str = "",
+    date_from: str = "",
+    date_to: str = "",
+) -> Iterator[str]:
+    """Yields every matching record as CSV, a page at a time."""
+    ensure_db()
+    columns = ["id", "domain", "url", "username", "email", "password_plain", "stealer_family", "victim_ip", "victim_country",
+               "victim_os", "source_type", "source_name", "file_name", "parser_name", "matched_watchlist", "last_seen"]
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow([
-        "id", "domain", "url", "username", "email", "password_plain" if include_plaintext else "password_masked",
-        "stealer_family", "victim_ip", "victim_country", "victim_os",
-        "source_type", "source_name", "file_name", "parser_name", "matched_watchlist", "last_seen",
-    ])
-    for item in data["items"]:
-        writer.writerow([
-            item["id"], item["domain"], item["url"], item["username"], item["email"], item["password_plain"],
-            item["stealer_family"], item["victim_ip"], item["victim_country"], item["victim_os"],
-            item["source_type"], item["source_name"], item["file_name"], item["parser_name"],
-            item["matched_watchlist"], item["last_seen"],
-        ])
-    return buf.getvalue()
+    writer.writerow([("password_masked" if c == "password_plain" and not include_plaintext else c) for c in columns])
+    before = None
+    while True:
+        def run(where: str, params: List[Any]) -> List[sqlite3.Row]:
+            conn = connect_db()
+            try:
+                return conn.execute(
+                    f"SELECT * FROM cs_credentials WHERE {where} AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT 2000",
+                    params + [before, before],
+                ).fetchall()
+            finally:
+                conn.close()
+
+        rows = _with_search_filters(
+            run, q=q, family=family, source_type=source_type, watchlist_only=watchlist_only,
+            source_name=source_name, date_from=date_from, date_to=date_to,
+        )
+        for row in rows:
+            item = _public_record(row, include_plaintext)
+            writer.writerow([_csv_safe(item[c]) for c in columns])
+        yield buf.getvalue()
+        buf.seek(0)
+        buf.truncate()
+        if len(rows) < 2000:
+            return
+        before = rows[-1]["id"]
+
+
+
+def export_credentials_csv(**filters: Any) -> str:
+    return "".join(iter_credentials_csv(**filters))
+
+
+def _last_occurrence(now: datetime, settings: Dict[str, Any]) -> datetime:
+    """Most recent scheduled time at or before `now` (UTC)."""
+    days = (now.weekday() - WEEKDAYS.index(settings["weekly_day"])) % 7
+    slot = (now - timedelta(days=days)).replace(hour=settings["weekly_hour_utc"], minute=0, second=0, microsecond=0)
+    return slot if slot <= now else slot - timedelta(days=7)
+
+
+def _parse_iso(value: str) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat((value or "").replace("Z", "+00:00")).astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _weekly_run_due(settings: Dict[str, Any], now: datetime) -> bool:
+    """True when the latest slot has not run. A slot missed while MANTIS was off is caught up once."""
+    if not settings.get("weekly_enabled"):
+        return False
+    slot = _last_occurrence(now, settings)
+    since = [t for t in (_parse_iso(settings.get("last_weekly_run", "")), _parse_iso(settings.get("schedule_changed_at", ""))) if t]
+    return max(since) < slot if since else slot.date() == now.date()
+
+
+def get_schedule_status() -> Dict[str, Any]:
+    """Actual state of the weekly scheduler, not just its configuration."""
+    s = get_settings()
+    local, tg = _eligible_sources(scheduled=True)
+    active = len(local) + len(tg)
+    last_job = next(iter(list_jobs(1, job_type="weekly_auto")), None)
+    alive = _scheduler_thread is not None and _scheduler_thread.is_alive()
+    if not s["weekly_enabled"]:
+        state, message = "disabled", "Scheduled synchronization is turned off."
+    elif not active:
+        state, message = "inactive", NO_SOURCES_MESSAGE
+    elif not alive:
+        state, message = "stopped", "The scheduler is not running. Restart MANTIS."
+    elif last_job and last_job["status"] == "running":
+        state, message = "running", "Scheduled synchronization is running now."
+    elif last_job and last_job["status"] in ("failed", "partial"):
+        state, message = "attention", f"The last scheduled run ended as {last_job['status']}. See Jobs for details."
+    else:
+        state, message = "healthy", "The scheduler is running."
+    now = datetime.now(timezone.utc)
+    next_run = ""
+    if state not in ("disabled", "inactive", "stopped"):
+        next_run = "due" if _weekly_run_due(s, now) else (_last_occurrence(now, s) + timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "enabled": s["weekly_enabled"], "day": s["weekly_day"], "hour": s["weekly_hour_utc"], "timezone": "UTC",
+        "state": state, "message": message, "active_sources": active,
+        "last_run": s["last_weekly_run"], "last_status": last_job["status"] if last_job else "", "next_run": next_run,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -4046,36 +4467,21 @@ def export_credentials_csv(
 def _weekly_scheduler_loop() -> None:
     while True:
         try:
-            time.sleep(900)  # Check every 15 minutes
-            s = get_settings()
-            if not s.get("weekly_enabled"):
-                continue
-            now = datetime.now(timezone.utc)
-            day_name = WEEKDAYS[now.weekday()]
-            if day_name != s.get("weekly_day"):
-                continue
-            if now.hour < int(s.get("weekly_hour_utc", 2)):
-                continue
-            last_run = s.get("last_weekly_run") or ""
-            if last_run:
-                try:
-                    last_dt = datetime.fromisoformat(last_run.replace("Z", "+00:00"))
-                    if (now - last_dt).total_seconds() < 6 * 86400:
-                        continue
-                except Exception:
-                    pass
-            logger.info("Triggering scheduled weekly Credential Stealer sync...")
-            sync_all_async(job_type="weekly_auto")
+            time.sleep(300)
+            if _weekly_run_due(get_settings(), datetime.now(timezone.utc)):
+                logger.info("Triggering scheduled weekly Stealer Intelligence sync...")
+                sync_all_async(job_type="weekly_auto")
+        except DuplicateError:
+            logger.info("Scheduled sync skipped: a full synchronization is already running")
         except Exception:
-            logger.exception("Credential Stealer weekly scheduler tick failed")
+            logger.exception("Stealer Intelligence weekly scheduler tick failed")
 
 
 def start_weekly_scheduler() -> None:
-    global _scheduler_started
+    global _scheduler_thread
     with _scheduler_lock:
-        if _scheduler_started:
+        if _scheduler_thread is not None and _scheduler_thread.is_alive():
             return
-        init_db()
-        t = threading.Thread(target=_weekly_scheduler_loop, daemon=True, name="cs-weekly-scheduler")
-        t.start()
-        _scheduler_started = True
+        ensure_db()
+        _scheduler_thread = threading.Thread(target=_weekly_scheduler_loop, daemon=True, name="cs-weekly-scheduler")
+        _scheduler_thread.start()

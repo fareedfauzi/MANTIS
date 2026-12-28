@@ -260,8 +260,25 @@ def list_staging_items(category: str = "all") -> Dict[str, List[Dict[str, Any]]]
     return result
 
 
+class StagingLimitError(ValueError):
+    """Raised when a staging upload exceeds the configured maximum byte limit."""
+
+
+class StagingConflictError(FileExistsError):
+    """Raised when a staging upload collides with an existing file."""
+
+
+def max_staging_upload_bytes() -> int:
+    try:
+        return max(1024, int(os.environ.get("MANTIS_MAX_STAGING_UPLOAD_BYTES", str(512 * 1024 * 1024))))
+    except ValueError:
+        return 512 * 1024 * 1024
+
+
 def save_staging_file(category: str, filename: str, file_obj) -> Dict[str, Any]:
-    """Save an uploaded file directly into the designated staging drop zone."""
+    """Save an uploaded file into the staging drop zone with size limits and atomic collision protection."""
+    import tempfile
+
     if category == "samples":
         target_dir = STAGING_SAMPLES_DIR
     elif category == "stealer_logs":
@@ -275,21 +292,39 @@ def save_staging_file(category: str, filename: str, file_obj) -> Dict[str, Any]:
         raise ValueError(f"Invalid or reserved filename: {filename}")
 
     dest_path = os.path.join(target_dir, safe_name)
+    limit = max_staging_upload_bytes()
     size_bytes = 0
+    tmp_path = None
 
-    with open(dest_path, "wb") as f_out:
-        if hasattr(file_obj, "read"):
-            while True:
-                chunk = file_obj.read(1024 * 64)
-                if not chunk:
-                    break
-                f_out.write(chunk)
-                size_bytes += len(chunk)
-        elif isinstance(file_obj, (bytes, bytearray)):
-            f_out.write(file_obj)
-            size_bytes = len(file_obj)
-        else:
-            raise TypeError("Unsupported file object type for saving staging upload.")
+    try:
+        with tempfile.NamedTemporaryFile(dir=target_dir, prefix=".upload-", suffix=".tmp", delete=False) as f_out:
+            tmp_path = f_out.name
+            if hasattr(file_obj, "read"):
+                while True:
+                    chunk = file_obj.read(1024 * 64)
+                    if not chunk:
+                        break
+                    size_bytes += len(chunk)
+                    if size_bytes > limit:
+                        raise StagingLimitError(f"File '{safe_name}' exceeds maximum staging upload size ({limit:,} bytes).")
+                    f_out.write(chunk)
+            elif isinstance(file_obj, (bytes, bytearray)):
+                size_bytes = len(file_obj)
+                if size_bytes > limit:
+                    raise StagingLimitError(f"File '{safe_name}' exceeds maximum staging upload size ({limit:,} bytes).")
+                f_out.write(file_obj)
+            else:
+                raise TypeError("Unsupported file object type for saving staging upload.")
+        try:
+            os.link(tmp_path, dest_path)
+        except FileExistsError as exc:
+            raise StagingConflictError(f"A staged file named '{safe_name}' already exists in {category}. Rename the file before uploading.") from exc
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
     return {
         "name": safe_name,

@@ -608,6 +608,11 @@ def validate_and_build_candidate(
     # Endpoint: ONLY relevant for api_key / local providers
     if spec.requires_endpoint:
         endpoint = str(payload.get("endpoint") if "endpoint" in payload else saved["endpoint"]).strip()
+        if endpoint:
+            if not endpoint.startswith(("http://", "https://")):
+                raise AIValidationError("Endpoint URL must start with http:// or https://.")
+            from ai_providers.adapters import validate_endpoint_security
+            validate_endpoint_security(endpoint, is_admin=is_admin)
         if require_endpoint and (not endpoint or not endpoint.startswith(("http://", "https://"))):
             raise ValueError(f"{spec.label} requires an http(s):// endpoint URL.")
     else:

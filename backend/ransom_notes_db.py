@@ -175,8 +175,8 @@ def create_custom_note(payload: Dict[str, Any], author: str = "local_analyst") -
     if not filename:
         filename = f"{group_name.lower().replace(' ', '_')}_readme.txt"
 
-    note_content = str(payload.get("note_content") or payload.get("note") or "").strip()
-    if not note_content:
+    note_content = str(payload.get("note_content") or payload.get("note") or "").strip("\r\n")
+    if not note_content.strip():
         raise ValueError("Ransom note content is required.")
 
     extension = str(payload.get("extension") or "").strip()
@@ -246,8 +246,8 @@ def update_custom_note(note_id: str, payload: Dict[str, Any]) -> Optional[Dict[s
     family = str(payload.get("family") if "family" in payload else existing["family"]).strip()
     filename = str(payload.get("filename") or existing["filename"]).strip()
     
-    note_content = str(payload.get("note_content") if "note_content" in payload else (payload.get("note") or existing["note_content"])).strip()
-    if not note_content:
+    note_content = str(payload.get("note_content") if "note_content" in payload else (payload.get("note") or existing["note_content"])).strip("\r\n")
+    if not note_content.strip():
         note_content = existing["note_content"]
 
     extension = str(payload.get("extension") if "extension" in payload else existing["extension"]).strip()
@@ -402,9 +402,15 @@ def get_all_custom_notes_for_monitor(
     not pollute intelligence matching or statistics.
     """
     init_db()
-    data = list_custom_notes(q=q, group=group, page=1, page_size=1000)
+    notes, page = [], 1
+    while True:  # one page holds at most 100 notes
+        data = list_custom_notes(q=q, group=group, page=page, page_size=100)
+        notes.extend(data["notes"])
+        if page >= data["total_pages"]:
+            break
+        page += 1
     out = []
-    for item in data.get("notes", []):
+    for item in notes:
         if not include_sample_seeds and item.get("is_sample_seed"):
             continue
         cid = item["id"]
