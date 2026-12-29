@@ -13,6 +13,7 @@ import feedparser
 
 import cti_config as cfg
 import cti_catalog as catalog
+import cti_reader
 
 logger = logging.getLogger("mantis.cti.feeds")
 
@@ -50,11 +51,7 @@ def _try_feed_url(url: str):
     """GET a candidate URL; return feed info when it parses as RSS/Atom."""
     try:
         body, _ctype = _http_get(url, cfg.FEED_TIMEOUT_SECONDS)
-        try:
-            text = body.decode("utf-8", errors="replace")
-        except Exception:
-            return None
-        parsed = feedparser.parse(text)
+        parsed = feedparser.parse(cti_reader.feed_bytes(body, _ctype))  # the parser reads the encoding that the feed names
         if not _looks_like_feed(parsed):
             return None
         feed = parsed.feed or {}

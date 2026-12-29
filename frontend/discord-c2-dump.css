@@ -1,36 +1,26 @@
 /* Discord C2 Dump — clean dark workspace */
 #discord-c2-pane {
-  --dc-bg: #0a0d14;
-  --dc-panel: #111620;
+  --dc-panel: var(--bg-card);
   --dc-raised: #161c28;
   --dc-line: rgba(255,255,255,.07);
   --dc-line-strong: rgba(255,255,255,.12);
-  --dc-text: #e8ecf3;
-  --dc-muted: #8b96a8;
-  --dc-faint: #5d6778;
-  --dc-gold: #f5c518;
-  --dc-gold-soft: rgba(245,197,24,.12);
+  --dc-text: var(--text-main);
+  --dc-muted: var(--text-muted);
+  --dc-faint: #8491a5;
+  --dc-gold: var(--accent);
+  --dc-gold-soft: var(--accent-tint);
   --dc-red: #f38b8b;
   color: var(--dc-text);
-  background: var(--dc-bg);
   font-family: var(--font-ui, 'Plus Jakarta Sans', system-ui, sans-serif);
-  overflow: auto;
-  height: 100%;
 }
-.dc { max-width: 1200px; margin: 0 auto; padding: 32px 32px 56px; display: flex; flex-direction: column; gap: 18px; }
+.dc .dc-panel + .dc-panel { margin-top: 16px; }
 .dc[hidden], .dc-panel[hidden] { display: none !important; }
 
-/* Header */
-.dc-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-bottom: 6px; }
-.dc-brand { display: flex; align-items: center; gap: 16px; }
-.dc-logo { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 13px; background: var(--dc-gold-soft); border: 1px solid rgba(245,197,24,.28); color: var(--dc-gold); font-size: 22px; }
-.dc-top h1 { margin: 0; font-size: 1.45rem; font-weight: 700; letter-spacing: -.01em; }
-.dc-top p { margin: 3px 0 0; color: var(--dc-muted); font-size: .9rem; }
 .dc-badge { display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px; border-radius: 999px; border: 1px solid var(--dc-line-strong); color: var(--dc-muted); font-size: .76rem; font-weight: 600; background: var(--dc-panel); }
 .dc-badge i { color: var(--dc-gold); font-size: .7rem; }
 
 /* Panels */
-.dc .dc-panel { background: var(--dc-panel); border: 1px solid var(--dc-line); border-radius: 14px; padding: 22px 24px; box-shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 10px 30px rgba(0,0,0,.18); }
+.dc .dc-panel { background: var(--dc-panel); border: 1px solid var(--dc-line); border-radius: var(--panel-radius); padding: 20px 24px; }
 .dc-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
 .dc-panel h2 { margin: 0; font-size: 1rem; font-weight: 650; }
 .dc-panel-head p { margin: 4px 0 0; color: var(--dc-muted); font-size: .85rem; line-height: 1.5; max-width: 640px; }
@@ -157,7 +147,6 @@
 .dc-pager-btns .dc-btn:disabled { opacity: .35; }
 
 @media (max-width: 860px) {
-  .dc { padding: 20px 16px 40px; }
   .dc-field-narrow { flex: 1 1 100%; }
   .dc-search-grow { min-width: 100%; }
 }

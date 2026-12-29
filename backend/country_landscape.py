@@ -11,13 +11,11 @@ role-separated, provenance-preserving country intelligence view with:
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ai_provider_normalizers import article_text_allowed
@@ -292,121 +290,60 @@ def _make_record(
 # Local Read-Only Source Adapters (Zero Network Calls)
 # ---------------------------------------------------------------------------
 
-def _read_ransomware_local(target_code: Optional[str], cutoff: Optional[datetime]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Read cached Ransomware Monitor / RansomLook / Ransomware.live snapshots from disk only."""
+def _read_ransomware_local(target_code: Optional[str], cutoff: Optional[datetime], access: Any = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Claims of Ransomware Intelligence that are already on this computer. Sends no request.
+
+    `access` is the Ransomware.live access of the analyst; without it only claims that everybody may read are used."""
     try:
-        import ransomware_monitor as rw_mon
         import ransomware_intel as rw_intel
+        claims = rw_intel.stored_claims(access)
     except Exception as exc:
-        return [], _coverage_entry("ransomware", "Ransomware Intelligence", "victimology", "unavailable", note=str(exc))
+        logger.warning("Stored ransomware claims could not be read: %s", type(exc).__name__)
+        return [], _coverage_entry("ransomware", "Ransomware Intelligence", "victimology", "unavailable", note="The stored claims could not be read.")
 
-    snap_dir = Path(getattr(rw_mon, "SNAPSHOT_DIR", ""))
-    raw_rows: List[Tuple[Dict[str, Any], str, str]] = []
-    latest_ts = ""
-
-    # 1. Read saved provider snapshots directly from disk (zero HTTP requests)
-    try:
-        for provider, path, params in (
-            ("ransomlook", "/recent", {"limit": 500}),
-            ("ransomlook", "/recent", {"limit": 200}),
-            ("ransomware_live", "/recentvictims", {}),
-        ):
-            data, fetched = rw_intel._saved(provider, path, params)
-            if fetched and fetched > latest_ts:
-                latest_ts = fetched
-            if isinstance(data, list):
-                for item in data:
-                    if isinstance(item, dict):
-                        raw_rows.append((item, provider, fetched))
-    except Exception:
-        pass
-
-    # 2. Also scan any saved monthly/page snapshots in SNAPSHOT_DIR/providers or SNAPSHOT_DIR/pages
-    if snap_dir.is_dir():
-        for sub in ("providers", "pages"):
-            sub_dir = snap_dir / sub
-            if not sub_dir.is_dir():
-                continue
-            for p in sorted(sub_dir.glob("*.json"))[:24]:
-                try:
-                    env = json.loads(p.read_text(encoding="utf-8"))
-                except Exception:
-                    continue
-                fetched = str(env.get("fetched_at") or env.get("snapshot_at") or "")
-                if fetched and fetched > latest_ts:
-                    latest_ts = fetched
-                payload = env.get("data")
-                rows_list: List[Any] = []
-                if isinstance(payload, list):
-                    rows_list = payload
-                elif isinstance(payload, dict):
-                    for key in ("victims", "items", "records"):
-                        if isinstance(payload.get(key), list):
-                            rows_list = payload[key]
-                            break
-                prov = str(env.get("provider") or "ransomware_monitor")
-                for item in rows_list:
-                    if isinstance(item, dict) and (item.get("post_title") or item.get("victim") or item.get("victim_name") or item.get("name")):
-                        raw_rows.append((item, prov, fetched))
-
-    seen_ids = set()
     records: List[Dict[str, Any]] = []
-    total_local = 0
-    for item, prov, fetched in raw_rows:
-        cc = normalize_country(item.get("country_code") or item.get("country"))
+    total_local, latest_ts = 0, ""
+    for claim in claims:
+        ts = _iso_str(claim.get("reported_at"))
+        latest_ts = max(latest_ts, ts)
+        cc = normalize_country(claim.get("country_code") or claim.get("country"))
         if not cc:
             continue
         total_local += 1
-        if target_code and cc != target_code:
+        if target_code and cc != target_code or cutoff is not None and ts and not _in_window(ts, cutoff):
             continue
-        ts = _iso_str(item.get("discovered") or item.get("published") or item.get("date") or item.get("attackdate") or fetched)
-        if cutoff is not None and ts and not _in_window(ts, cutoff):
-            continue
-        victim = str(item.get("victim_name") or item.get("victim") or item.get("post_title") or item.get("name") or "").strip()
-        group = str(item.get("group_name") or item.get("group") or item.get("threat_actor") or "").strip()
-        if not victim:
-            continue
-        dedup_key = (cc, _org_key(victim), group.lower(), ts[:10])
-        if dedup_key in seen_ids:
-            continue
-        seen_ids.add(dedup_key)
-        raw_sector = str(item.get("sector") or item.get("activity") or item.get("industry") or "").strip()
-        ind = normalize_industry(raw_sector)
-        is_rwlive = "live" in prov.lower() or "ransomware.live" in str(item.get("source") or "").lower()
-        src_label = "Ransomware.live" if is_rwlive else "Ransomware Monitor"
-        url = str(item.get("post_url") or item.get("url") or item.get("website") or "").strip()
-        domain = str(item.get("domain") or "").strip()
-        rec = _make_record(
-            record_id=f"rw:{cc}:{_org_key(victim)}:{group.lower()}:{ts[:10]}",
+        # One field of a joined claim can come from Ransomware.live, so the whole record keeps its restriction.
+        restricted = rw_intel.RW in claim["sources"]
+        records.append(_make_record(
+            record_id=f"rw:{claim['id']}",
             country_code=cc,
             geo_role="victim_location",
             lane="victimology",
             source_id="ransomware",
-            source_label=src_label,
+            source_label=" and ".join(claim["sources"]),
             entity_type="ransomware_claim",
-            title=victim,
-            summary=f"Claimed by {group}" + (f" ({raw_sector})" if raw_sector else ""),
-            organization=victim,
-            actor=group,
-            industry=ind,
-            raw_industry=raw_sector,
+            title=claim["name"],
+            summary=f"Claimed by {claim['group']}" + (f" ({claim['sector']})" if claim["sector"] else ""),
+            organization=claim["name"],
+            actor=claim["group"],
+            industry=normalize_industry(claim["sector"]),
+            raw_industry=claim["sector"],
             timestamp=ts,
-            url=url,
+            url=next((o["url"] for o in claim["observations"] if o["url"]), ""),
             verification="unverified_claim",
             confidence="leak_site_claim",
             provenance_note="Ransomware leak-site claim; unverified unless corroborated by official disclosure.",
-            ai_withheld=is_rwlive,
-            restricted=is_rwlive,
-            pivot={"tab": "ransom-victims", "query": victim, "group": group},
-            indicators=[domain] if domain else [],
-        )
-        records.append(rec)
+            ai_withheld=restricted,
+            restricted=restricted,
+            pivot={"tab": "ransom-victims", "query": claim["name"], "group": claim["group"]},
+            indicators=[claim["domain"]] if claim["domain"] else [],
+        ))
 
     status = _freshness_status(len(records), total_local, latest_ts)
     cov = _coverage_entry(
         "ransomware", "Ransomware Intelligence", "victimology", status,
         count=len(records), total_local=total_local, last_updated=latest_ts,
-        note="Leak-site claims are unverified; Ransomware.live records are AI-withheld.",
+        note="Leak-site claims are unverified. Records of Ransomware.live need a key and are not sent to AI services.",
         restricted=any(r["restricted"] for r in records),
     )
     return records, cov
@@ -431,8 +368,8 @@ def _read_breaches_local(target_code: Optional[str], cutoff: Optional[datetime])
     if not items:
         try:
             import daily_briefing as db_mod
-            snap = db_mod._load_latest() if hasattr(db_mod, "_load_latest") else None
-            if isinstance(snap, dict):
+            snap = db_mod.stored()
+            if snap:
                 br = (snap.get("lanes") or {}).get("breaches") or {}
                 if isinstance(br.get("items"), list):
                     items.extend(br["items"])
@@ -1088,9 +1025,10 @@ def _read_tweetfeed_local(target_code: Optional[str], cutoff: Optional[datetime]
     if not campaigns:
         try:
             import daily_briefing as db_mod
-            snap = db_mod._load_latest() if hasattr(db_mod, "_load_latest") else None
-            if isinstance(snap, dict):
-                tf_lane = (snap.get("lanes") or {}).get("tweetfeed") or {}
+            snap = db_mod.stored()
+            if snap:
+                periods = (snap.get("lanes") or {}).get("tweetfeed") or {}
+                tf_lane = max((p for p in periods.values() if isinstance(p, dict)), key=lambda p: len(p.get("campaigns") or []), default={})
                 campaigns.extend(tf_lane.get("campaigns") or [])
                 latest_ts = str(snap.get("collected_at") or snap.get("day") or "")
         except Exception:
@@ -1389,12 +1327,12 @@ def _activity_timeline(records: List[Dict[str, Any]], days: int, lanes: Tuple[st
 # Public API Functions
 # ---------------------------------------------------------------------------
 
-def list_countries(days: int = 30) -> Dict[str, Any]:
+def list_countries(days: int = 30, ransomware_access: Any = None) -> Dict[str, Any]:
     """Build country directory across all local MANTIS sources with separate role counts."""
     days_int = max(0, min(int(days or 0), 3650))
     cutoff = (_now_utc() - timedelta(days=days_int)) if days_int > 0 else None
 
-    rw_rows, rw_cov = _read_ransomware_local(None, cutoff)
+    rw_rows, rw_cov = _read_ransomware_local(None, cutoff, ransomware_access)
     br_rows, br_cov = _read_breaches_local(None, cutoff)
     kb_rows, mw_rows, kb_cov = _read_threat_actors_kb(None)
     cti_rows, cti_cov = _read_cti_articles_local(None, days_int, cutoff)
@@ -1493,6 +1431,7 @@ def country_landscape(
     is_admin: bool = False,
     page: int = 1,
     page_size: int = 25,
+    ransomware_access: Any = None,
 ) -> Dict[str, Any]:
     """Assemble role-separated local Country Threat Landscape for a canonical ISO-2 country."""
     cc = normalize_country(code)
@@ -1502,7 +1441,7 @@ def country_landscape(
     days_int = max(0, min(int(days or 0), 3650))
     cutoff = (_now_utc() - timedelta(days=days_int)) if days_int > 0 else None
 
-    rw_rows, rw_cov = _read_ransomware_local(cc, cutoff)
+    rw_rows, rw_cov = _read_ransomware_local(cc, cutoff, ransomware_access)
     br_rows, br_cov = _read_breaches_local(cc, cutoff)
     kb_rows, mw_rows, kb_cov = _read_threat_actors_kb(cc)
     cti_rows, cti_cov = _read_cti_articles_local(cc, days_int, cutoff)

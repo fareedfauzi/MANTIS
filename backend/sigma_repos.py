@@ -194,11 +194,105 @@ def is_restricted_sigma_yaml(yaml_text: str) -> bool:
     return False
 
 
+_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)  # the same rules as safe_load, much faster when libyaml is there
+# What was read from each file: path -> (change time, size, entry). A saved rule must not cost a new reading of the whole library.
+_PARSED: Dict[str, Any] = {}
+
+
+def _parse_rule_file(file_path: Path, repo_id: str, rel_file: str, rel_path: str, base_filename: str) -> Optional[Dict[str, Any]]:
+    content = file_path.read_text(encoding="utf-8", errors="replace")
+    try:
+        parsed = yaml.load(content, Loader=_LOADER)
+    except Exception:
+        try:
+            docs = list(yaml.load_all(content, Loader=_LOADER))
+            parsed = next((d for d in docs if isinstance(d, dict) and "title" in d), None)
+        except Exception:
+            parsed = None
+
+    if not isinstance(parsed, dict) or "title" not in parsed:
+        return None
+
+    rule_id = str(parsed.get("id") or base_filename)
+    raw_tags = parsed.get("tags") or []
+    if isinstance(raw_tags, str):
+        raw_tags = [raw_tags]
+    tags = [str(t).strip() for t in raw_tags if t is not None and str(t).strip()]
+
+    parsed_tags = extract_tags_and_mitre(tags)
+    logsource = parsed.get("logsource") or {}
+    if not isinstance(logsource, dict):
+        logsource = {}
+
+    # Emerging threat classification flags
+    cves = parsed_tags.get("cves") or []
+    # Also check title/description for CVE-YYYY-NNNN
+    raw_author = parsed.get("author")
+    author_str = ", ".join(str(a) for a in raw_author) if isinstance(raw_author, (list, tuple)) else str(raw_author or "Unknown")
+    raw_desc = parsed.get("description")
+    desc_str = " ".join(str(d) for d in raw_desc) if isinstance(raw_desc, (list, tuple)) else str(raw_desc or "")
+
+    text_corpus = f"{parsed.get('title', '')} {desc_str}".upper()
+    cve_matches = re.findall(r'CVE-\d{4}-\d{4,7}', text_corpus)
+    for cve_m in cve_matches:
+        cve_clean = cve_m.lower()
+        if cve_clean not in cves:
+            cves.append(cve_clean)
+
+    tags_clean = [str(t).lower() for t in tags if t]
+    is_ransomware = any(t in RANSOMWARE_TAGS for t in tags_clean) or any(t in text_corpus.lower() for t in ("ransomware", "lockbit", "akira", "blackcat", "wiper"))
+    is_apt = any(t in APT_TAGS for t in tags_clean) or any(t in text_corpus.lower() for t in ("apt28", "apt29", "lazarus", "sandworm", "volt typhoon"))
+    is_lolbas = any(t in LOLBAS_TAGS for t in tags_clean) or ("lolbas" in text_corpus.lower())
+    is_emerging = bool(cves) or is_ransomware or is_apt or is_lolbas or ("emerging" in tags_clean)
+
+    rights = sigma_rule_rights(parsed)
+
+    item = {
+        "key": rel_path,
+        "repo_id": repo_id,
+        "repo_name": REPOSITORIES.get(repo_id, {}).get("name", repo_id),
+        "filename": rel_file,
+        "file_path": str(file_path),
+        "id": rule_id,
+        "title": str(parsed.get("title") or "Untitled Rule"),
+        "status": str(parsed.get("status") or "stable").lower(),
+        "level": str(parsed.get("level") or "medium").lower(),
+        "description": desc_str.strip(),
+        "author": author_str.strip(),
+        "date": str(parsed.get("date", "")),
+        "modified": str(parsed.get("modified", "")),
+        "version": str(parsed.get("version") or ""),
+        "license": rights.get("license", ""),
+        "tlp": rights.get("sharing_tlp", ""),
+        "rights": rights,
+        "references": parsed.get("references") or [],
+        "tags": tags,
+        "mitre_tactics": _known_tactics(parsed_tags.get("tactics", [])),
+        "mitre_techniques": parsed_tags.get("techniques", []),
+        "cves": cves,
+        "logsource": {
+            "category": str(logsource.get("category") or "general").lower(),
+            "product": str(logsource.get("product") or "generic").lower(),
+            "service": str(logsource.get("service") or "").lower(),
+        },
+        "falsepositives": parsed.get("falsepositives") or [],
+        "is_emerging": is_emerging,
+        "is_ransomware": is_ransomware,
+        "is_apt": is_apt,
+        "is_lolbas": is_lolbas,
+        "is_cve": bool(cves),
+        "size_bytes": len(content),
+        "valid": True
+    }
+    return item
+
+
 def _build_index() -> List[Dict[str, Any]]:
     global _RULES_CACHE, _RULES_BY_KEY, _LAST_INDEX_TIME
 
     rules = []
     by_key = {}
+    seen_files = set()
     tombstones = load_tombstones()
 
     if not SIGMA_DATA_DIR.exists():
@@ -224,101 +318,29 @@ def _build_index() -> List[Dict[str, Any]]:
                 continue
 
             try:
-                content = file_path.read_text(encoding="utf-8", errors="replace")
-                try:
-                    parsed = yaml.safe_load(content)
-                except Exception:
-                    try:
-                        docs = list(yaml.safe_load_all(content))
-                        parsed = next((d for d in docs if isinstance(d, dict) and "title" in d), None)
-                    except Exception:
-                        parsed = None
-
-                if not isinstance(parsed, dict) or "title" not in parsed:
+                seen_files.add(str(file_path))
+                stat = file_path.stat()
+                known = _PARSED.get(str(file_path))
+                if not known or known[:2] != (stat.st_mtime_ns, stat.st_size):
+                    known = (stat.st_mtime_ns, stat.st_size, _parse_rule_file(file_path, repo_id, rel_file, rel_path, base_filename))
+                    _PARSED[str(file_path)] = known
+                item = known[2]
+                if item is None:
                     continue
-
-                rule_id = str(parsed.get("id") or base_filename)
-                raw_tags = parsed.get("tags") or []
-                if isinstance(raw_tags, str):
-                    raw_tags = [raw_tags]
-                tags = [str(t).strip() for t in raw_tags if t is not None and str(t).strip()]
-
-                parsed_tags = extract_tags_and_mitre(tags)
-                logsource = parsed.get("logsource") or {}
-                if not isinstance(logsource, dict):
-                    logsource = {}
-
-                # Emerging threat classification flags
-                cves = parsed_tags.get("cves") or []
-                # Also check title/description for CVE-YYYY-NNNN
-                raw_author = parsed.get("author")
-                author_str = ", ".join(str(a) for a in raw_author) if isinstance(raw_author, (list, tuple)) else str(raw_author or "Unknown")
-                raw_desc = parsed.get("description")
-                desc_str = " ".join(str(d) for d in raw_desc) if isinstance(raw_desc, (list, tuple)) else str(raw_desc or "")
-
-                text_corpus = f"{parsed.get('title', '')} {desc_str}".upper()
-                cve_matches = re.findall(r'CVE-\d{4}-\d{4,7}', text_corpus)
-                for cve_m in cve_matches:
-                    cve_clean = cve_m.lower()
-                    if cve_clean not in cves:
-                        cves.append(cve_clean)
-
-                tags_clean = [str(t).lower() for t in tags if t]
-                is_ransomware = any(t in RANSOMWARE_TAGS for t in tags_clean) or any(t in text_corpus.lower() for t in ("ransomware", "lockbit", "akira", "blackcat", "wiper"))
-                is_apt = any(t in APT_TAGS for t in tags_clean) or any(t in text_corpus.lower() for t in ("apt28", "apt29", "lazarus", "sandworm", "volt typhoon"))
-                is_lolbas = any(t in LOLBAS_TAGS for t in tags_clean) or ("lolbas" in text_corpus.lower())
-                is_emerging = bool(cves) or is_ransomware or is_apt or is_lolbas or ("emerging" in tags_clean)
-
-                rights = sigma_rule_rights(parsed)
-
-                item = {
-                    "key": rel_path,
-                    "repo_id": repo_id,
-                    "repo_name": REPOSITORIES.get(repo_id, {}).get("name", repo_id),
-                    "filename": rel_file,
-                    "file_path": str(file_path),
-                    "id": rule_id,
-                    "title": str(parsed.get("title") or "Untitled Rule"),
-                    "status": str(parsed.get("status") or "stable").lower(),
-                    "level": str(parsed.get("level") or "medium").lower(),
-                    "description": desc_str.strip(),
-                    "author": author_str.strip(),
-                    "date": str(parsed.get("date", "")),
-                    "modified": str(parsed.get("modified", "")),
-                    "version": str(parsed.get("version") or ""),
-                    "license": rights.get("license", ""),
-                    "tlp": rights.get("sharing_tlp", ""),
-                    "rights": rights,
-                    "references": parsed.get("references") or [],
-                    "tags": tags,
-                    "mitre_tactics": _known_tactics(parsed_tags.get("tactics", [])),
-                    "mitre_techniques": parsed_tags.get("techniques", []),
-                    "cves": cves,
-                    "logsource": {
-                        "category": str(logsource.get("category") or "general").lower(),
-                        "product": str(logsource.get("product") or "generic").lower(),
-                        "service": str(logsource.get("service") or "").lower(),
-                    },
-                    "falsepositives": parsed.get("falsepositives") or [],
-                    "is_emerging": is_emerging,
-                    "is_ransomware": is_ransomware,
-                    "is_apt": is_apt,
-                    "is_lolbas": is_lolbas,
-                    "is_cve": bool(cves),
-                    "size_bytes": len(content),
-                    "valid": True
-                }
 
                 rules.append(item)
                 by_key[rel_path] = item
                 by_key[f"{repo_id}/{base_filename}"] = item
-                by_key[rule_id] = item
+                by_key[item["id"]] = item
                 by_key[base_filename] = item
 
             except Exception as e:
                 logger.warning(f"Error parsing Sigma rule {file_path}: {e}")
 
-        # If zero rules found in all dirs, seed them!
+    for path in [p for p in _PARSED if p not in seen_files]:
+        del _PARSED[path]
+
+    # If zero rules found in all dirs, seed them!
     if not rules:
         seed_all_repositories()
         return index_rules(force=True)
@@ -461,8 +483,8 @@ def get_rule(repo_id: str, filename_or_id: str) -> Optional[Dict[str, Any]]:
     item = _RULES_BY_KEY.get(key) or _RULES_BY_KEY.get(filename_or_id)
     if not item:
         # Fallback search by filename in repo
-        target = SIGMA_DATA_DIR / repo_id / filename_or_id
-        if not target.exists():
+        target = _safe_target(repo_id, filename_or_id)
+        if target is None or not target.is_file():
             return None
         content = target.read_text(encoding="utf-8", errors="replace")
     else:

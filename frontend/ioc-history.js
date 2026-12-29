@@ -5,7 +5,9 @@
     const U = window.MantisUtils, { escapeHtml: esc, icon, badge, stateHtml, menuHtml, copyText } = U;
     const TYPES = { hash: 'Hash', domain: 'Domain', ip: 'IP', url: 'URL', keyword: 'Keyword' };
     const KEEP = 50; // newest lookups kept for each type
-    const INDEX_KEY = 'mantis_ioc_history_index';
+    const INDEX_KEY = 'mantis_ioc_history_index_2'; // 2: the status says how a lookup ended
+    try { localStorage.removeItem('mantis_ioc_history_index'); } catch { /* no storage */ }
+    const live = new Map(); // entries of lookups that this page started
 
     // ---- Storage ----
     let opening = null;
@@ -94,7 +96,7 @@
         if (!Object.hasOwn(TYPES, type) && type !== 'infra') return;
         const data = withoutRestricted(JSON.parse(JSON.stringify(results))), run = window.IocSearch.runOf(results), lookup = window.IocSearch.metaFor(results);
         if (data.pulsedive) data.pulsedive = window.IocPulsedive.forHistory(data.pulsedive);
-        const fresh = !run || run.fresh, account = owner();
+        const fresh = !run || run.fresh, account = owner(), turn = run ? run.saveTurn = (run.saveTurn || 0) + 1 : 0;
         if (run) run.fresh = false;
         const t = lookup?.collected_at || Date.now();
         let saved = null;
@@ -106,12 +108,12 @@
                 const keep = record => { saved = record; };
                 // A first request makes this wait for an earlier save of the same lookup, which sets historyId.
                 store.count().onsuccess = () => {
-                    if (owner() !== account) return;
+                    if (owner() !== account || (run && run.saveTurn !== turn)) return; // a later save of this lookup has the newer state
                     const add = () => {
                         const record = { type, q, t, data, lookup, owner: account };
                         store.add(record).onsuccess = event => {
                             record.id = event.target.result;
-                            if (run) run.historyId = record.id;
+                            if (run) { run.historyId = record.id; live.set(record.id, run); }
                             ownedIds.add(record.id);
                             keep(record);
                             store.index('type').getAllKeys(IDBKeyRange.only(type)).onsuccess = keys => {
@@ -173,15 +175,19 @@
 
     // ---- Filters ----
     const STATUS = {
-        completed: ['Completed', 'valid', 'Every queried source answered'],
-        partial: ['Partial', 'medium', 'Some sources failed. Their records are unknown.'],
-        failed: ['Failed', 'critical', 'No source answered'],
+        running: ['In Progress', 'low', 'The lookup is still running'],
+        done: ['Done', 'valid', 'The lookup finished. Single sources can still have failed, see Sources.'],
+        error: ['Error', 'critical', 'An error in MANTIS stopped the lookup'],
         cancelled: ['Cancelled', 'neutral', 'Stopped before every source answered'],
-        unknown: ['Not recorded', 'neutral', 'Saved before MANTIS recorded collection details']
+        unknown: ['Unknown', 'neutral hd-muted', 'MANTIS has no record of how this lookup ended']
     };
     const RANGES = { '': 'Any date', 1: 'Today', 7: 'Last 7 days', 30: 'Last 30 days', custom: 'Custom range' };
     const blank = () => ({ type: 'all', q: '', status: '', range: '', from: '', to: '', sort: 'newest', page: 1, size: 25 });
-    const statusOf = entry => entry.s?.status || 'unknown';
+    /** A lookup whose page was closed stays "running" in the storage. Nobody recorded how it ended. */
+    const statusOf = entry => {
+        const status = entry.s?.status;
+        return !Object.hasOwn(STATUS, status || '') || (status === 'running' && live.get(entry.id)?.state !== 'running') ? 'unknown' : status;
+    };
     /** Refanged, so that 192[.]0 and hxxp:// find the stored value. */
     const plain = text => String(text).toLowerCase().trim().replace(/\[\.\]|\(\.\)|\{\.\}|\[dot\]/g, '.').replace(/\[:\]/g, ':').replace(/^hxxp/, 'http');
     function select(entries, f, now = new Date()) {
@@ -214,7 +220,7 @@
         $('history-filters').innerHTML = `<div class="sigma-search-wrap">${icon('search')}<input type="text" class="sigma-search-input" data-field="q" value="${esc(f.q)}" placeholder="Search indicator" aria-label="Search indicator"></div>
             <select class="sigma-filter-select" data-field="range" aria-label="Date range">${options(RANGES, f.range)}</select>
             <span class="ih-dates"${f.range === 'custom' ? '' : ' hidden'}><input type="date" class="hd-input" data-field="from" value="${f.from}" aria-label="From date"><span>to</span><input type="date" class="hd-input" data-field="to" value="${f.to}" aria-label="To date"></span>
-            <select class="sigma-filter-select" data-field="status" aria-label="Collection status">${options({ '': 'All statuses', ...STATUS }, f.status)}</select>
+            <select class="sigma-filter-select" data-field="status" aria-label="Status">${options({ '': 'All statuses', ...STATUS }, f.status)}</select>
             <select class="sigma-filter-select" data-field="sort" aria-label="Sort by">${options({ newest: 'Newest first', oldest: 'Oldest first' }, f.sort)}</select>
             <button type="button" class="sigma-btn-secondary" data-ih="reset" hidden>${icon('close')} Clear Filters</button>`;
         if (changed) { $('history-older').hidden = true; hideList(view === 'infra-history'); page.entries = []; $('history-grid').innerHTML = stateHtml('loading', 'Loading lookups'); $('history-pager').style.display = 'none'; }
@@ -236,18 +242,22 @@
             $('history-pager').style.display = 'none';
         }
     }
-    function sourcesCell(s) {
+    /** The entry made at the start of a lookup has no counts yet. */
+    const uncounted = s => s?.status === 'running' && !s.queried;
+    function sourcesCell(e) {
+        const s = e.s;
+        if (uncounted(s)) return `<span class="hd-muted">${statusOf(e) === 'running' ? 'Collecting' : 'Not recorded'}</span>`;
         if (!s) return '<span class="hd-muted" title="Saved before MANTIS recorded collection details">Not recorded</span>';
         const chosen = s.selected === null ? '' : `${s.selected} selected, ${s.eligible} eligible. `;
-        return `<span title="${esc(`${chosen}Queried: ${s.names.join(', ') || 'none'}`)}">${s.answered} of ${s.queried} completed</span><small class="hd-muted">${s.results} with results</small>`;
+        return `<span title="${esc(`${chosen}Queried: ${s.names.join(', ') || 'none'}`)}">${s.answered} of ${s.queried} completed</span><small class="hd-muted">${s.results} with results${s.failed ? `, ${s.failed} failed` : ''}</small>`;
     }
     const previousFor = entry => page.entries.find(other => other.id !== entry.id && other.type === entry.type && plain(other.q) === plain(entry.q) && (other.t < entry.t || (other.t === entry.t && other.id < entry.id)));
     const row = e => {
         const [label, tone, hint] = STATUS[statusOf(e)], act = (name, glyph, title) => `<button type="button" class="sgm-icon-btn" data-ih="${name}" title="${title}" aria-label="${title}: ${esc(e.q)}">${icon(glyph)}</button>`;
         const prev = previousFor(e);
-        const narrowMeta = `${typeName(e.type)}${e.s ? ` · ${e.s.answered}/${e.s.queried} answered (${e.s.results} with results)` : ''}`;
+        const narrowMeta = `${typeName(e.type)}${e.s && !uncounted(e.s) ? ` · ${e.s.answered}/${e.s.queried} answered (${e.s.results} with results${e.s.failed ? `, ${e.s.failed} failed` : ''})` : ''}`;
         return `<tr data-id="${e.id}"><td><button type="button" class="ti-linkbtn hd-mono ih-value" data-ih="view" title="${esc(e.q)}">${esc(e.q)}</button><small class="hd-muted ih-narrow-meta">${esc(narrowMeta)}</small></td><td class="ih-col-type">${esc(typeName(e.type))}</td>
-            <td class="ih-sources ih-col-sources">${sourcesCell(e.s)}</td><td>${badge(tone, label, hint)}</td><td>${esc(window.IocSearch.dateTime(e.t))}</td>
+            <td class="ih-sources ih-col-sources">${sourcesCell(e)}</td><td>${badge(tone, label, hint)}</td><td>${esc(window.IocSearch.dateTime(e.t))}</td>
             <td><div class="sgm-row-actions">${act('view', 'visibility', 'View Results')}${act('rerun', 'redo', 'Run Again')}${menuHtml(`${prev ? `<button type="button" data-ih="compare">${icon('compare_arrows')} Compare with Previous</button>` : ''}<button type="button" data-ih="copy">${icon('content_copy')} Copy Indicator</button><button type="button" class="danger" data-ih="delete">${icon('delete')} Delete History Entry</button>`)}</div></td></tr>`;
     };
     function draw() {
@@ -267,7 +277,7 @@
         const reset = $('history-filters').querySelector('[data-ih="reset"]');
         reset.hidden = !filtered(f);
         f.page = Math.min(f.page, Math.max(1, Math.ceil(rows.length / f.size)));
-        grid.innerHTML = rows.length ? `<div class="hd-table-wrap"><table class="hd-table ih-table"><thead><tr><th>Indicator</th><th class="ih-col-type">Type</th><th class="ih-col-sources">Sources</th><th>Collection Status</th><th>Last Lookup</th><th>Actions</th></tr></thead>
+        grid.innerHTML = rows.length ? `<div class="hd-table-wrap"><table class="hd-table ih-table"><thead><tr><th>Indicator</th><th class="ih-col-type">Type</th><th class="ih-col-sources">Sources</th><th>Status</th><th>Last Lookup</th><th>Actions</th></tr></thead>
                 <tbody>${rows.slice((f.page - 1) * f.size, f.page * f.size).map(row).join('')}</tbody></table></div>`
             : filtered(f) ? stateHtml('search', 'No lookup matches', 'Change or clear the filters.')
                 : stateHtml('empty', f.type === 'all' ? 'No lookups yet' : `No ${typeName(f.type)} lookups yet`, `Lookups are saved in this browser. The newest ${KEEP} of each type are kept.`);
@@ -352,6 +362,7 @@
         if (name === 'copy') { await copyText(entry.q); window.showNotification('Indicator copied.'); return; }
         if (name === 'rerun') { hooks.rerun(entry); return; }
         if (name === 'compare') { await openCompare(entry); return; }
+        if (name === 'view' && statusOf(entry) === 'running') { hooks.resume(); return; }
         if (name === 'view') {
             const record = await read(entry.id, account);
             if (record) hooks.view(record);
@@ -402,5 +413,8 @@
         })()));
     }
 
-    window.IocHistory = { init, open, save, list, read, remove, clear, select, blank, withoutRestricted, compareRecords };
+    /** Shows one entry of list(), like its row on the history page does. */
+    const openEntry = entry => guarded(act('view', entry));
+
+    window.IocHistory = { STATUS, statusOf, init, open, openEntry, save, list, read, remove, clear, select, blank, withoutRestricted, compareRecords };
 })();

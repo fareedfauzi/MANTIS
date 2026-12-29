@@ -51,7 +51,7 @@
         const id = `cm-list-${Math.random().toString(36).slice(2)}`;
         box.classList.add('cm-select');
         box.innerHTML = `<div class="sigma-search-wrap">${icon('search')}<input type="text" class="sigma-search-input" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="${id}" aria-label="${esc(label)}" placeholder="${esc(placeholder)}" autocomplete="off" value="${esc(value ? text(value) : '')}">
-            <button type="button" class="cm-clear" title="Clear" aria-label="Clear" ${value ? '' : 'hidden'}>${icon('close')}</button></div><div class="cm-options dark-scroll" id="${id}" role="listbox" hidden></div>`;
+            <button type="button" class="cm-clear" title="Clear" aria-label="Clear" ${value ? '' : 'hidden'}>${icon('close')}</button></div><div class="cm-options dark-scroll" id="${id}" role="listbox" tabindex="-1" hidden></div>`;
         const input = box.querySelector('input'), list = box.querySelector('.cm-options'), clear = box.querySelector('.cm-clear');
         const show = on => { list.hidden = !on; input.setAttribute('aria-expanded', String(on)); };
         const choose = item => { chosen = item; input.value = item ? text(item) : ''; clear.hidden = !item; show(false); onChange?.(item); };
@@ -111,18 +111,18 @@
     // ---- Add to Case ----
     /**
      * Opens the shared dialog. `items`: [{ label, detail, part: 'iocs' | 'evidence' | 'samples', data, checked }].
-     * `extra` is sent as it is (a Binary Lab analysis or a visualization). `open` is the case tab to show afterwards.
+     * `extra` is sent as it is (a Binary Lab analysis or a visualization). `open` is the case tab to show afterwards, `current` the case that is already chosen.
      */
-    function addToCase({ title = 'Add to Case', items = [], extra = {}, summary = '', notice = '', open = 'overview', onOpen, onDone, send = body => api('/add', 'POST', body) }) {
+    function addToCase({ title = 'Add to Case', items = [], extra = {}, summary = '', notice = '', open = 'overview', current = null, onOpen, onDone, send = body => api('/add', 'POST', body) }) {
         const several = items.length > 1;
         const modal = openModal({ title, body: `<div class="cm-form">
-            <section class="cm-field"><span class="cm-label">Selected intelligence</span>${summary}${items.length ? `<div class="cm-pick dark-scroll">${items.map((item, i) => `<label class="cm-pick-row">${several ? `<input type="checkbox" data-item="${i}" ${item.checked === false ? '' : 'checked'}>` : ''}<span class="cm-option"><strong class="${item.part === 'evidence' ? '' : 'hd-mono'}">${esc(item.label)}</strong><small>${esc(item.detail || '')}</small></span></label>`).join('')}</div>` : ''}${notice ? `<p class="hd-muted">${esc(notice)}</p>` : ''}</section>
-            <section class="cm-field"><div class="ti-switch" role="group" aria-label="Destination"><button type="button" class="active" data-target="existing" aria-pressed="true">${icon('folder_open')} Existing case</button><button type="button" data-target="new" aria-pressed="false">${icon('add')} New case</button></div>
+            <section class="cm-field"><span class="cm-label">Selected intelligence</span>${summary}${items.length ? `<div class="cm-pick dark-scroll">${items.map((item, i) => `<label class="cm-pick-row">${several ? `<input type="checkbox" data-item="${i}" ${item.checked === false ? '' : 'checked'}>` : ''}<span class="cm-option"><strong class="${['evidence', 'findings'].includes(item.part) ? '' : 'hd-mono'}">${esc(item.label)}</strong><small>${esc(item.detail || '')}</small></span></label>`).join('')}</div>` : ''}${notice ? `<p class="hd-muted">${esc(notice)}</p>` : ''}</section>
+            <section class="cm-field"><div class="mantis-tabs ti-switch" role="group" aria-label="Destination"><button type="button" class="active" data-target="existing" aria-pressed="true">${icon('folder_open')} Existing case</button><button type="button" data-target="new" aria-pressed="false">${icon('add')} New case</button></div>
                 <div data-pane="existing"></div><div data-pane="new" hidden><label class="cm-field"><span class="cm-label">Case name</span><input type="text" class="hd-input" name="name" maxlength="200"></label><label class="cm-field"><span class="cm-label">Description <small>Optional</small></span><textarea class="hd-input" name="description" rows="2" maxlength="10000"></textarea></label></div></section>
             <label class="cm-field"><span class="cm-label">Context for this case <small>Optional</small></span><textarea class="hd-input" name="note" rows="3" maxlength="5000" placeholder="Why this matters for the investigation"></textarea></label>
             <p class="hd-alert error cm-error" role="alert" hidden></p></div>`,
             footer: `${button('Cancel', '', 'data-modal-close')}${button('Add to Case', 'add', 'data-save', 'primary')}` });
-        const picker = caseSelect(modal.querySelector('[data-pane="existing"]'));
+        const picker = caseSelect(modal.querySelector('[data-pane="existing"]'), { value: current });
         let target = 'existing';
         picker.input.focus();
         modal.addEventListener('click', event => {
@@ -261,7 +261,7 @@
             const list = result.rows.filter(r => !shown || r.status === shown);
             return `<div class="hd-table-wrap cm-scroll dark-scroll"><table class="hd-table"><thead><tr><th>Entry</th><th>Type</th><th>Result</th><th>Details</th></tr></thead><tbody>${list.slice(0, 200).map(r => `<tr><td><span class="hd-mono cm-break">${esc(r.value)}</span></td><td>${esc(TYPES[r.type] || '')}</td><td>${badge(RESULT[r.status][1], RESULT[r.status][0])}</td><td class="cm-wrap">${esc(r.reason || (r.status === 'existing' ? `${r.linked ? 'Already linked to this case. ' : ''}Assessment ${r.assessment}, kept as it is.` : ''))}</td></tr>`).join('')}</tbody></table></div>${list.length > 200 ? `<p class="hd-muted">${number(list.length - 200)} more entries are not shown.</p>` : ''}`;
         }
-        const filter = result => `<div class="ti-switch" role="group" aria-label="Entries shown">${[['', `All ${number(result.rows.length)}`], ...Object.entries(RESULT).filter(([k]) => result.counts[k]).map(([k, [name]]) => [k, `${name} ${number(result.counts[k])}`])].map(([k, name]) => `<button type="button" class="${k === shown ? 'active' : ''}" aria-pressed="${k === shown}" data-shown="${k}">${esc(name)}</button>`).join('')}</div>`;
+        const filter = result => `<div class="mantis-tabs ti-switch" role="group" aria-label="Entries shown">${[['', `All ${number(result.rows.length)}`], ...Object.entries(RESULT).filter(([k]) => result.counts[k]).map(([k, [name]]) => [k, `${name} ${number(result.counts[k])}`])].map(([k, name]) => `<button type="button" class="${k === shown ? 'active' : ''}" aria-pressed="${k === shown}" data-shown="${k}">${esc(name)}</button>`).join('')}</div>`;
         const watchFilter = (result, draw) => body.querySelectorAll('[data-shown]').forEach(b => b.addEventListener('click', () => { shown = b.dataset.shown; draw(result); }));
         function review(result) {
             const usable = result.counts.new + result.counts.existing;

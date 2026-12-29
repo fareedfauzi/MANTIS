@@ -31,16 +31,20 @@ KEEP_BACKUPS = 2
 
 # Database file -> version of its stored structure. A missing entry means that this release does not change it.
 SCHEMA_VERSIONS = {
-    "aem.db": 1,
+    "aem.db": 3,
     "credential_stealer.db": 2,
     "cti_articles.db": 3,
+    "discord_c2_dump.db": 2,
     "infra_hunts.db": 2,
     "opendir_hunt.db": 3,
+    "reputation_feeds.db": 2,
+    "sample_similarity.db": 2,
     "telegram_intel.db": 2,
     "threat_hunting.db": 2,
+    "users.db": 2,
     "x_monitor.db": 2,
 }
-_PATH_OVERRIDES = {"credential_stealer.db": "MANTIS_CS_DB", "opendir_hunt.db": "MANTIS_OPENDIR_DB", "telegram_intel.db": "TG_DB_PATH", "x_monitor.db": "MANTIS_X_MONITOR_DB"}
+_PATH_OVERRIDES = {"credential_stealer.db": "MANTIS_CS_DB", "opendir_hunt.db": "MANTIS_OPENDIR_DB", "reputation_feeds.db": "MANTIS_REPUTATION_FEEDS_DB", "sample_similarity.db": "MANTIS_SIMILARITY_DB", "telegram_intel.db": "TG_DB_PATH", "x_monitor.db": "MANTIS_X_MONITOR_DB"}
 
 RETIRED_DATABASES = ("infra_pivoting.db",)
 
@@ -93,6 +97,17 @@ def backup_database(path: str, label: str, folder: str = "") -> str:
         os.remove(os.path.join(folder, old))
     logger.info("Backed up %s to %s", name, target)
     return target
+
+
+def add_column(conn: sqlite3.Connection, table: str, column: str, declaration: str) -> None:
+    """Adds a column that is missing. After an update several requests can open the database at the same moment, then one of them is first."""
+    if column in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
+        return
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc):
+            raise
 
 
 def _tables(conn: sqlite3.Connection) -> Dict[str, str]:

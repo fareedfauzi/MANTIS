@@ -951,8 +951,6 @@
         animateFlows: true,
         searchQuery: '',
         activeCatFilter: 'all',
-        paletteCollapsed: false,
-        inspectorCollapsed: false,
         collapsedCats: new Set(['hunt_detect', 'redteam_ad', 'threats', 'network', 'security', 'servers', 'endpoints', 'ot']),
 
         // Viewport transform
@@ -986,6 +984,8 @@
         draggingEdgeStep: null,
         marquee: null,
         hoveredNodeId: null,
+        userMoved: false, // the user panned or zoomed, so do not refit on their behalf
+        beforeDrag: null,
 
         // Undo / Redo stacks
         undoStack: [],
@@ -1157,19 +1157,35 @@
         } catch (_) {}
     };
 
-    const pushHistory = () => {
-        state.undoStack.push(serializeDiagram());
+    const pushHistory = (snapshot = serializeDiagram()) => {
+        state.undoStack.push(snapshot);
         if (state.undoStack.length > 40) state.undoStack.shift();
         state.redoStack = [];
         saveToLocalStorage();
         updateToolbarButtons();
     };
 
+    // A press on the canvas only becomes an undo step once something really changes.
+    const armHistory = () => { state.beforeDrag = serializeDiagram(); };
+    const commitHistory = () => {
+        if (state.beforeDrag) pushHistory(state.beforeDrag);
+        state.beforeDrag = null;
+    };
+
+    const syncCanvasSettings = () => {
+        const wrap = document.getElementById('dd-canvas-wrap');
+        if (wrap) wrap.className = `dd-canvas-wrap theme-${state.canvasTheme}${state.showGrid ? '' : ' no-grid'}`;
+        document.getElementById('dd-btn-snap')?.setAttribute('aria-pressed', String(state.snapToGrid));
+    };
+
     const applySnapshot = (snapData) => {
         if (!snapData) return;
         state.title = snapData.title || 'Untitled Threat Diagram';
         state.defaultFont = snapData.defaultFont || 'Plus Jakarta Sans';
-        if (snapData.canvasTheme) state.canvasTheme = snapData.canvasTheme;
+        if (['dark', 'white', 'transparent'].includes(snapData.canvasTheme)) state.canvasTheme = snapData.canvasTheme;
+        for (const key of ['showGrid', 'snapToGrid', 'animateFlows']) {
+            if (typeof snapData[key] === 'boolean') state[key] = snapData[key];
+        }
         state.zones = JSON.parse(JSON.stringify(snapData.zones || []));
         state.nodes = JSON.parse(JSON.stringify(snapData.nodes || []));
         state.edges = JSON.parse(JSON.stringify(snapData.edges || []));
@@ -1181,10 +1197,9 @@
             if (n.imageSrc) getOrLoadImage(n.imageSrc);
         });
 
-        const topFont = document.getElementById('dd-global-font');
-        if (topFont) topFont.value = state.defaultFont;
         const disp = document.getElementById('dd-diagram-title-input');
         if (disp) disp.value = state.title;
+        syncCanvasSettings();
 
         saveToLocalStorage();
         updateToolbarButtons();
@@ -1192,11 +1207,20 @@
         requestRender();
     };
 
+    // Undo restores the diagram, not how the canvas is displayed.
+    const restoreStep = (snapshot) => applySnapshot({
+        ...snapshot,
+        canvasTheme: state.canvasTheme,
+        showGrid: state.showGrid,
+        snapToGrid: state.snapToGrid,
+        animateFlows: state.animateFlows,
+    });
+
     const undo = () => {
         if (!state.undoStack.length) return;
         state.redoStack.push(serializeDiagram());
         const prev = state.undoStack.pop();
-        applySnapshot(prev);
+        restoreStep(prev);
         showToast('Undid last action');
     };
 
@@ -1204,7 +1228,7 @@
         if (!state.redoStack.length) return;
         state.undoStack.push(serializeDiagram());
         const next = state.redoStack.pop();
-        applySnapshot(next);
+        restoreStep(next);
         showToast('Redid action');
     };
 
@@ -1834,16 +1858,20 @@
         reader.readAsDataURL(file);
     };
 
+    // A template, blank canvas or file replaces the diagram: undoable, and never written over the open saved document.
+    const loadDiagram = (diagram) => {
+        window.MantisStudio?.startNewDocument('diagram');
+        pushHistory();
+        applySnapshot(diagram);
+        fitToScreen();
+    };
+
     const importProjectFile = (file) => {
         if (!file) return;
         const reader = new FileReader();
         reader.onload = () => {
             try {
-                const parsed = JSON.parse(String(reader.result || '{}'));
-                const diag = parseImportedProjectPayload(parsed);
-                pushHistory();
-                applySnapshot(diag);
-                setTimeout(fitToScreen, 30);
+                loadDiagram(window.MantisCanvasCore.readProject(String(reader.result), 'diagram', parseImportedProjectPayload));
                 showToast(`Imported diagram file: ${file.name}`);
             } catch (err) {
                 showToast(`Failed to import file: ${err.message}`, true);
@@ -1877,6 +1905,10 @@
     const copySelectedToClipboard = async () => {
         if (!state.selectedIds.size) {
             showToast('Select a node, image, zone, or note first to copy', true);
+            return;
+        }
+        if (state.selectedType === 'edge') {
+            showToast('A connection cannot be copied on its own. Select a node, zone or note.', true);
             return;
         }
         if (state.selectedType === 'node') {
@@ -1984,7 +2016,7 @@
             ctx.fillRect(0, 0, width, height);
         }
 
-        if (showGrid && !isTransparent && isExport) {
+        if (showGrid && !isTransparent) {
             ctx.fillStyle = isWhite ? 'rgba(15, 23, 42, 0.10)' : 'rgba(148, 163, 184, 0.12)';
             const step = 24;
             for (let gx = step / 2; gx < width; gx += step) {
@@ -2725,21 +2757,13 @@
         showToast(`Downloaded ${labelMap[bgTheme] || 'PNG'}`);
     };
 
-    const copyDiagramPNGToClipboard = (bgTheme = state.canvasTheme) => {
-        const offCanvas = renderOffscreenCanvas(bgTheme);
-        offCanvas.toBlob(async (blob) => {
-            if (!blob) return;
-            try {
-                if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
-                    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-                    showToast(`Copied diagram PNG (${bgTheme} background) to clipboard!`);
-                } else {
-                    showToast('Clipboard image API not supported in this browser context', true);
-                }
-            } catch (err) {
-                showToast(`Copy failed: ${err.message}`, true);
-            }
-        }, 'image/png');
+    const copyDiagramPNG = async (bgTheme) => {
+        try {
+            await window.MantisCanvasCore.copyCanvasPng(renderOffscreenCanvas(bgTheme));
+            showToast('Copied the diagram as PNG');
+        } catch (err) {
+            showToast(`Copy failed: ${err.message}`, true);
+        }
     };
 
     const exportSVG = (bgTheme = 'transparent') => {
@@ -2940,9 +2964,11 @@
         const rect = canvas.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
         const b = computeDiagramBounds();
-        const padTop = 64;
-        const padBottom = 56;
-        const padX = 56;
+        state.userMoved = false;
+        // Room for the floating toolbar and the zoom controls; the bounds already include a margin.
+        const padTop = 48;
+        const padBottom = 40;
+        const padX = 8;
         const availW = Math.max(200, rect.width - padX * 2);
         const availH = Math.max(180, rect.height - padTop - padBottom);
         const scaleX = availW / b.w;
@@ -2991,8 +3017,8 @@
         </div>
     `;
 
-    const CAT_PILLS = [
-        { id: 'all', label: 'All' },
+    const CATEGORY_CHOICES = [
+        { id: 'all', label: 'All categories' },
         { id: 'flow', label: 'Process Flow' },
         { id: 'cti_osint', label: 'CTI' },
         { id: 'dfir', label: 'DFIR' },
@@ -3011,25 +3037,27 @@
         if (!pane) return;
 
         pane.innerHTML = `
-            <!-- Spacious 3-Section Studio Topbar (Never Crowded) -->
             <header class="dd-topbar">
-                <!-- Left: Icon + Spacious Editable Diagram Title -->
                 <div class="dd-topbar-left">
                     <div class="dd-brand-icon"><span class="material-symbols-outlined" aria-hidden="true">schema</span></div>
-                    <div class="dd-brand-title-wrap">
-                        <input type="text" id="dd-diagram-title-input" class="dd-brand-title-input" value="${esc(state.title)}" title="Click to rename diagram">
-                    </div>
+                    <input type="text" id="dd-diagram-title-input" class="dd-brand-title-input" value="${esc(state.title)}" title="Rename diagram" aria-label="Diagram name">
                 </div>
 
-                <!-- Center: Graph Templates + Font Family + Undo/Redo -->
                 <div class="dd-topbar-center">
                     <div class="dd-dropdown" id="dd-templates-dropdown">
-                        <button type="button" class="dd-btn dd-btn-surface" id="dd-btn-templates">
-                            <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">auto_awesome</span>
-                            <span>Graph Templates</span>
-                            <span class="material-symbols-outlined" style="font-size:14px; opacity:0.65;" aria-hidden="true">keyboard_arrow_down</span>
+                        <button type="button" class="dd-btn dd-btn-surface" id="dd-btn-templates" title="New canvas, open a file or start from a template" aria-label="Templates">
+                            <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
+                            <span class="dd-btn-label">Templates</span>
+                            <span class="material-symbols-outlined" aria-hidden="true">keyboard_arrow_down</span>
                         </button>
-                        <div class="dd-dropdown-menu dark-scroll">
+                        <div class="dd-dropdown-menu dd-menu-start dark-scroll">
+                            <div class="dd-dropdown-sec">Start from</div>
+                            <button type="button" class="dd-dropdown-item" id="dd-btn-clear-all">
+                                <span class="material-symbols-outlined" aria-hidden="true">add</span> Blank canvas
+                            </button>
+                            <button type="button" class="dd-dropdown-item" id="dd-menu-import-file">
+                                <span class="material-symbols-outlined" aria-hidden="true">upload_file</span> Project file (.mantis-draw, .json)
+                            </button>
                             <div class="dd-dropdown-sec">Enterprise &amp; Network Topologies</div>
                             <button type="button" class="dd-dropdown-item" data-dd-template="netdraw_enterprise">
                                 <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">lan</span> Enterprise Multi-VLAN &amp; M365 Hybrid
@@ -3088,18 +3116,10 @@
                                 <span class="material-symbols-outlined" style="color:#f97316;" aria-hidden="true">code</span> Detection &amp; Telemetry Pipeline
                             </button>
 
-                            <div class="dd-dropdown-sec">Canvas</div>
-                            <button type="button" class="dd-dropdown-item" id="dd-btn-clear-all" style="color:#fca5a5;">
-                                <span class="material-symbols-outlined" style="color:#ef4444;" aria-hidden="true">cleaning_services</span> New Blank Canvas
-                            </button>
                         </div>
                     </div>
 
-                    <div class="dd-pill-group" role="group" aria-label="Font & History">
-                        <select id="dd-global-font" class="dd-font-select-top" title="Default Diagram Font Family">
-                            ${renderFontOptionsHtml(state.defaultFont, false)}
-                        </select>
-                        <span class="dd-divider"></span>
+                    <div class="dd-pill-group" role="group" aria-label="History">
                         <button type="button" class="dd-btn icon-only" id="dd-btn-undo" title="Undo (Ctrl+Z)" disabled>
                             <span class="material-symbols-outlined" aria-hidden="true">undo</span>
                         </button>
@@ -3109,73 +3129,20 @@
                     </div>
                 </div>
 
-                <!-- Right: PNG Download (Transparent, Dark, White) & Project / SVG Menu -->
+                <!-- The Workspace status, Save and Focus controls are added here by studio-common.js -->
                 <div class="dd-topbar-right">
-                    <div class="dd-pill-group" role="group" aria-label="Download PNG">
-                        <span class="dd-export-label"><span class="material-symbols-outlined" aria-hidden="true">download</span> PNG</span>
-                        <button type="button" class="dd-export-btn" id="dd-dl-png-transparent" title="Download PNG (Transparent Background)">
-                            <span class="dd-dot-swatch dd-dot-transparent"></span> Transparent
-                        </button>
-                        <button type="button" class="dd-export-btn" id="dd-dl-png-dark" title="Download PNG (Dark Background)">
-                            <span class="dd-dot-swatch dd-dot-dark"></span> Dark
-                        </button>
-                        <button type="button" class="dd-export-btn" id="dd-dl-png-white" title="Download PNG (White Background)">
-                            <span class="dd-dot-swatch dd-dot-white"></span> White
-                        </button>
-                    </div>
-
-                    <div class="dd-dropdown" id="dd-svg-dropdown">
-                        <button type="button" class="dd-btn dd-btn-surface" id="dd-btn-svg-menu" title="Save/Import .mantis-draw Project or Export SVG">
-                            <span class="material-symbols-outlined" style="color:var(--dd-emerald);" aria-hidden="true">verified_user</span>
-                            <span>Project / SVG</span>
-                            <span class="material-symbols-outlined" style="font-size:14px; opacity:0.65;" aria-hidden="true">keyboard_arrow_down</span>
-                        </button>
-                        <div class="dd-dropdown-menu">
-                            <div class="dd-dropdown-sec">Editable Project Format (.mantis-draw)</div>
-                            <button type="button" class="dd-dropdown-item" id="dd-menu-export-mantis">
-                                <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">download</span> Export .mantis-draw File (Ctrl+S)
-                            </button>
-                            <button type="button" class="dd-dropdown-item" id="dd-menu-import-file">
-                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">upload_file</span> Import .mantis-draw / .json File
-                            </button>
-                            <button type="button" class="dd-dropdown-item" id="dd-menu-export-json">
-                                <span class="material-symbols-outlined" style="color:#94a3b8;" aria-hidden="true">code</span> Export Raw .json File
-                            </button>
-                            <div class="dd-dropdown-sec">Vector SVG Download</div>
-                            <button type="button" class="dd-dropdown-item" data-dd-svg="transparent">
-                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">grid_on</span> SVG — Transparent BG
-                            </button>
-                            <button type="button" class="dd-dropdown-item" data-dd-svg="dark">
-                                <span class="material-symbols-outlined" style="color:#94a3b8;" aria-hidden="true">dark_mode</span> SVG — Dark BG
-                            </button>
-                            <button type="button" class="dd-dropdown-item" data-dd-svg="white">
-                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">light_mode</span> SVG — White BG
-                            </button>
-                            <div class="dd-dropdown-sec">Copy Diagram to Clipboard</div>
-                            <button type="button" class="dd-dropdown-item" data-dd-copy-png="transparent">
-                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">content_copy</span> Copy PNG (Transparent)
-                            </button>
-                            <button type="button" class="dd-dropdown-item" data-dd-copy-png="dark">
-                                <span class="material-symbols-outlined" style="color:#94a3b8;" aria-hidden="true">content_copy</span> Copy PNG (Dark BG)
-                            </button>
-                            <button type="button" class="dd-dropdown-item" data-dd-copy-png="white">
-                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">content_copy</span> Copy PNG (White BG)
-                            </button>
-                        </div>
-                    </div>
-
-                    <input type="file" id="dd-project-file-input" accept=".mantis-draw,.json,application/json" style="display:none;">
-                    <input type="file" id="dd-img-file-input" accept="image/*" multiple style="display:none;">
-                    <input type="file" id="dd-node-icon-file-input" accept="image/*" style="display:none;">
-
-                    <button type="button" class="dd-btn dd-btn-surface icon-only" id="dd-btn-toggle-inspector" title="Toggle Right Properties Bar" style="width:34px;">
-                        <span class="material-symbols-outlined" aria-hidden="true">view_column</span>
-                    </button>
+                    ${window.MantisCanvasCore.exportMenuHtml('dd', state.canvasTheme, [
+                        ['project', 'Project file (.mantis-draw)', 'Opens again in this editor'],
+                        ['json', 'Diagram data (.json)', 'For scripts and other tools'],
+                    ])}
+                    <input type="file" id="dd-project-file-input" accept=".mantis-draw,.json,application/json" hidden>
+                    <input type="file" id="dd-img-file-input" accept="image/*" multiple hidden>
+                    <input type="file" id="dd-node-icon-file-input" accept="image/*" hidden>
                 </div>
             </header>
 
             <!-- Main 3-Column Studio Workspace -->
-            <div class="dd-workspace ${state.paletteCollapsed ? 'palette-collapsed' : ''} ${state.inspectorCollapsed ? 'inspector-collapsed' : ''}" id="dd-workspace">
+            <div class="dd-workspace" id="dd-workspace">
                 <!-- Left Entity & Icon Library (Manual Collapse Toggle) -->
                 <aside class="dd-palette" aria-label="Diagram Asset Library">
                     <div class="dd-palette-header">
@@ -3187,22 +3154,20 @@
                         </div>
                         <div class="dd-palette-search">
                             <span class="material-symbols-outlined" aria-hidden="true">search</span>
-                            <input type="text" id="dd-asset-search" placeholder="Search 120+ icons &amp; flow shapes...">
+                            <input type="search" id="dd-asset-search" placeholder="Search shapes or categories" aria-label="Search shapes or categories">
                         </div>
-                        <div class="dd-cat-pills" id="dd-cat-pills">
-                            ${CAT_PILLS.map((p) => `
-                                <button type="button" class="dd-cat-pill ${state.activeCatFilter === p.id ? 'active' : ''}" data-dd-cat-pill="${p.id}">${esc(p.label)}</button>
-                            `).join('')}
-                        </div>
+                        <select id="dd-cat-select" class="dd-font-select-top" aria-label="Shape category">
+                            ${CATEGORY_CHOICES.map((c) => `<option value="${c.id}">${esc(c.label)}</option>`).join('')}
+                        </select>
                     </div>
                     <div class="dd-palette-body dark-scroll" id="dd-palette-list"></div>
                 </aside>
 
                 <!-- Center Interactive Canvas with Floating Figma-Style Tool Dock -->
-                <section class="dd-canvas-wrap theme-${state.canvasTheme}" id="dd-canvas-wrap">
+                <section class="dd-canvas-wrap" id="dd-canvas-wrap">
                     <div class="dd-floating-dock-wrap">
                         <!-- Left Expand Palette Pill (Shown when left bar is collapsed) -->
-                        <div style="display:flex; justify-content:flex-start; min-width:110px;">
+                        <div class="dd-dock-side">
                             <button type="button" class="dd-expand-palette-pill" id="dd-btn-expand-palette" title="Expand Assets Sidebar">
                                 <span>Assets</span>
                                 <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">keyboard_double_arrow_right</span>
@@ -3245,7 +3210,7 @@
                         </div>
 
                         <!-- Right Expand Inspector Pill (Shown when right bar is collapsed) -->
-                        <div style="display:flex; justify-content:flex-end; min-width:110px;">
+                        <div class="dd-dock-side">
                             <button type="button" class="dd-expand-inspector-pill" id="dd-btn-expand-inspector" title="Expand Properties Bar">
                                 <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">keyboard_double_arrow_left</span>
                                 <span>Properties</span>
@@ -3256,27 +3221,15 @@
                     <canvas id="dd-canvas" class="dd-canvas"></canvas>
 
                     <div class="dd-canvas-hud-bottom">
-                        <div class="dd-canvas-hud-pill">
-                            <span>Canvas:</span>
-                            <div class="dd-bg-switcher">
-                                <button type="button" class="dd-bg-chip ${state.canvasTheme === 'dark' ? 'active' : ''}" data-dd-bg="dark">Dark</button>
-                                <button type="button" class="dd-bg-chip ${state.canvasTheme === 'white' ? 'active' : ''}" data-dd-bg="white">White</button>
-                                <button type="button" class="dd-bg-chip ${state.canvasTheme === 'transparent' ? 'active' : ''}" data-dd-bg="transparent">Transparent</button>
-                            </div>
-                            <span style="opacity:0.25;">|</span>
-                            <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
-                                <input type="checkbox" id="dd-chk-snap" ${state.snapToGrid ? 'checked' : ''}> Snap
-                            </label>
-                            <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
-                                <input type="checkbox" id="dd-chk-anim" ${state.animateFlows ? 'checked' : ''}> Animate
-                            </label>
-                        </div>
+                        <button type="button" class="dd-snap-btn" id="dd-btn-snap" title="Snap to grid while moving and resizing">
+                            <span class="material-symbols-outlined" aria-hidden="true">grid_on</span> Snap
+                        </button>
 
                         <div class="dd-zoom-controls">
                             <button type="button" class="dd-zoom-btn" id="dd-zoom-out" title="Zoom Out"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
-                            <span class="dd-zoom-readout" id="dd-zoom-readout">100%</span>
+                            <button type="button" class="dd-zoom-readout" id="dd-zoom-readout" title="Reset zoom to 100%">100%</button>
                             <button type="button" class="dd-zoom-btn" id="dd-zoom-in" title="Zoom In"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
-                            <button type="button" class="dd-zoom-btn" id="dd-zoom-fit" title="Fit Diagram to Screen"><span class="material-symbols-outlined" aria-hidden="true">open_in_full</span></button>
+                            <button type="button" class="dd-zoom-btn dd-zoom-fit" id="dd-zoom-fit" title="Fit the whole diagram on the canvas">Fit</button>
                         </div>
                     </div>
                 </section>
@@ -3303,6 +3256,7 @@
         renderInspector();
         bindStudioEvents();
         updateToolbarButtons();
+        syncCanvasSettings();
     };
 
     const renderPaletteList = () => {
@@ -3320,50 +3274,20 @@
                 || (it.sub && it.sub.toLowerCase().includes(q)));
             if (!items.length) return '';
             const isCollapsed = !q && catFilter === 'all' && state.collapsedCats.has(cat.id);
-            if (cat.isFlowGrid) {
-                return `
-                    <div class="dd-cat-group ${isCollapsed ? 'collapsed' : ''}" data-cat-id="${esc(cat.id)}">
-                        <button type="button" class="dd-cat-header" data-cat-toggle="${esc(cat.id)}">
-                            <span class="dd-cat-header-left">
-                                <span class="dd-cat-dot" style="background:${esc(cat.color)};"></span>
-                                <span>${esc(cat.name)}</span>
-                            </span>
-                            <span class="dd-cat-count">${items.length}</span>
-                            <span class="material-symbols-outlined dd-cat-caret" style="font-size:14px; color:#64748b;" aria-hidden="true">keyboard_arrow_down</span>
-                        </button>
-                        <div class="dd-flow-grid">
-                            ${items.map((it) => `
-                                <button type="button" class="dd-flow-tile" draggable="true" data-asset-type="${esc(it.type)}" title="Click or drag ${esc(it.name)}">
-                                    <span class="dd-flow-tile-icon" style="background:${hexToRgba(it.color, 0.14)};">
-                                        ${getFlowShapeSvgIcon(it.flowShape, it.color)}
-                                    </span>
-                                    <span class="dd-flow-tile-label">${esc(it.name)}</span>
-                                </button>
-                            `).join('')}
-                        </div>
-                    </div>
-                `;
-            }
             return `
                 <div class="dd-cat-group ${isCollapsed ? 'collapsed' : ''}" data-cat-id="${esc(cat.id)}">
-                    <button type="button" class="dd-cat-header" data-cat-toggle="${esc(cat.id)}">
-                        <span class="dd-cat-header-left">
-                            <span class="dd-cat-dot" style="background:${esc(cat.color)};"></span>
-                            <span>${esc(cat.name)}</span>
-                        </span>
+                    <button type="button" class="dd-cat-header" data-cat-toggle="${esc(cat.id)}" aria-expanded="${!isCollapsed}">
+                        <span class="material-symbols-outlined dd-cat-caret" aria-hidden="true">keyboard_arrow_down</span>
+                        <span class="dd-cat-name">${esc(cat.name)}</span>
                         <span class="dd-cat-count">${items.length}</span>
-                        <span class="material-symbols-outlined dd-cat-caret" style="font-size:14px; color:#64748b;" aria-hidden="true">keyboard_arrow_down</span>
                     </button>
-                    <div class="dd-cat-items">
+                    <div class="dd-tile-grid">
                         ${items.map((it) => `
-                            <button type="button" class="dd-asset-item" draggable="true" data-asset-type="${esc(it.type)}">
-                                <span class="dd-asset-icon" style="background:${hexToRgba(it.color, 0.14)}; color:${esc(it.color)};">
-                                    <span class="material-symbols-outlined" aria-hidden="true">${esc(it.fa)}</span>
+                            <button type="button" class="dd-tile" draggable="true" data-asset-type="${esc(it.type)}" title="${esc(it.name)}${it.sub ? ` · ${esc(it.sub)}` : ''}&#10;Drag onto the canvas, or click to add">
+                                <span class="dd-tile-icon" style="color:${esc(it.color)};">
+                                    ${cat.isFlowGrid ? getFlowShapeSvgIcon(it.flowShape, it.color) : `<span class="material-symbols-outlined" aria-hidden="true">${esc(it.fa)}</span>`}
                                 </span>
-                                <span class="dd-asset-meta">
-                                    <span class="dd-asset-name">${esc(it.name)}</span>
-                                    <span class="dd-asset-sub">${esc(it.sub)}</span>
-                                </span>
+                                <span class="dd-tile-label">${esc(it.name)}</span>
                             </button>
                         `).join('')}
                     </div>
@@ -3371,7 +3295,7 @@
             `;
         }).join('');
 
-        container.innerHTML = html || '<div style="padding:20px; text-align:center; color:#64748b; font-size:0.76rem;">No matching entities found.</div>';
+        container.innerHTML = html || '<p class="dd-palette-empty">No shapes match this search.</p>';
     };
 
     const renderSwatches = (activeColor, attrName) => `
@@ -3383,12 +3307,36 @@
         </div>
     `;
 
+    const selectedNodes = () => state.nodes.filter((n) => state.selectedIds.has(n.id));
+
+    const renderItemActions = (deleteLabel, canDuplicate = true) => `
+        <div class="dd-insp-actions">
+            ${canDuplicate ? `<button type="button" class="dd-image-upload-btn" id="dd-insp-duplicate-btn" title="Duplicate (Ctrl+D)">
+                <span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Duplicate
+            </button>` : ''}
+            <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" title="Delete (Del)">
+                <span class="material-symbols-outlined" aria-hidden="true">delete</span> ${deleteLabel}
+            </button>
+        </div>`;
+
     const renderInspector = () => {
         const body = document.getElementById('dd-inspector-body');
         const badge = document.getElementById('dd-inspector-type-badge');
         if (!body) return;
 
         const firstId = [...state.selectedIds][0];
+
+        if (state.selectedType === 'node' && state.selectedIds.size > 1) {
+            if (badge) badge.textContent = `${state.selectedIds.size} selected`;
+            body.innerHTML = window.MantisCanvasCore.multiInspectorHtml('dd', selectedNodes(), {
+                swatches: renderSwatches,
+                fontOptions: renderFontOptionsHtml,
+                statuses: (current) => Object.entries(STATUS_BADGES).map(([k, v]) => `<option value="${k}" ${current === k ? 'selected' : ''}>${esc(v.label)}</option>`).join(''),
+                actions: renderItemActions,
+            });
+            bindInspectorInputs();
+            return;
+        }
 
         if (state.selectedType === 'node' && firstId) {
             const n = state.nodes.find((item) => item.id === firstId);
@@ -3397,7 +3345,7 @@
                 const isImgNode = n.type === 'image';
                 const isStep = n.isStep || n.type === 'flow_step' || n.type === 'step_marker' || n.shape === 'step';
                 if (isStep) {
-                    if (badge) badge.textContent = `Step Marker · ${state.selectedIds.size}`;
+                    if (badge) badge.textContent = 'Step marker';
                     const curSize = Number(n.size) || Number(n.w) || 36;
                     body.innerHTML = `
                         <div class="dd-insp-section">
@@ -3409,7 +3357,7 @@
                                     <button type="button" class="dd-btn dd-btn-surface" id="dd-insp-step-dec" title="Previous step (-1)" style="padding:6px 10px; font-weight:700;"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
                                     <button type="button" class="dd-btn dd-btn-surface" id="dd-insp-step-inc" title="Next step (+1)" style="padding:6px 10px; font-weight:700;"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
                                 </div>
-                                <div style="font-size:0.7rem; color:#64748b; margin-top:4px;">
+                                <div style="font-size:0.7rem; color:var(--text-muted); margin-top:4px;">
                                     Supports any sequence number (1 to &infin;) or phase tag (e.g. 1, 2, 3, 1a, Phase 1).
                                 </div>
                             </div>
@@ -3442,14 +3390,12 @@
 
                         ${renderTypographyControls(n, 'dd-insp-node')}
 
-                        <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22); margin-top:12px;">
-                            <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Step Marker
-                        </button>
+                        ${renderItemActions('Delete Step Marker')}
                     `;
                     bindInspectorInputs();
                     return;
                 }
-                if (badge) badge.textContent = isImgNode ? 'Image' : `Node · ${state.selectedIds.size}`;
+                if (badge) badge.textContent = isImgNode ? 'Image' : 'Node';
                 body.innerHTML = `
                     <div class="dd-insp-section">
                         <div class="dd-insp-sec-title">${isImgNode ? 'Image Details' : 'Identity'}</div>
@@ -3540,9 +3486,7 @@
                         ${renderSwatches(n.color || '#38bdf8', 'node-color')}
                     </div>
 
-                    <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Node
-                    </button>
+                    ${renderItemActions('Delete Node')}
                 `;
                 bindInspectorInputs();
                 return;
@@ -3642,9 +3586,7 @@
                         ${renderSwatches(e.color || '#38bdf8', 'edge-color')}
                     </div>
 
-                    <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Connection
-                    </button>
+                    ${renderItemActions('Delete Connection', false)}
                 `;
                 bindInspectorInputs();
                 return;
@@ -3690,9 +3632,7 @@
                         ${renderSwatches(z.color || '#38bdf8', 'zone-color')}
                     </div>
 
-                    <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Zone
-                    </button>
+                    ${renderItemActions('Delete Zone')}
                 `;
                 bindInspectorInputs();
                 return;
@@ -3718,9 +3658,7 @@
                         ${renderSwatches(t.color || '#ffcc00', 'note-color')}
                     </div>
 
-                    <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="dd-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Note
-                    </button>
+                    ${renderItemActions('Delete Note')}
                 `;
                 bindInspectorInputs();
                 return;
@@ -3739,6 +3677,16 @@
             </div>
 
             <div class="dd-insp-section">
+                <div class="dd-insp-sec-title">Background</div>
+                <div class="dd-segment" role="radiogroup" aria-label="Canvas background">
+                    ${[['dark', 'Dark'], ['white', 'White'], ['transparent', 'Transparent']].map(([id, label]) => `
+                        <button type="button" role="radio" data-dd-bg="${id}" aria-checked="${state.canvasTheme === id}">${label}</button>`).join('')}
+                </div>
+                <label class="dd-insp-check"><input type="checkbox" id="dd-chk-grid" ${state.showGrid ? 'checked' : ''}> Show grid</label>
+                <label class="dd-insp-check"><input type="checkbox" id="dd-chk-anim" ${state.animateFlows ? 'checked' : ''}> Animate flow connections</label>
+            </div>
+
+            <div class="dd-insp-section">
                 <div class="dd-insp-sec-title">
                     <span>Typography</span>
                     <button type="button" class="dd-insp-sec-link" id="dd-insp-apply-font-all" title="Apply this font to all existing elements">Apply to all</button>
@@ -3754,32 +3702,11 @@
             </div>
 
             <div class="dd-insp-section">
-                <div class="dd-insp-sec-title">Insert Media</div>
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
-                    <button type="button" class="dd-image-upload-btn" id="dd-insp-upload-img-btn">
-                        <span class="material-symbols-outlined" style="color:var(--dd-cyan);" aria-hidden="true">image</span> Upload Image
-                    </button>
-                    <button type="button" class="dd-image-upload-btn" id="dd-insp-paste-img-btn">
-                        <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">content_paste</span> Paste (Ctrl+V)
-                    </button>
-                </div>
+                <div class="dd-insp-sec-title">Image from URL</div>
                 <div class="dd-url-insert-bar">
-                    <span class="material-symbols-outlined dd-url-icon" aria-hidden="true">link</span>
-                    <input type="text" id="dd-insp-img-url" class="dd-url-input" placeholder="Paste image URL (https://...)" spellcheck="false" autocomplete="off">
+                    <input type="text" id="dd-insp-img-url" class="dd-url-input" placeholder="https://…" aria-label="Image URL" data-no-history spellcheck="false" autocomplete="off">
                     <button type="button" class="dd-url-btn" id="dd-insp-add-img-url" title="Insert image from URL">
                         <span class="material-symbols-outlined" aria-hidden="true">add</span> Add
-                    </button>
-                </div>
-            </div>
-
-            <div class="dd-insp-section">
-                <div class="dd-insp-sec-title">Project File (.mantis-draw)</div>
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
-                    <button type="button" class="dd-image-upload-btn" id="dd-insp-export-mantis">
-                        <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">download</span> Save Project
-                    </button>
-                    <button type="button" class="dd-image-upload-btn" id="dd-insp-import-mantis">
-                        <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">upload</span> Open Project
                     </button>
                 </div>
             </div>
@@ -3818,22 +3745,11 @@
     const bindInspectorInputs = () => {
         const firstId = [...state.selectedIds][0];
 
-        document.getElementById('dd-insp-export-mantis')?.addEventListener('click', () => exportProjectFile('mantis-draw'));
-        document.getElementById('dd-insp-import-mantis')?.addEventListener('click', () => {
-            document.getElementById('dd-project-file-input')?.click();
-        });
-        document.getElementById('dd-insp-upload-img-btn')?.addEventListener('click', () => {
-            document.getElementById('dd-img-file-input')?.click();
-        });
-        document.getElementById('dd-insp-paste-img-btn')?.addEventListener('click', handlePasteFromClipboardButton);
-
         const globalFontInsp = document.getElementById('dd-insp-global-font');
         if (globalFontInsp) {
             globalFontInsp.addEventListener('change', (ev) => {
                 pushHistory();
                 state.defaultFont = ev.target.value;
-                const topSel = document.getElementById('dd-global-font');
-                if (topSel) topSel.value = state.defaultFont;
                 saveToLocalStorage();
                 requestRender();
             });
@@ -3868,12 +3784,33 @@
             }
         });
 
-        document.querySelectorAll('[data-dd-quick-dl]').forEach((btn) => {
-            btn.addEventListener('click', () => exportPNG(btn.dataset.ddQuickDl));
-        });
+        document.querySelectorAll('#dd-inspector-body [data-dd-bg]').forEach((btn) => btn.addEventListener('click', () => {
+            state.canvasTheme = btn.dataset.ddBg;
+            syncCanvasSettings();
+            saveToLocalStorage();
+            renderInspector();
+            requestRender();
+        }));
+        for (const [id, key] of [['dd-chk-grid', 'showGrid'], ['dd-chk-anim', 'animateFlows']]) {
+            document.getElementById(id)?.addEventListener('change', (ev) => {
+                state[key] = ev.target.checked;
+                syncCanvasSettings();
+                saveToLocalStorage();
+                requestRender();
+            });
+        }
 
         // Node inputs
-        if (state.selectedType === 'node' && firstId) {
+        if (state.selectedType === 'node' && state.selectedIds.size > 1) {
+            window.MantisCanvasCore.bindMultiInspector('dd', selectedNodes(), {
+                getSize: getNodeSize,
+                pushHistory: () => pushHistory(),
+                changed: () => {
+                    saveToLocalStorage();
+                    requestRender();
+                },
+            });
+        } else if (state.selectedType === 'node' && firstId) {
             const n = state.nodes.find((it) => it.id === firstId);
             if (!n) return;
             bindTypographyHandlers(n, 'dd-insp-node');
@@ -4130,6 +4067,7 @@
         });
 
         document.getElementById('dd-insp-delete-btn')?.addEventListener('click', deleteSelected);
+        document.getElementById('dd-insp-duplicate-btn')?.addEventListener('click', duplicateSelected);
     };
 
     // =========================================================================
@@ -4188,7 +4126,10 @@
     };
 
     const deleteSelected = () => {
-        if (!state.selectedIds.size) return;
+        if (!state.selectedIds.size) {
+            showToast('Select something to delete first', true);
+            return;
+        }
         pushHistory();
         if (state.selectedType === 'node') {
             const delSet = new Set(state.selectedIds);
@@ -4209,7 +4150,10 @@
     };
 
     const duplicateSelected = () => {
-        if (!state.selectedIds.size) return;
+        if (!state.selectedIds.size || state.selectedType === 'edge') {
+            showToast('Select a node, zone or note to duplicate', true);
+            return;
+        }
         pushHistory();
         const newIds = new Set();
         if (state.selectedType === 'node') {
@@ -4270,15 +4214,8 @@
             btn.addEventListener('click', () => setMode(btn.dataset.ddMode));
         });
 
-        // Global Font selector in Topbar
-        document.getElementById('dd-global-font')?.addEventListener('change', (ev) => {
-            pushHistory();
-            state.defaultFont = ev.target.value;
-            saveToLocalStorage();
-            renderInspector();
-            requestRender();
-            showToast(`Default font set to ${state.defaultFont}`);
-        });
+        window.MantisCanvasCore.trackFieldEdits(pane, () => pushHistory());
+        window.MantisCanvasCore.bindMenus(pane);
 
         // Insert Image buttons & file inputs
         const imgInput = document.getElementById('dd-img-file-input');
@@ -4286,8 +4223,6 @@
         const triggerInsertImage = () => imgInput?.click();
 
         document.getElementById('dd-btn-insert-img')?.addEventListener('click', triggerInsertImage);
-        document.getElementById('dd-palette-insert-img')?.addEventListener('click', triggerInsertImage);
-        document.getElementById('dd-palette-paste-img')?.addEventListener('click', handlePasteFromClipboardButton);
 
         imgInput?.addEventListener('change', (ev) => {
             const files = Array.from(ev.target.files || []);
@@ -4316,83 +4251,21 @@
         document.getElementById('dd-btn-redo')?.addEventListener('click', redo);
         document.getElementById('dd-btn-delete')?.addEventListener('click', deleteSelected);
 
-        // Collapse / Expand Left Assets Sidebar & Right Properties Inspector Bar
-        const setPaletteCollapsed = (collapsed) => {
-            state.paletteCollapsed = !!collapsed;
-            const ws = document.getElementById('dd-workspace');
-            if (ws) ws.classList.toggle('palette-collapsed', state.paletteCollapsed);
-            setTimeout(() => requestRender(), 30);
-        };
-        document.getElementById('dd-btn-collapse-palette')?.addEventListener('click', () => setPaletteCollapsed(true));
-        document.getElementById('dd-btn-expand-palette')?.addEventListener('click', () => setPaletteCollapsed(false));
-
-        const setInspectorCollapsed = (collapsed) => {
-            state.inspectorCollapsed = !!collapsed;
-            const ws = document.getElementById('dd-workspace');
-            if (ws) ws.classList.toggle('inspector-collapsed', state.inspectorCollapsed);
-            setTimeout(() => requestRender(), 30);
-        };
-        document.getElementById('dd-btn-collapse-inspector')?.addEventListener('click', () => setInspectorCollapsed(true));
-        document.getElementById('dd-btn-expand-inspector')?.addEventListener('click', () => setInspectorCollapsed(false));
-        document.getElementById('dd-btn-toggle-inspector')?.addEventListener('click', () => setInspectorCollapsed(!state.inspectorCollapsed));
-
-        // Direct PNG Export Buttons (Transparent, Dark, White)
-        document.getElementById('dd-dl-png-transparent')?.addEventListener('click', () => exportPNG('transparent'));
-        document.getElementById('dd-dl-png-dark')?.addEventListener('click', () => exportPNG('dark'));
-        document.getElementById('dd-dl-png-white')?.addEventListener('click', () => exportPNG('white'));
-
-        // Dropdown toggles
-        const closeDropdowns = () => {
-            pane.querySelectorAll('.dd-dropdown.open').forEach((d) => d.classList.remove('open'));
-        };
-        document.getElementById('dd-btn-templates')?.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const dd = document.getElementById('dd-templates-dropdown');
-            const wasOpen = dd?.classList.contains('open');
-            closeDropdowns();
-            if (!wasOpen) dd?.classList.add('open');
+        window.MantisCanvasCore.bindExportMenu('dd', {
+            png: exportPNG,
+            svg: exportSVG,
+            copy: copyDiagramPNG,
+            project: () => exportProjectFile('mantis-draw'),
+            json: () => exportProjectFile('json'),
         });
-        document.getElementById('dd-btn-svg-menu')?.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const dd = document.getElementById('dd-svg-dropdown');
-            const wasOpen = dd?.classList.contains('open');
-            closeDropdowns();
-            if (!wasOpen) dd?.classList.add('open');
-        });
-        document.addEventListener('click', closeDropdowns);
 
-        // Project File Export / Import (.mantis-draw & .json)
+        // Open a project file (.mantis-draw & .json)
         const projectFileInput = document.getElementById('dd-project-file-input');
-        document.getElementById('dd-menu-export-mantis')?.addEventListener('click', () => {
-            exportProjectFile('mantis-draw');
-            closeDropdowns();
-        });
-        document.getElementById('dd-menu-export-json')?.addEventListener('click', () => {
-            exportProjectFile('json');
-            closeDropdowns();
-        });
-        document.getElementById('dd-menu-import-file')?.addEventListener('click', () => {
-            projectFileInput?.click();
-            closeDropdowns();
-        });
+        document.getElementById('dd-menu-import-file')?.addEventListener('click', () => projectFileInput?.click());
         projectFileInput?.addEventListener('change', (ev) => {
             const file = ev.target.files?.[0];
             if (file) importProjectFile(file);
             ev.target.value = '';
-        });
-
-        // SVG & Copy PNG Exports
-        pane.querySelectorAll('[data-dd-svg]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                exportSVG(btn.dataset.ddSvg);
-                closeDropdowns();
-            });
-        });
-        pane.querySelectorAll('[data-dd-copy-png]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                copyDiagramPNGToClipboard(btn.dataset.ddCopyPng);
-                closeDropdowns();
-            });
         });
 
         // Specialized Templates
@@ -4400,50 +4273,31 @@
             btn.addEventListener('click', () => {
                 const key = btn.dataset.ddTemplate;
                 if (TEMPLATES[key]) {
-                    pushHistory();
-                    applySnapshot(TEMPLATES[key]());
-                    setTimeout(fitToScreen, 30);
+                    loadDiagram(TEMPLATES[key]());
                     showToast(`Loaded template: ${state.title}`);
                 }
-                closeDropdowns();
             });
         });
 
         document.getElementById('dd-btn-clear-all')?.addEventListener('click', () => {
-            pushHistory();
-            applySnapshot({ title: 'Untitled Threat Diagram', defaultFont: state.defaultFont, zones: [], nodes: [], edges: [], notes: [] });
-            closeDropdowns();
-            showToast('Cleared canvas');
+            loadDiagram({ title: 'Untitled Threat Diagram', defaultFont: state.defaultFont, zones: [], nodes: [], edges: [], notes: [] });
+            showToast('Started a blank canvas. Undo brings the previous diagram back.');
         });
 
-        // Live Preview BG Switcher (Dark / White / Transparent)
-        pane.querySelectorAll('[data-dd-bg]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                state.canvasTheme = btn.dataset.ddBg;
-                wrap.className = `dd-canvas-wrap theme-${state.canvasTheme}`;
-                pane.querySelectorAll('[data-dd-bg]').forEach((b) => b.classList.toggle('active', b === btn));
-                requestRender();
-            });
-        });
-
-        // Snap & Animate checkboxes
-        document.getElementById('dd-chk-snap')?.addEventListener('change', (e) => {
-            state.snapToGrid = e.target.checked;
-        });
-        document.getElementById('dd-chk-anim')?.addEventListener('change', (e) => {
-            state.animateFlows = e.target.checked;
-            requestRender();
+        document.getElementById('dd-btn-snap')?.addEventListener('click', () => {
+            state.snapToGrid = !state.snapToGrid;
+            syncCanvasSettings();
+            saveToLocalStorage();
         });
 
         // Zoom buttons
-        document.getElementById('dd-zoom-in')?.addEventListener('click', () => {
-            state.zoom = Math.min(3.0, state.zoom * 1.15);
+        const zoomBy = (factor) => {
+            window.MantisCanvasCore.zoomBy(canvas, state, factor, 0.15, 3);
             requestRender();
-        });
-        document.getElementById('dd-zoom-out')?.addEventListener('click', () => {
-            state.zoom = Math.max(0.15, state.zoom / 1.15);
-            requestRender();
-        });
+        };
+        document.getElementById('dd-zoom-in')?.addEventListener('click', () => zoomBy(1.15));
+        document.getElementById('dd-zoom-out')?.addEventListener('click', () => zoomBy(1 / 1.15));
+        document.getElementById('dd-zoom-readout')?.addEventListener('click', () => zoomBy(1 / state.zoom));
         document.getElementById('dd-zoom-fit')?.addEventListener('click', fitToScreen);
 
         // Palette search, discipline filter pills & category collapse & drag/click
@@ -4451,11 +4305,8 @@
             state.searchQuery = ev.target.value;
             renderPaletteList();
         });
-        document.getElementById('dd-cat-pills')?.addEventListener('click', (ev) => {
-            const pill = ev.target.closest('[data-dd-cat-pill]');
-            if (!pill) return;
-            state.activeCatFilter = pill.dataset.ddCatPill;
-            pane.querySelectorAll('[data-dd-cat-pill]').forEach((b) => b.classList.toggle('active', b === pill));
+        document.getElementById('dd-cat-select')?.addEventListener('change', (ev) => {
+            state.activeCatFilter = ev.target.value;
             renderPaletteList();
         });
         const paletteList = document.getElementById('dd-palette-list');
@@ -4558,6 +4409,7 @@
 
             if (ev.button === 1 || state.spacePressed || state.mode === 'pan') {
                 state.isPanning = true;
+                state.userMoved = true;
                 state.dragStartScreen = { x: ev.clientX - state.panX, y: ev.clientY - state.panY };
                 return;
             }
@@ -4630,14 +4482,14 @@
             const nodeResizeHit = hitTestNodeResize(wpt.x, wpt.y);
             if (nodeResizeHit) {
                 const sz = getNodeSize(nodeResizeHit);
-                pushHistory();
+                armHistory();
                 state.resizingNode = { node: nodeResizeHit, startW: sz.w, startH: sz.h, sx: wpt.x, sy: wpt.y };
                 return;
             }
 
             const endHandleHit = hitTestEdgeEndHandle(wpt.x, wpt.y);
             if (endHandleHit) {
-                pushHistory();
+                armHistory();
                 state.draggingEdgeEnd = { edge: endHandleHit.edge, end: endHandleHit.end, x: wpt.x, y: wpt.y };
                 requestRender();
                 return;
@@ -4645,7 +4497,7 @@
 
             const stepHandleHit = hitTestEdgeStepHandle(wpt.x, wpt.y);
             if (stepHandleHit) {
-                pushHistory();
+                armHistory();
                 state.draggingEdgeStep = {
                     edge: stepHandleHit.edge,
                     handle: stepHandleHit.handle,
@@ -4683,7 +4535,7 @@
                     state.selectedType = 'node';
                     state.selectedIds = new Set([nodeHit.id]);
                 }
-                pushHistory();
+                armHistory();
                 state.dragStartWorld = wpt;
                 state.draggingItems = state.nodes
                     .filter((n) => state.selectedIds.has(n.id))
@@ -4697,7 +4549,7 @@
             if (noteHit) {
                 state.selectedType = 'note';
                 state.selectedIds = new Set([noteHit.id]);
-                pushHistory();
+                armHistory();
                 state.dragStartWorld = wpt;
                 state.draggingItems = [{ item: noteHit, ox: noteHit.x, oy: noteHit.y }];
                 renderInspector();
@@ -4716,7 +4568,7 @@
 
             const zoneResize = hitTestZoneResize(wpt.x, wpt.y);
             if (zoneResize && state.selectedType === 'zone' && state.selectedIds.has(zoneResize.id)) {
-                pushHistory();
+                armHistory();
                 state.resizingZone = { zone: zoneResize, startW: zoneResize.w, startH: zoneResize.h, sx: wpt.x, sy: wpt.y };
                 return;
             }
@@ -4725,7 +4577,7 @@
             if (zoneHit) {
                 state.selectedType = 'zone';
                 state.selectedIds = new Set([zoneHit.id]);
-                pushHistory();
+                armHistory();
                 state.dragStartWorld = wpt;
                 state.draggingItems = [{ item: zoneHit, ox: zoneHit.x, oy: zoneHit.y }];
                 renderInspector();
@@ -4777,6 +4629,8 @@
                 if (state.snapToGrid) {
                     newOffset = Math.round(newOffset / 10) * 10;
                 }
+                if (newOffset === s.startOffset && !s.edge.stepOffset) return;
+                commitHistory();
                 s.edge.stepOffset = newOffset;
                 const inp = document.getElementById('dd-insp-edge-step-offset');
                 if (inp) inp.value = newOffset;
@@ -4793,6 +4647,7 @@
 
             if (state.resizingNode) {
                 const rn = state.resizingNode;
+                commitHistory();
                 rn.node.w = Math.max(70, snap(rn.startW + (wpt.x - rn.sx) * 2));
                 rn.node.h = Math.max(50, snap(rn.startH + (wpt.y - rn.sy) * 2));
                 const wInp = document.getElementById('dd-insp-node-w');
@@ -4806,6 +4661,7 @@
 
             if (state.resizingZone) {
                 const rz = state.resizingZone;
+                commitHistory();
                 rz.zone.w = Math.max(140, snap(rz.startW + (wpt.x - rz.sx)));
                 rz.zone.h = Math.max(100, snap(rz.startH + (wpt.y - rz.sy)));
                 saveToLocalStorage();
@@ -4816,6 +4672,8 @@
             if (state.draggingItems && state.dragStartWorld) {
                 const dx = wpt.x - state.dragStartWorld.x;
                 const dy = wpt.y - state.dragStartWorld.y;
+                if (state.beforeDrag && Math.hypot(dx, dy) * state.zoom < 3) return; // a click, not a drag
+                commitHistory();
                 state.draggingItems.forEach(({ item, ox, oy }) => {
                     item.x = snap(ox + dx);
                     item.y = snap(oy + dy);
@@ -4850,6 +4708,8 @@
         });
 
         window.addEventListener('mouseup', (ev) => {
+            // Runs after the handlers below: a press that changed nothing leaves no undo step.
+            setTimeout(() => { state.beforeDrag = null; }, 0);
             if (state.isPanning) {
                 state.isPanning = false;
                 state.dragStartScreen = null;
@@ -4908,6 +4768,7 @@
                 if (dNode) {
                     const otherId = de.end === 'to' ? de.edge.from : de.edge.to;
                     if (dNode.id !== otherId) {
+                        commitHistory();
                         if (de.end === 'to') {
                             de.edge.to = dNode.id;
                             de.edge.toPort = dPort ? dPort.port.side : null;
@@ -5001,9 +4862,7 @@
                         return;
                     }
                 }
-                if (state.inspectorCollapsed) {
-                    setInspectorCollapsed(false);
-                }
+                window.MantisCanvasCore.setPanel('diagram', 'inspector', true);
                 const inp = document.querySelector('#dd-inspector-body input[type="text"], #dd-inspector-body textarea');
                 if (inp) {
                     inp.focus();
@@ -5022,6 +4881,7 @@
             state.zoom = Math.max(0.15, Math.min(3.0, state.zoom * factor));
             state.panX = mx - before.x * state.zoom;
             state.panY = my - before.y * state.zoom;
+            state.userMoved = true;
             requestRender();
         }, { passive: false });
 
@@ -5031,14 +4891,19 @@
             const tag = document.activeElement?.tagName;
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-            if (ev.code === 'Space') {
-                state.spacePressed = true;
-                canvas.classList.add('mode-pan');
+            if (ev.key === 'Escape' && !ev.defaultPrevented && (state.selectedIds.size || state.mode !== 'select')) {
+                ev.preventDefault();
+                state.selectedIds.clear();
+                state.selectedType = null;
+                setMode('select');
+                renderInspector();
+                requestRender();
                 return;
             }
-            if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
-                ev.preventDefault();
-                exportProjectFile('mantis-draw');
+            if (ev.code === 'Space') {
+                if (canvas.matches(':hover')) ev.preventDefault(); // do not press the button that was used last
+                state.spacePressed = true;
+                canvas.classList.add('mode-pan');
                 return;
             }
             if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'c') {
@@ -5048,7 +4913,8 @@
             }
             if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
                 ev.preventDefault();
-                undo();
+                if (ev.shiftKey) redo();
+                else undo();
                 return;
             }
             if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
@@ -5066,6 +4932,7 @@
                 deleteSelected();
                 return;
             }
+            if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
             const k = ev.key.toLowerCase();
             if (k === 'v') setMode('select');
             else if (k === 'c') setMode('connect');
@@ -5085,18 +4952,7 @@
             }
         });
 
-        window.addEventListener('resize', () => {
-            const p = document.getElementById('diagram-draw-pane');
-            if (p && p.style.display !== 'none') requestRender();
-        });
-
-        if (typeof ResizeObserver !== 'undefined') {
-            const ro = new ResizeObserver(() => {
-                const p = document.getElementById('diagram-draw-pane');
-                if (p && p.style.display !== 'none') requestRender();
-            });
-            ro.observe(wrap);
-        }
+        window.MantisCanvasCore.keepView(canvas, { state, fit: fitToScreen, render: requestRender });
     };
 
     // =========================================================================
@@ -5129,19 +4985,15 @@
                     getPayload: () => serializeDiagram(),
                     applyDocument: (doc) => {
                         if (doc && doc.payload) {
-                            applySnapshot(doc.payload);
-                            if (doc.title) state.title = doc.title;
-                            const ti = document.getElementById('dd-title-input');
-                            if (ti) ti.value = state.title;
-                            saveToLocalStorage();
-                            requestRender();
-                            setTimeout(fitToScreen, 40);
+                            state.undoStack = [];
+                            state.redoStack = [];
+                            applySnapshot({ ...doc.payload, title: doc.title || doc.payload.title });
+                            fitToScreen();
                         }
                     },
                 });
             }
             startAnimationLoop();
-            setTimeout(fitToScreen, 60);
         } else {
             setTimeout(() => {
                 requestRender();

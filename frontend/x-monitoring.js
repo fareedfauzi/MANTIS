@@ -50,7 +50,7 @@
                 <div id="xm-categories" class="xm-categories" role="group" aria-label="Category"></div>
                 <div class="xm-bar"><span id="xm-count" class="hd-muted" role="status"></span>
                     <label class="xm-remote" title="X receives your IP address when your browser loads a picture"><input type="checkbox" id="xm-remote"> Load pictures from X</label>
-                    <span class="xm-views" role="group" aria-label="Layout"><button type="button" data-xm="view" data-value="gallery">Gallery</button><button type="button" data-xm="view" data-value="feed">Feed</button></span></div>
+                    <span class="mantis-tabs xm-views" role="group" aria-label="Layout"><button type="button" data-xm="view" data-value="gallery">Gallery</button><button type="button" data-xm="view" data-value="feed">Feed</button></span></div>
                 <div id="xm-list"></div>
                 <div id="xm-pager" class="sigma-pagination-bar tgm-pager" style="display: none;"><span class="sigma-pagination-info"></span><div class="sigma-pagination-controls"></div></div>
             </div>`;
@@ -363,11 +363,11 @@
         else if (action === 'cve') {
             const cve = String(el.dataset.value || '').toUpperCase();
             if (typeof window.openVulnIntelCve === 'function') window.openVulnIntelCve(cve);
-            else document.querySelector('.nav-item[data-tab="vulnerability-intel"]')?.click();
+            else document.querySelector('.nav-item[data-tab="poc-index"]')?.click();
         }
         else if (action === 'cti') {
             if (typeof window.openCtiArticlesSearch === 'function') window.openCtiArticlesSearch(el.dataset.value);
-            else document.querySelector('.nav-item[data-tab="cti-articles"]')?.click();
+            else document.querySelector('.nav-item[data-tab="cti"]')?.click();
         }
         else if (action === 'case') {
             const item = state.data?.posts?.[Number(el.dataset.value)];

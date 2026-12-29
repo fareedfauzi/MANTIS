@@ -104,6 +104,33 @@ def get_db_connection() -> sqlite3.Connection:
 
 MIN_ADMIN_PASSWORD_LEN = 8
 
+# The identity that owns everything created in Workstation mode. It has no password, never signs in, and is not an account to manage.
+WORKSTATION_USER_ID = "workstation_user"
+WORKSTATION_USERNAME = "local_analyst"
+
+
+class ReservedAccountError(ValueError):
+    """An account operation was aimed at the built-in Workstation identity."""
+
+
+class UsernameTakenError(ValueError):
+    """Another account already uses this username."""
+
+
+def _refuse_reserved(user_id: str) -> None:
+    if user_id == WORKSTATION_USER_ID:
+        raise ReservedAccountError("The built-in Workstation identity belongs to MANTIS and cannot be changed.")
+
+
+def _require_another_admin(conn: sqlite3.Connection, user_id: str, action: str) -> None:
+    """Call it inside BEGIN IMMEDIATE: two administrators who act at the same moment then see each other's change."""
+    others = conn.execute(
+        "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1 AND password_hash != '' AND id NOT IN (?, ?)",
+        (WORKSTATION_USER_ID, user_id),
+    ).fetchone()[0]
+    if others < 1:
+        raise ValueError(f"Cannot {action} the last active administrator.")
+
 
 def remove_obsolete_env_admin_password() -> bool:
     """Remove obsolete plaintext MANTIS_ADMIN_PASSWORD from .env and process env."""
@@ -137,6 +164,7 @@ def update_env_admin_password(new_password: str) -> None:
 
 def set_user_password(user_id: str, new_password: str, persist_env: bool = False, ephemeral: bool = False) -> None:
     """Update password hash and salt for an existing user account."""
+    _refuse_reserved(user_id)
     if not new_password or len(new_password) < MIN_ADMIN_PASSWORD_LEN:
         raise ValueError(f"Password must be at least {MIN_ADMIN_PASSWORD_LEN} characters long.")
     salt = secrets.token_bytes(16)
@@ -157,6 +185,9 @@ def set_user_password(user_id: str, new_password: str, persist_env: bool = False
         logger.info("Ignoring persist_env=True for user_id=%s to avoid storing plaintext password in .env.", user_id)
 
 
+_created_at_import = None  # (database, admin id): the generated password that this process has already shown
+
+
 def init_users_db(rotate_admin: bool = False) -> None:
     """Initialize users and user_api_keys tables.
     
@@ -166,6 +197,7 @@ def init_users_db(rotate_admin: bool = False) -> None:
     If rotate_admin is False (module import), only ensures tables and default
     accounts exist without rotating existing passwords.
     """
+    global _created_at_import
     admin_id = None
     admin_username = None
 
@@ -237,7 +269,7 @@ def init_users_db(rotate_admin: bool = False) -> None:
 
         # Check if an admin user already exists
         row = conn.execute(
-            "SELECT id, username, password_hash, salt, password_ephemeral FROM users WHERE role = 'admin' AND id != 'workstation_user' LIMIT 1"
+            "SELECT id, username, password_hash, salt, password_ephemeral FROM users WHERE role = 'admin' AND id != 'workstation_user' ORDER BY is_active DESC, rowid LIMIT 1"
         ).fetchone()
         admin_ephemeral = 1
         admin_existing_hash = ""
@@ -265,6 +297,10 @@ def init_users_db(rotate_admin: bool = False) -> None:
 
     # If admin already exists and we are not asked to rotate on server startup, keep existing credentials
     if admin_id and not rotate_admin:
+        return
+    # A new installation creates the account when this module loads. Its password was shown a moment ago and stays valid for this start.
+    shown, _created_at_import = _created_at_import, None
+    if admin_id and admin_ephemeral and not explicit_pw and shown == (USERS_DB_PATH, admin_id):
         return
     elif explicit_pw:
         # Honour MANTIS_ADMIN_PASSWORD without revoking sessions if hash already matches
@@ -294,6 +330,8 @@ def init_users_db(rotate_admin: bool = False) -> None:
     else:
         created = create_user(username=default_user, password=admin_pass, role="admin", ephemeral=is_random)
         admin_id = created["id"]
+        if is_random and not rotate_admin:
+            _created_at_import = (USERS_DB_PATH, admin_id)
 
     border = "=" * 68
     print(f"\n{border}")
@@ -310,7 +348,7 @@ def init_users_db(rotate_admin: bool = False) -> None:
     print(f"  Role:     admin")
     if is_random:
         print("  Notice:   Auto-generated random session password (resets on server restart).")
-        print("            To set a permanent password, change it in Settings -> Users & Team,")
+        print("            To set a permanent password, sign in and choose Change Password in the account menu,")
         print("            or set MANTIS_ADMIN_PASSWORD in your .env / environment.")
     print(f"{border}\n", flush=True)
 
@@ -330,6 +368,8 @@ def create_user(username: str, password: str, role: str = "analyst", ephemeral: 
     username = (username or "").strip().lower()
     if not USERNAME_RE.fullmatch(username):
         raise ValueError("Username must be 3-64 characters using only letters, numbers, '.', '_' or '-'.")
+    if username == WORKSTATION_USERNAME:
+        raise ReservedAccountError("This username is reserved for the built-in Workstation identity.")
     if not password or len(password) < MIN_ADMIN_PASSWORD_LEN:
         raise ValueError(f"Password must be at least {MIN_ADMIN_PASSWORD_LEN} characters long.")
     if role not in ("admin", "analyst"):
@@ -340,13 +380,16 @@ def create_user(username: str, password: str, role: str = "analyst", ephemeral: 
     user_id = secrets.token_hex(8)
     now = int(time.time())
 
-    with get_db_connection() as conn:
-        conn.execute(
-            """INSERT INTO users (id, username, password_hash, salt, role, is_active, password_ephemeral, created_at)
-               VALUES (?, ?, ?, ?, ?, 1, ?, ?)""",
-            (user_id, username, pw_hash, salt.hex(), role, 1 if ephemeral else 0, now)
-        )
-        conn.commit()
+    try:
+        with get_db_connection() as conn:
+            conn.execute(
+                """INSERT INTO users (id, username, password_hash, salt, role, is_active, password_ephemeral, created_at)
+                   VALUES (?, ?, ?, ?, ?, 1, ?, ?)""",
+                (user_id, username, pw_hash, salt.hex(), role, 1 if ephemeral else 0, now)
+            )
+            conn.commit()
+    except sqlite3.IntegrityError:
+        raise UsernameTakenError(f"The username '{username}' is already in use.") from None
 
     return {"id": user_id, "username": username, "role": role, "is_active": 1, "created_at": now}
 
@@ -356,8 +399,8 @@ def authenticate_user(username: str, password: str) -> Optional[Dict[str, Any]]:
     username = username.strip().lower()
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM users WHERE username = ? AND is_active = 1",
-            (username,)
+            "SELECT * FROM users WHERE username = ? AND is_active = 1 AND password_hash != '' AND id != ?",
+            (username, WORKSTATION_USER_ID)
         ).fetchone()
 
         if not row:
@@ -383,17 +426,20 @@ def authenticate_user(username: str, password: str) -> Optional[Dict[str, Any]]:
 
 
 def list_users() -> List[Dict[str, Any]]:
-    """List all user accounts."""
+    """List the accounts of people. The built-in Workstation identity is not one of them."""
     with get_db_connection() as conn:
         rows = conn.execute(
-            "SELECT id, username, role, is_active, created_at, last_login FROM users ORDER BY username ASC"
+            "SELECT id, username, role, is_active, created_at, last_login FROM users WHERE id != ? ORDER BY username ASC",
+            (WORKSTATION_USER_ID,),
         ).fetchall()
         return [dict(r) for r in rows]
 
 
 def set_user_active(user_id: str, is_active: bool) -> Optional[Dict[str, Any]]:
     """Activate or deactivate a user account, protecting the last active administrator."""
+    _refuse_reserved(user_id)
     with get_db_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT id, username, role, is_active, created_at, last_login FROM users WHERE id = ?",
             (user_id,),
@@ -401,12 +447,7 @@ def set_user_active(user_id: str, is_active: bool) -> Optional[Dict[str, Any]]:
         if not row:
             return None
         if not is_active and row["role"] == "admin" and row["is_active"] == 1:
-            other_admins = conn.execute(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1 AND id != 'workstation_user' AND id != ?",
-                (user_id,),
-            ).fetchone()[0]
-            if other_admins < 1:
-                raise ValueError("Cannot deactivate the last active administrator.")
+            _require_another_admin(conn, user_id, "deactivate")
         conn.execute("UPDATE users SET is_active = ? WHERE id = ?", (1 if is_active else 0, user_id))
         conn.commit()
     if not is_active:
@@ -416,17 +457,14 @@ def set_user_active(user_id: str, is_active: bool) -> Optional[Dict[str, Any]]:
 
 def delete_user(user_id: str) -> bool:
     """Delete a user account, protecting the last active administrator."""
+    _refuse_reserved(user_id)
     with get_db_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT role, is_active FROM users WHERE id = ?", (user_id,)).fetchone()
         if not row:
             return False
         if row["role"] == "admin" and row["is_active"] == 1:
-            other_admins = conn.execute(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1 AND id != 'workstation_user' AND id != ?",
-                (user_id,),
-            ).fetchone()[0]
-            if other_admins < 1:
-                raise ValueError("Cannot delete the last active administrator.")
+            _require_another_admin(conn, user_id, "delete")
         cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
         conn.commit()
         removed = cur.rowcount > 0
@@ -613,7 +651,7 @@ def verify_session_token(token: str) -> Optional[Dict[str, Any]]:
                 "SELECT id, username, role, is_active FROM users WHERE id = ? AND is_active = 1",
                 (payload["sub"],)
             ).fetchone()
-            if not row:
+            if not row or row["id"] == WORKSTATION_USER_ID:
                 return None
             return {
                 "id": row["id"],
@@ -731,6 +769,25 @@ def get_user_api_key(user_id: str, provider: str) -> Optional[str]:
             return None
 
 
+def credential_owner(owner: str, provider: str) -> str:
+    """The first part of `credential_scope`: one account, or "shared", at one provider."""
+    return hmac.new(SECRET_KEY, f"{provider}|{owner}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
+def credential_scope(owner: str, provider: str, key: str) -> str:
+    """Names what a provider answered to one key of one account. It changes with either of them and reveals neither.
+
+    `owner` is the ID of the account, or "shared" for a key that the administrator shares. Without a key there is no scope."""
+    return f"{credential_owner(owner, provider)}-{hmac.new(SECRET_KEY, key.encode('utf-8'), hashlib.sha256).hexdigest()[:24]}" if key else ""
+
+
+def key_owner(provider: str) -> str:
+    """The account that holds an entry of which the server has only one, or an empty text."""
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT k.user_id FROM user_api_keys k JOIN users u ON u.id = k.user_id WHERE k.provider = ? ORDER BY k.updated_at DESC LIMIT 1", (provider.strip().lower(),)).fetchone()
+    return row["user_id"] if row else ""
+
+
 def get_all_user_api_keys(user_id: str, mask: bool = True) -> Dict[str, str]:
     """Return all configured API keys for a user (masked by default)."""
     result = {}
@@ -783,6 +840,9 @@ if __name__ == "__main__":
             sys.exit(1)
 
         user = get_user_by_username(args.username)
+        if user and user["id"] == WORKSTATION_USER_ID:
+            print("Error: This is the built-in Workstation identity. It has no password.")
+            sys.exit(1)
         if not user:
             print(f"Error: User '{args.username}' not found.")
             sys.exit(1)
@@ -793,6 +853,6 @@ if __name__ == "__main__":
         print("=" * 68)
         print(f"  Username: {args.username}")
         print(f"  Password: {new_pw}")
-        print(f"  Persisted to: {ENV_PATH}")
+        print("  This password stays valid after a restart. All sessions of this account have ended.")
         print("=" * 68 + "\n")
 

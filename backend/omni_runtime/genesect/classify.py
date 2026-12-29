@@ -321,7 +321,7 @@ _COMMAND_RE = re.compile(
     r"\biptables\b|\bufw\b|\bosascript\b|\bcurl\s+-[fsSLkO]|\bwget\s+|\b(?:nc|ncat|netcat|socat)\b",
     re.I,
 )
-_USERAGENT_RE = re.compile(r"Mozilla/\d|User-Agent:|\bcurl/\d|\bWinHTTP\b", re.I)
+_USERAGENT_RE = re.compile(r"Mozilla/\d|User-Agent:|\bcurl/\d|\bWinHTTP\b(?!\.dll)", re.I)
 _HTTP_RE = re.compile(r"^(?:GET|POST|PUT|HEAD|DELETE)\s|\bHTTP/1\.[01]\b|\bContent-Type:", re.I)
 _B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 _PIPE_RE = re.compile(r"\\\\(?:\.|\w+)\\pipe\\[\w.$-]+", re.I)

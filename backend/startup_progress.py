@@ -5,7 +5,8 @@ here so the UI can show a progress bar per dataset while the server is up.
 
 Each task is a dict:
     key, label, state ("waiting" | "running" | "done" | "skipped" | "error" | "timed_out"),
-    done, total (None when unknown), unit, message, updated_at (epoch seconds)
+    done, total (None when unknown), unit, message, updated_at (epoch seconds),
+    inactive (True for a dataset that is turned off or built on demand)
 """
 import threading
 import time
@@ -29,6 +30,7 @@ def register(key: str, label: str, total: Optional[int] = None, unit: str = "fil
             "total": total,
             "unit": unit,
             "message": "Waiting to start",
+            "inactive": False,
             "updated_at": time.time(),
         }
 
@@ -54,10 +56,8 @@ def _update(key: str, **fields) -> None:
 
 
 def start(key: str, total: Optional[int] = None, message: str = "") -> None:
-    fields = {"state": "running", "done": 0, "message": message or "Downloading"}
-    if total is not None:
-        fields["total"] = total
-    _update(key, **fields)
+    # The total of an earlier run does not apply to a new one, so it is unknown until it is measured again.
+    _update(key, state="running", done=0, total=total, inactive=False, message=message or "Downloading")
 
 
 def set_total(key: str, total: Optional[int]) -> None:
@@ -100,8 +100,9 @@ def finish(key: str, message: str = "Ready") -> None:
         task["updated_at"] = time.time()
 
 
-def skip(key: str, message: str = "Already up to date") -> None:
-    _update(key, state="skipped", message=message)
+def skip(key: str, message: str = "Already up to date", inactive: bool = False) -> None:
+    """No download was needed. `inactive`: the dataset is turned off or built later, so it is not ready either."""
+    _update(key, state="skipped", message=message, inactive=inactive)
 
 
 def fail(key: str, message: str) -> None:

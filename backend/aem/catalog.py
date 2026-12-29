@@ -1,6 +1,6 @@
-"""Assessment library: which public checks exist for a CVE.
+"""Reference information for every profile, and the assessment library: which public checks exist for a CVE.
 
-It holds descriptions only. An administrator adds two index files: `cves.json` of the Nuclei templates (MIT license), and
+The library holds descriptions only. An administrator adds two index files: `cves.json` of the Nuclei templates (MIT license), and
 `script.db` of an installed Nmap. Nmap scripts have their own license (NPSL), so MANTIS keeps their names and categories
 and links to the documentation. No check is stored or run here.
 """
@@ -40,6 +40,54 @@ def _nmap(text: str) -> List[tuple]:
         cve = re.search(r"cve-?(\d{4})-(\d{4,})", name, re.I)
         out.append(("nmap", name, name, "", json.dumps(re.findall(r'"([\w-]+)"', categories)), f"CVE-{cve[1]}-{cve[2]}" if cve else "", "", f"https://nmap.org/nsedoc/scripts/{name}.html"))
     return out
+
+
+# ---- Reference ----
+ASSET_CLASSES = {
+    "domain": ("Domain", "A domain or subdomain, such as vpn.example.com."), "ip": ("IP address", "One IPv4 or IPv6 address."), "network": ("Network", "A range in CIDR form, such as 203.0.113.0/28."), "webapp": ("Web application", "A site with its scheme and port. Paths belong to findings."),
+    "app": ("Application", "Software without an address of its own, such as an internal program."), "repo": ("Repository", "A source code repository. SARIF results can belong to it."), "cloud": ("Cloud resource", "A bucket, account or service of a cloud provider. MANTIS lists it only when you or a file name it."),
+    "asn": ("Autonomous system", "The number of a network operator, such as AS64500."), "certificate": ("Certificate", "A TLS certificate by its fingerprint. Nmap results with ssl-cert add it."),
+}
+EXPOSURE_CLASSES = {  # category: (what it means, how to fix it, how to verify the fix)
+    "vulnerability": ("A CVE that a check reported or that fits the installed version.", "Install the fixed version, or apply the mitigation of the vendor.", "Record the new version and repeat the check."),
+    "configuration_weakness": ("A setting that makes an attack easier.", "Change the setting as the check or the vendor describes.", "Repeat the same check."),
+    "sensitive_file_exposure": ("A file with internal data can be read without a login.", "Remove the file from the web root or require a login. Replace every secret it held.", "Request the address again and look at the access log for earlier downloads."),
+    "backup_file_exposure": ("A backup or database dump can be downloaded.", "Remove the file and store backups outside the web root. Treat its content as disclosed.", "Request the address again and check the access log."),
+    "directory_exposure": ("The server lists the files of a folder.", "Turn off directory listing and remove files that nobody needs.", "Open the folder again."),
+    "tls_weakness": ("An old protocol, a weak cipher or a certificate problem.", "Allow only TLS 1.2 and 1.3, and install a valid certificate.", "Repeat the TLS check."),
+    "database_exposure": ("A database port answers from outside.", "Limit the port to the systems that need it, and require a login.", "Repeat the port scan from the same place."),
+    "cms_finding": ("A problem in a content management system or its plugins.", "Update the system and its plugins, and remove those that nobody uses.", "Compare the installed versions and repeat the check."),
+    "secret_exposure": ("A password, key or token is in code or in a public file.", "Replace the secret first, then remove it from the file and its history.", "Confirm that the old secret was withdrawn. Do not test it."),
+    "subdomain_takeover": ("A DNS name points to a service that nobody owns any more.", "Remove the DNS record, or register the service again.", "Resolve the name again."),
+    "threat_relevance": ("Intelligence that concerns the organization and needs work.", "Decide what the report means for your systems, and add the steps.", "Say in the finding what was checked."),
+    "credential_exposure": ("Accounts of the organization, or logins for its sites, are in a stealer log.", "Reset the passwords, end open sessions, require a second factor and look for infected computers.", "Confirm the reset in the identity system. Do not test the stolen password."),
+    "data_breach": ("A breach report names the organization, a subsidiary or its domain.", "Find out which data and accounts are concerned, and follow the incident process.", "Record what was confirmed and by whom."),
+}
+STATE_TEXTS = {
+    "confirmed_affected": "The version is in the affected range and a verified check of another tool found the CVE, or an analyst decided so.", "version_match": "The installed version is in the affected range.", "potentially_affected": "A check reported the CVE, or the version is a distribution build that may contain the fix.",
+    "product_match": "Only the product matches. Nothing shows that this installation is affected.", "version_unknown": "The CVE has affected versions, but the installed version is not known.", "configuration_unknown": "The version is affected only together with something else that is not known.",
+    "not_applicable": "The version, the platform or an analyst rules the CVE out.", "remediated": "The product was affected before and now has a version outside the range.", "insufficient_evidence": "The facts contradict each other or are too old.",
+}
+IMPORT_SOURCES = {
+    "inventory": ("Your own list of assets and software.", "CSV with the column value, or a JSON list."), "nmap": ("Open ports, services, versions and certificates.", "nmap -oX"), "nuclei": ("Results of Nuclei templates.", "nuclei -jsonl or -json-export"),
+    "findings": ("Findings of another scanner. The CSV exports of Nessus and Greenbone work without changes.", "CSV or JSON with an asset and a title or CVE"), "sarif": ("Results of code, secret and configuration scanners.", "SARIF 2.1.0"), "cyclonedx": ("The software components of one asset.", "CycloneDX in JSON"),
+}
+
+
+def reference() -> Dict[str, Any]:
+    """The words of this module and what they mean. Fixed texts, the same for every profile."""
+    from . import applicability, findings, imports, products, relevance
+    spellings: Dict[str, List[str]] = {}
+    for spelling, name in products.ALIASES.items():
+        spellings.setdefault(name.replace("\\", ""), []).append(spelling.replace("_", " "))
+    return {
+        "assets": [{"key": k, "label": v[0], "text": v[1]} for k, v in ASSET_CLASSES.items()],
+        "exposures": [{"key": k, "label": findings.CATEGORIES[k], "text": v[0], "fix": v[1], "verify": v[2], "group": "Exposed data" if k in findings.DATA_EXPOSURE else "Vulnerabilities"} for k, v in EXPOSURE_CLASSES.items()],
+        "states": [{"key": k, "text": v, "vex": applicability.VEX[k]} for k, v in STATE_TEXTS.items()],
+        "imports": [{"key": k, "label": imports.FORMATS[k], "text": v[0], "create": v[1], "limit": imports._LIMITS.get(k, "")} for k, v in IMPORT_SOURCES.items()],
+        "sectors": [{"key": k, "words": v.split("|")} for k, v in sorted(relevance.SECTORS.items())],
+        "products": [{"key": k, "names": sorted(v)} for k, v in sorted(spellings.items())],
+    }
 
 
 def load(source: str, raw: bytes) -> int:

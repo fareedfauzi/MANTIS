@@ -97,8 +97,10 @@ AI_PROVIDER_PRESETS = {
 SECRET_KEY_RE = re.compile(r"(api[_-]?key|token|secret|password|cookie|authorization|auth[_-]?header)", re.I)
 SECRET_VALUE_RE = re.compile(
     r"(sk-[A-Za-z0-9_\-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9\-]{20,}|"
-    r"Bearer\s+[A-Za-z0-9._\-]{12,}|[A-Za-z0-9_\-]{32,}\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,})"
+    r"Bearer\s+[A-Za-z0-9._\-]{12,}|[A-Za-z0-9_\-]{32,}\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|"
+    r"\b\d{8,12}:[A-Za-z0-9_\-]{30,}|(?<=/api/webhooks/)\d+/[A-Za-z0-9_\-]{20,})"  # Telegram bots, Discord webhooks
 )
+PASSWORD_TEXT_RE = re.compile(r"\b(pass(?:word|wd)|pwd)(\s*[:=]\s*)[^\s\"',;]{4,}", re.I)
 
 TOOL_SCHEMAS = {
     "lookup_hash": {"required": ["hash"], "safety": TOOL_PASSIVE_AUTO, "frontend": {"tab": "hash", "value_arg": "hash"}},
@@ -511,7 +513,7 @@ def redact_secrets(value: Any) -> Any:
     if isinstance(value, list):
         return [redact_secrets(item) for item in value[:80]]
     if isinstance(value, str):
-        return SECRET_VALUE_RE.sub(MASK, value)
+        return PASSWORD_TEXT_RE.sub(rf"\1\2{MASK}", SECRET_VALUE_RE.sub(MASK, value))
     return value
 
 

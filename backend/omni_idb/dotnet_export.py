@@ -250,7 +250,7 @@ def _export_dotnet_workspace(
         "sample_name": sample_path.name,
         "sample_size": sample_path.stat().st_size,
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "clr_version": getattr(getattr(md, "metadata", None), "version", "Unknown"),
+        "clr_version": bytes(getattr(getattr(getattr(md, "metadata", None), "struct", None), "Version", b"") or b"").rstrip(b"\0").decode("ascii", "replace") or "Unknown",
     }
 
     if tables and hasattr(tables, "Assembly") and tables.Assembly and tables.Assembly.rows:
@@ -306,7 +306,7 @@ def _export_dotnet_workspace(
 
             base = getattr(t, "Extends", None)
             base_name = ""
-            if base and getattr(base, "row", None):
+            if base and getattr(base, "row_index", 1) and getattr(base, "row", None):  # row 0 means that there is no base type
                 base_name = str(getattr(base.row, "TypeName", "") or "")
 
             type_entry: Dict[str, Any] = {

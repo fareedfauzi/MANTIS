@@ -536,7 +536,7 @@
                 <div class="infra-playbook-search-row">
                     <div class="search-input-wrapper">
                         <span class="material-symbols-outlined search-icon" aria-hidden="true">search</span>
-                        <input type="text" id="infra-playbook-search-input" placeholder="Search by malware (Cobalt Strike, Havoc, Supershell, Gophish) or query syntax..." value="${esc(q)}" autocomplete="off">
+                        <input type="text" id="infra-playbook-search-input" placeholder="Search by malware (Cobalt Strike, Havoc, Supershell, Gophish) or query syntax..." aria-label="Search reference queries" value="${esc(q)}" autocomplete="off">
                     </div>
                     <span class="infra-playbook-count-badge"><strong>${total}</strong> queries ${totalPages > 1 ? `&bull; Page ${page} of ${totalPages}` : ''}</span>
                     ${canEdit() ? '<button type="button" class="infra-hunt-btn pb-add-query" id="pb-add-query"><span class="material-symbols-outlined" aria-hidden="true">add</span> Add query</button>' : ''}

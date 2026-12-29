@@ -521,16 +521,18 @@ def tool_search_strings(query="", max_results=100):
     ipv4 = re.compile(r"(?<![0-9])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])")
     rows = []
     try:
+        from omni_idb.ida_strings import whole_string
+
         strings = idautils.Strings()
         strings.setup(strtypes=[0, 1], minlen=4)
         for item in strings:
-            value = str(item)
+            ea, value = whole_string(item)
             lowered = value.lower()
             matches = needle in lowered if needle else (
                 any(marker in lowered for marker in network_markers) or bool(ipv4.search(value))
             )
             if matches:
-                rows.append(f"0x{int(item.ea):X}: {value[:1000]}")
+                rows.append(f"0x{ea:X}: {value[:1000]}")
                 if len(rows) >= limit:
                     break
     except Exception as exc:

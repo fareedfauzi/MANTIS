@@ -89,7 +89,7 @@
         { id: 'etugen', inputId: 'etugen-key', name: 'Etugen', logo: 'etugen.png', fallbackIcon: 'lan', cat: 'Infrastructure', desc: 'Threat observations, services and DNS data of addresses and domains. Usage is shown only at app.etugen.io/usage.', types: ['ip', 'domain', 'infra'], placeholder: 'Enter Etugen API Key', docUrl: 'https://app.etugen.io/usage', docLabel: 'Key & Usage' },
         { id: 'ransomware.live pro', inputId: 'rwlive-key', name: 'Ransomware.live PRO', logo: 'ransomwarelive.png', fallbackIcon: 'radar', cat: 'Ransomware', desc: 'Optional. A key uses API-PRO instead of the public API for the same lookups. Its terms ask for a written approval of commercial use.', types: ['domain', 'keyword', 'threat_actor'], placeholder: 'Enter Ransomware.live PRO API Key', docUrl: 'https://api-pro.ransomware.live/docs', docLabel: 'Get Key' },
         { id: 'phishstats', inputId: 'phishstats-key', name: 'PhishStats', optionalLabel: 'Optional Key', logo: 'phishstats.png', fallbackIcon: 'language', cat: 'Phishing', desc: 'Reported phishing URLs with score and hosting data. The key is optional. PhishStats documents 50 requests a day without a key and 150 with a free key.', types: ['url', 'domain', 'ip'], placeholder: 'Enter PhishStats API Key', docUrl: 'https://phishstats.info/api-docs', docLabel: 'Get Key' },
-        { id: 'leak-lookup', inputId: 'leaklookup-key', name: 'Leak-Lookup', logo: 'leaklookup.png', fallbackIcon: 'key', cat: 'Breach Intel', desc: 'Data breach exposure lookup by domain or keyword.', types: ['domain', 'keyword'], placeholder: 'Enter Leak-Lookup API Key', docUrl: 'https://leak-lookup.com/docs/search', docLabel: 'Get Key' },
+        { id: 'leak-lookup', inputId: 'leaklookup-key', name: 'Leak-Lookup', logo: 'leaklookup.png', fallbackIcon: 'key', cat: 'Breach Intel', desc: 'Names of breach databases that list a domain of your organization. An administrator must authorize the domains first.', types: ['domain'], placeholder: 'Enter Leak-Lookup API Key', docUrl: 'https://leak-lookup.com/docs/search', docLabel: 'Get Key' },
         { id: 'nvd', inputId: 'nvd-key', name: 'NVD', logo: null, fallbackIcon: 'shield', cat: 'Vulnerabilities', desc: 'Optional. Raises the request limit for CVE details and change history from 5 to 50 per 30 seconds.', types: ['keyword'], placeholder: 'Enter NVD API Key', docUrl: 'https://nvd.nist.gov/developers/request-an-api-key', docLabel: 'Get Key' },
         { id: 'vulncheck', inputId: 'vulncheck-key', name: 'VulnCheck KEV', logo: null, fallbackIcon: 'shield', cat: 'Vulnerabilities', desc: 'Reports of exploitation, including CVEs that are not in the CISA catalog.', types: ['keyword'], placeholder: 'Enter VulnCheck API Token', docUrl: 'https://docs.vulncheck.com/community/vulncheck-kev/introduction', docLabel: 'Get Key' },
         { id: 'github token', inputId: 'github-key', name: 'GitHub Token', logo: 'github.svg', fallbackIcon: 'code', cat: 'Code Intel', desc: 'Authenticated GitHub API rate limits for PoC and threat-hunting repo searches.', types: ['keyword'], placeholder: 'Enter GitHub Personal Access Token', docUrl: 'https://docs.github.com/en/rest/authentication/authenticating-to-the-rest-api?apiVersion=2026-03-10', docLabel: 'Get Key' },
@@ -439,24 +439,14 @@
 
         section.innerHTML = `
             <div class="ak-hub-panel" id="ak-workbench">
-                <header class="st-header">
-                    <div class="st-header-title">
-                        ${window.MantisNavIcons ? window.MantisNavIcons.renderHeaderIcon(window.MantisNavIcons.forSettings('api')) : '<span class="material-symbols-outlined page-header-icon" data-nav-icon-settings="api" aria-hidden="true">vpn_key</span>'}
-                        <div>
-                            <h3>API Keys &amp; Integrations</h3>
-                            <p id="ak-summary-line">0 configured · ${BUILTIN_SOURCES.length} free keyless sources · ${totalKeyProviders} awaiting API key</p>
-                        </div>
-                    </div>
-                    <div class="st-header-actions">
+                ${window.MantisPageHeader.render({ settingsSection: 'api', title: 'API Keys', actionsHtml: `
                         <button type="button" class="ai-btn ai-btn-ghost" id="btn-export-api-keys" title="Export configured keys as JSON">
                             <span class="material-symbols-outlined" aria-hidden="true">ios_share</span> Export
                         </button>
                         <button type="button" class="ai-btn ai-btn-ghost" id="btn-import-api-keys" title="Import keys from JSON backup">
                             <span class="material-symbols-outlined" aria-hidden="true">upload_file</span> Import
                         </button>
-                        <input type="file" id="api-keys-import-file" accept=".json,application/json" hidden aria-label="Choose API keys backup JSON">
-                    </div>
-                </header>
+                        <input type="file" id="api-keys-import-file" accept=".json,application/json" hidden aria-label="Choose API keys backup JSON">` })}
 
                 <div id="settings-user-key-banner"></div>
 
@@ -489,6 +479,7 @@
 
                 <div class="ak-results-bar">
                     <span id="ak-visible-count">Showing ${totalKeyProviders} of ${totalKeyProviders} configurable providers</span>
+                    <span id="ak-summary-line">0 configured · ${BUILTIN_SOURCES.length} free keyless sources · ${totalKeyProviders} awaiting API key</span>
                 </div>
 
                 <!-- Distinct Spaced Neutral Provider Cards -->
@@ -806,6 +797,7 @@
             card.style.display = show ? '' : 'none';
             if (show) visibleCommercial++;
         });
+        document.querySelectorAll('#ak-eti-section [data-eti-group]').forEach((group) => { group.style.display = [...group.querySelectorAll('[data-eti-card]')].some(card => card.style.display !== 'none') ? '' : 'none'; });
         const etiSec = document.getElementById('ak-eti-section');
         if (etiSec) etiSec.style.display = visibleCommercial || !etiSec.querySelector('[data-eti-card]') && currentStatusFilter === 'all' && !currentQuery ? '' : 'none';
 
@@ -930,7 +922,7 @@
             const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
             if (!res.ok) return;
             const data = await res.json();
-            if (data && data.server_mode) {
+            if (data && (data.server_mode || data.mode === 'server')) {
                 const user = (data.user && data.user.username) ? ` (${data.user.username})` : '';
                 textEl.textContent = `Team Server${user}: personal keys encrypted with AES-256-GCM.`;
             } else {

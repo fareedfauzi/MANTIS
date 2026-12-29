@@ -452,6 +452,9 @@ def _analyse_file(path: str, name: str, use_floss: bool = True, timeout: Optiona
     backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = os.environ.copy()
     env["PYTHONPATH"] = backend_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    import binary_lab
+    if goresym := binary_lab.get_engine_settings().get("goresym_path"):  # the program that Malware Analysis uses
+        env["GORESYM_PATH"] = str(goresym)
     limit = SIM_EXTRACT_TIMEOUT if timeout is None else float(timeout)
     try:
         proc = subprocess.run(
@@ -867,7 +870,8 @@ def compare_features(feats: dict, actor: Optional[dict] = None) -> dict:
         finally:
             conn.close()
 
-    out_fams.sort(key=lambda f: (-f["overall"], f["name"].lower()))
+    # The total has a fixed weight for features that this kind of file cannot have, so it does not rank families (SIM-04).
+    out_fams.sort(key=lambda f: (not f["exact_sha256_member"], scoring.LABEL_ORDER.index(f["label"]), -f["evidence"], -f["overall"], f["name"].lower()))
     best = out_fams[0] if out_fams and out_fams[0]["label"] not in ("NO MATCH", "INSUFFICIENT EVIDENCE") else None
     if best and best["exact_sha256_member"]:
         verdict = f"Already a member of {best['name']} (identical SHA256)"

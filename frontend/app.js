@@ -85,7 +85,7 @@ const detectIocType = (value, hint) => {
 window.showNotification = showNotification;
 
 function showNotification(message, tone = 'neutral') {
-    const tones = { success: 'check', info: 'info', warning: 'warning', error: 'error', neutral: 'notifications' };
+    const tones = { success: 'check', info: 'info', warning: 'warning', error: 'error', neutral: 'info' };
     const requested = typeof tone === 'string' ? tone.toLowerCase() : tone === true ? 'error' : 'neutral';
     const kind = Object.hasOwn(tones, requested) ? requested : 'neutral';
     let container = document.getElementById('notification-container');
@@ -1259,7 +1259,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
 
-        document.getElementById('m-home-sidebar-toggle')?.setAttribute('aria-expanded', String(!isCollapsed));
 
 
 
@@ -1924,10 +1923,11 @@ const info = await resp.json();
 
     const SETTINGS_TITLES = {
         ai: 'Settings - MANTIS AI',
+        'agentic-ai': 'Settings - Agentic AI',
         api: 'Settings - API Keys',
-        github: 'Settings - GitHub Repositories',
-        deployment: 'Settings - Deployment Mode',
-        users: 'Settings - Users & Team Management',
+        github: 'Settings - GitHub Intel Sources',
+        deployment: 'Settings - Deployment & Storage',
+        users: 'Settings - Users & Team',
         'analysis-tools': 'Settings - Analysis Tools'
     };
 
@@ -2140,7 +2140,7 @@ const info = await resp.json();
             return { key: 'unavailable', label: 'Unavailable', cls: 'st-neutral', attention: true, detail: feed.disabled_reason || 'Feed currently unavailable from upstream.', rank: 4 };
         }
         if (locked) {
-            return { key: 'unavailable', label: 'Key required', cls: 'st-neutral', attention: true, detail: 'Add a Kaspersky TIP token in API Keys settings to enable synchronization.', rank: 4 };
+            return { key: 'unavailable', label: 'Key required', cls: 'st-neutral', attention: true, detail: feed.locked_reason || 'Add a Kaspersky TIP token in Settings, API Keys.', rank: 4 };
         }
         if (feed.problem || feed.status === 'failed' || feed.status === 'error') {
             const labelMap = { empty: 'Empty list', format: 'Format error', shrunk: 'Shrunk list', connection: 'Failed' };
@@ -2334,7 +2334,7 @@ const info = await resp.json();
         const typeHtml = types.length
             ? '<div class="df-type-pills">' + types.slice(0, 3).map(t => '<span class="df-type-pill">' + escapeHtml(t) + '</span>').join('') + (types.length > 3 ? '<span class="df-type-pill">+' + (types.length - 3) + '</span>' : '') + '</div>'
             : '<span class="df-type-pill">—</span>';
-        const shortDesc = locked ? 'Requires Kaspersky TIP token in API Keys settings.' : (feed.description || '');
+        const shortDesc = locked ? (feed.locked_reason || 'Add a Kaspersky TIP token in Settings, API Keys.') : (!feed.enabled && feed.disabled_reason || feed.description || '');
         const isRestricted = feed.export_blocked || feed.license_status === 'restricted';
         const restrictBadge = isRestricted
             ? ' <span class="material-symbols-outlined df-restrict-icon" title="Redistribution or export restricted — see Source & Licensing" aria-label="Restricted source">lock</span>'
@@ -2496,12 +2496,14 @@ const info = await resp.json();
         }
     }
 
+    let releaseFeedDrawer = null;
     function openFeedDetailDrawer(feedId, tab = 'overview') {
         const feed = cachedFeedSources.find(f => f.id === feedId);
         const overlay = document.getElementById('df-drawer-overlay');
         if (!feed || !overlay) return;
         dfActiveDrawerFeedId = feedId;
         dfActiveDrawerTab = tab;
+        releaseFeedDrawer ||= window.MantisUtils.holdFocus(overlay, closeFeedDetailDrawer);
         overlay.hidden = false;
         renderFeedDrawerContent();
         document.getElementById('df-drawer-close')?.focus();
@@ -2511,6 +2513,8 @@ const info = await resp.json();
         const overlay = document.getElementById('df-drawer-overlay');
         if (overlay) overlay.hidden = true;
         dfActiveDrawerFeedId = null;
+        releaseFeedDrawer?.();
+        releaseFeedDrawer = null;
     }
 
     function renderFeedDrawerContent() {
@@ -2642,7 +2646,7 @@ const info = await resp.json();
         tbody.innerHTML = '<tr><td colspan="4" class="hd-muted">Loading…</td></tr>';
         try {
             const params = new URLSearchParams({ source: sourceId, q, indicator_type: type, limit: '20', offset: String((page - 1) * 20) });
-            const res = await fetch(API_BASE + '/api/feeds/indicators?' + params);
+            const res = await fetch(API_BASE + '/api/feeds/indicators?' + params, { headers: feedTipHeaders() });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Could not load indicators');
             const items = data.items || [];
@@ -2813,7 +2817,7 @@ const info = await resp.json();
         tbody.innerHTML = '<tr><td colspan="6" class="hd-muted">Loading cached indicators…</td></tr>';
         try {
             const params = new URLSearchParams({ q, indicator_type: type, since, limit: '25', offset: String((page - 1) * 25) });
-            const res = await fetch(API_BASE + '/api/feeds/indicators?' + params);
+            const res = await fetch(API_BASE + '/api/feeds/indicators?' + params, { headers: feedTipHeaders() });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Could not load indicators');
             const items = data.items || [];
@@ -2880,7 +2884,7 @@ const info = await resp.json();
             footer: '<button type="button" class="sigma-btn-secondary" data-modal-close>Close</button>'
         });
         try {
-            const res = await fetch(API_BASE + '/api/feeds/indicators/detail?' + new URLSearchParams({ value: indicatorValue }));
+            const res = await fetch(API_BASE + '/api/feeds/indicators/detail?' + new URLSearchParams({ value: indicatorValue }), { headers: feedTipHeaders() });
             const d = await res.json();
             if (!res.ok) throw new Error(d.detail || 'Could not load indicator details');
             const rows = d.sources || [];
@@ -2916,9 +2920,9 @@ const info = await resp.json();
         for (const feed of feeds) pendingFeedToggles.delete(feed.id);
         renderFeedTable();
         const failure = results.find(result => result.status === 'rejected');
-        if (failure) showNotification(failure.reason.message);
+        if (failure) showNotification(failure.reason.message, 'error');
         if (enabled && feeds.some(feed => feed.requires_tip_key && feed.enabled)) {
-            updateKasperskyFeedHealth().catch(error => showNotification(error.message));
+            updateKasperskyFeedHealth().catch(error => showNotification(error.message, 'error'));
         }
     }
 
@@ -3035,7 +3039,6 @@ const info = await resp.json();
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape') {
             if (dfOpenMenuEl) closeFeedOverflowMenu();
-            else if (dfActiveDrawerFeedId) closeFeedDetailDrawer();
         }
     });
     document.getElementById('df-provider-filter')?.addEventListener('change', event => {
@@ -3183,9 +3186,16 @@ const info = await resp.json();
 
 
 
+        if (activeSettingsSection === 'agentic-ai') {
+            window.refreshAgenticSettings?.();
+        }
+
         if (activeSettingsSection === 'analysis-tools') {
             window.refreshAnalysisTools?.();
         }
+
+        if (activeSettingsSection === 'users') window.MantisAuth?.refreshUsers?.();
+        if (activeSettingsSection === 'deployment') window.DeploymentMode?.fetch?.();
 
         if (activeSettingsSection === 'ai') {
             window.mantisAI?.reloadSettings?.({ preserveDirty: true });
@@ -3429,14 +3439,14 @@ const info = await resp.json();
                     });
                     if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 } catch (err) {
-                    showNotification('Could not save GitHub Repositories to your server profile: ' + err.message);
+                    showNotification('The sources could not be saved to your account: ' + err.message, 'error');
                     return;
                 }
             }
 
 
 
-            showNotification('GitHub Repositories saved successfully!');
+            showNotification('GitHub Intel Sources saved.', 'success');
 
 
 
@@ -3538,7 +3548,7 @@ const info = await resp.json();
 
 
 
-            { id: 'github_repos', label: 'GitHub Threat Intel Repos', icon: 'code', key: 'github', requires_api_key: true, optional_api_key: false, key_required: true },
+            { id: 'github_repos', label: 'GitHub Intel Sources', icon: 'code', key: 'github', requires_api_key: true, optional_api_key: false, key_required: true },
 
 
 
@@ -4079,7 +4089,7 @@ const info = await resp.json();
 
 
 
-            { id: 'github_repos', label: 'GitHub Threat Intel Repos', icon: 'code', key: 'github', requires_api_key: true, optional_api_key: false, key_required: true },
+            { id: 'github_repos', label: 'GitHub Intel Sources', icon: 'code', key: 'github', requires_api_key: true, optional_api_key: false, key_required: true },
 
 
 
@@ -4806,7 +4816,7 @@ const KEY_STORE = {
         ['Threat intelligence platforms', ['offensive_ai_intel', 'crowdstrike_intel', 'recorded_future_intel', 'threatcluster', 'tip', 'misp', 'misp_galaxy']],
         ['Threat actors & ransomware', ['threat_actor_knowledge', 'threatactorusernames', 'rwlive', 'ransomlook']],
         ['Reports, social & repositories', ['cti_articles', 'orkl', 'malware_news', 'rss_intel', 'x_monitor', 'tweetfeed', 'github_repos', 'github', 'vulnerability_intel']],
-        ['Infrastructure & internet exposure', ['c2_exposure', 'netapi', 'dnsdumpster', 'crtsh', 'ripe', 'silentpush', 'validin', 'driftnet', 'etugen', 'shodan', 'censys', 'netlas', 'zoomeye', 'fofa', 'leakix']],
+        ['Infrastructure & internet exposure', ['c2_exposure', 'netapi', 'securitytrails', 'dnsdumpster', 'crtsh', 'ripe', 'silentpush', 'validin', 'driftnet', 'etugen', 'shodan', 'censys', 'netlas', 'zoomeye', 'fofa', 'leakix']],
         ['URL, phishing & web history', ['urlscan', 'urlhaus', 'phishstats', 'openphish', 'archive', 'commoncrawl']]
     ];
     const findSource = id => getAllUniqueSources().find(src => src.id === id);
@@ -4828,6 +4838,7 @@ const KEY_STORE = {
                 const src = sources.get(id);
                 if (!src) continue;
                 sources.delete(id);
+                if (!hasSourceAccess(src) && window.IocEnterprise?.IDS.includes(id)) continue; // a commercial source appears only after it was configured
                 const access = hasSourceAccess(src), fits = !type || compatible.has(id);
                 const key = src.key ? sourceKey(src) : null, broken = key && (key.status === 'unreadable_key' || key.status === 'missing_config' || ['rejected', 'no_permission'].includes(key.note?.problem));
                 const note = !access ? key.text
@@ -6043,7 +6054,7 @@ const KEY_STORE = {
                 if (ddPane) ddPane.style.display = 'flex';
                 tabTitle.textContent = 'Diagram';
                 currentViewIsAuxiliary = true;
-                if (typeof window.openDiagramDraw === 'function') window.openDiagramDraw();
+                window.MantisStudio.open('openDiagramDraw');
                 return;
 
             } else if (currentTab === 'flowchart-draw') {
@@ -6059,7 +6070,7 @@ const KEY_STORE = {
                 if (fcPane) fcPane.style.display = 'flex';
                 tabTitle.textContent = 'Flow Chart';
                 currentViewIsAuxiliary = true;
-                if (typeof window.openFlowchartDraw === 'function') window.openFlowchartDraw();
+                window.MantisStudio.open('openFlowchartDraw');
                 return;
 
             } else if (currentTab === 'mindmap-draw') {
@@ -6075,7 +6086,7 @@ const KEY_STORE = {
                 if (mmPane) mmPane.style.display = 'flex';
                 tabTitle.textContent = 'Mindmap';
                 currentViewIsAuxiliary = true;
-                if (typeof window.openMindmapDraw === 'function') window.openMindmapDraw();
+                window.MantisStudio.open('openMindmapDraw');
                 return;
 
             } else if (currentTab === 'chart-creator') {
@@ -6091,7 +6102,7 @@ const KEY_STORE = {
                 if (ccPane) ccPane.style.display = 'flex';
                 tabTitle.textContent = 'Chart Creator';
                 currentViewIsAuxiliary = true;
-                if (typeof window.openChartCreator === 'function') window.openChartCreator();
+                window.MantisStudio.open('openChartCreator');
                 return;
 
             } else if (currentTab === 'mermaid-draw') {
@@ -6107,7 +6118,7 @@ const KEY_STORE = {
                 if (mmdPane) mmdPane.style.display = 'flex';
                 tabTitle.textContent = 'Mermaid Viewer';
                 currentViewIsAuxiliary = true;
-                if (typeof window.openMermaidDraw === 'function') window.openMermaidDraw();
+                window.MantisStudio.open('openMermaidDraw');
                 return;
 
             } else if (currentTab === 'mapchart-draw') {
@@ -6123,7 +6134,7 @@ const KEY_STORE = {
                 if (mapPane) mapPane.style.display = 'flex';
                 tabTitle.textContent = 'Map Chart';
                 currentViewIsAuxiliary = true;
-                if (typeof window.openMapChartDraw === 'function') window.openMapChartDraw();
+                window.MantisStudio.open('openMapChartDraw');
                 return;
 
             } else if (currentTab === 'markdown-draw') {
@@ -6139,7 +6150,7 @@ const KEY_STORE = {
                 if (mdPane) mdPane.style.display = 'flex';
                 tabTitle.textContent = 'Markdown Viewer';
                 currentViewIsAuxiliary = true;
-                if (typeof window.openMarkdownDraw === 'function') window.openMarkdownDraw();
+                window.MantisStudio.open('openMarkdownDraw');
                 return;
 
             } else if (currentTab === 'intel-reports') {
@@ -6536,11 +6547,7 @@ const KEY_STORE = {
 
                 hidePocIndexPane();
 
-                const hud = document.getElementById('m-home-hud');
-
-                if (hud) hud.style.display = 'none';
-
-                const homePane = document.getElementById('mantis-home-pane');
+const homePane = document.getElementById('mantis-home-pane');
 
                 if (homePane) homePane.style.display = 'none';
 
@@ -6966,7 +6973,7 @@ const KEY_STORE = {
 
                 const tgTitles = {
                     'tg-channel-mon': 'Telegram Channel Monitor',
-                    'tg-auth-settings': 'Telegram Authentication',
+                    'tg-auth-settings': 'Telegram Auth Settings',
                     'tg-invest': 'Telegram Toolkit',
                     'tg-info': 'Telegram Toolkit'
                 };
@@ -7452,7 +7459,7 @@ const KEY_STORE = {
                             </div>
                             ${(info.attack_classifications || []).length ? `<div class="netapi-chip-row"><strong>Attacks:</strong> ${(info.attack_classifications || []).map(a => `<span class="netapi-pill">${escapeHtml(a.name)} (${Number(a.unique_ips || 0).toLocaleString()})</span>`).join('')}</div>` : ''}
                             ${(info.mitre || []).length ? `<div class="netapi-chip-row"><strong>MITRE:</strong> ${(info.mitre || []).map(m => `<a class="netapi-link-chip" href="https://attack.mitre.org/techniques/${encodeURIComponent(m.replace('.', '/'))}/" target="_blank" rel="noopener noreferrer">${escapeHtml(m)}</a>`).join('')}</div>` : ''}
-                            ${(info.top_countries || []).length ? `<div class="netapi-chip-row"><strong>Top Countries:</strong> ${(info.top_countries || []).slice(0, 6).map(c => `<span class="netapi-pill">${escapeHtml(c.country)}: ${Number(c.unique_ips || 0).toLocaleString()}</span>`).join('')}</div>` : ''}
+                            ${(info.top_countries || []).length ? `<div class="netapi-chip-row"><strong>Top Countries:</strong> ${(info.top_countries || []).slice(0, 6).map(c => `<span class="netapi-pill">${window.MantisUtils.country(c.country)}: ${Number(c.unique_ips || 0).toLocaleString()}</span>`).join('')}</div>` : ''}
                             ${(info.top_asns || []).length ? `<div class="netapi-chip-row"><strong>Top ASNs:</strong> ${(info.top_asns || []).slice(0, 4).map(a => `<span class="netapi-pill">AS${escapeHtml(String(a.asn))} ${escapeHtml(a.as_name)} (${Number(a.unique_ips || 0).toLocaleString()})</span>`).join('')}</div>` : ''}
                             ${(info.sample_ips || []).length ? `<div class="netapi-chip-row"><strong>Pivot Sample IPs:</strong> ${(info.sample_ips || []).slice(0, 6).map(ip => `<button type="button" class="netapi-link-chip netapi-nav-ip" data-ip="${escapeHtml(ip)}">${escapeHtml(ip)}</button>`).join('')}</div>` : ''}
                             <div style="font-size:0.71rem;color:var(--text-muted);margin-top:6px;">${escapeHtml(info.context_note || '')} · ${escapeHtml(info.attribution || '')}</div>
@@ -9671,99 +9678,35 @@ const KEY_STORE = {
 
 
 
-    const tipFeatureToken = () => (localStorage.getItem('ioc_tip_key') || '').trim();
+    // The key of this browser, or a mark that the server uses the one saved in the account.
+    const tipBrowserToken = () => (localStorage.getItem('ioc_tip_key') || '').trim();
+    const tipFeatureToken = () => tipBrowserToken() || (window.MantisApiKeysUI?.keyState('tip').usable ? 'account' : '');
     const tipReportSearch = document.getElementById('ktip-report-search');
     const tipReportTab = document.getElementById('cti-ktip-tab');
-    let tipCtiReportRequest;
 
     function updateTipFeatureControls() {
         const available = !!tipFeatureToken();
         tipReportTab.hidden = !available;
-        document.querySelector('#ktip-report-form button').disabled = !available || !!tipCtiReportRequest;
-        if (!available) {
-            tipCtiReportRequest?.abort();
-            tipCtiReportRequest = undefined;
-            document.getElementById('ktip-report-results').replaceChildren();
-            if (!tipReportSearch.hidden) window.ctiSetView?.('recent');
-        }
+        window.KtipReports?.tokenChanged(tipFeatureToken());
+        if (!available && !tipReportSearch.hidden) window.ctiSetView?.('recent');
     }
 
     async function fetchTipFeature(path, options = {}) {
         const token = tipFeatureToken();
-        if (!token) throw new Error(window.MantisApiKeysUI.keyState('tip', { browserOnly: true }).text);
+        if (!token) throw new Error(window.MantisApiKeysUI.keyState('tip').text);
         const response = await fetch(API_BASE + path, {
-            ...options, headers: { ...options.headers, 'x-tip-key': token }
+            ...options, headers: { ...options.headers, ...(tipBrowserToken() ? { 'x-tip-key': tipBrowserToken() } : {}) }
         });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Kaspersky TIP request failed.');
+        const data = response.ok && options.file ? await response.blob() : await response.json().catch(() => ({}));
+        if (!response.ok) throw Object.assign(new Error(typeof data.detail === 'string' ? data.detail : 'Kaspersky TIP request failed.'), { status: response.status });
         if (tipFeatureToken() !== token) throw new Error('The Kaspersky TIP token changed. Retry the request.');
         return data;
     }
 
     window.ktipFetch = fetchTipFeature;
+    document.addEventListener('mantis:key-status', updateTipFeatureControls);
 
     updateTipFeatureControls();
-
-    const tipReportDate = new Intl.DateTimeFormat(undefined, {
-        day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'
-    });
-
-    function renderTipReports(rows, query) {
-        const count = rows.length;
-        const status = count
-            ? `Showing ${count} ${count === 1 ? 'report' : 'reports'} for “${query}”`
-            : `No Kaspersky reports matched “${query}”.`;
-        const groups = { apt: 'APT', fin: 'Crimeware', ics: 'Industrial' };
-        return `<p class="ktip-report-status" role="status">${esc(status)}</p>`
-            + (count ? `<div class="ktip-report-list dark-scroll">${rows.map(row => {
-                const code = String(row.report_group || '');
-                const group = Object.hasOwn(groups, code.toLowerCase()) ? groups[code.toLowerCase()] : code;
-                const date = new Date(row.published || '');
-                const published = Number.isNaN(date.valueOf()) ? '' : tipReportDate.format(date);
-                const title = esc(row.title || row.id || 'Untitled report');
-                const meta = `<span class="ktip-report-meta">
-                    ${group ? `<span class="ktip-report-type">${esc(group)}</span>` : ''}
-                    ${published ? `<time datetime="${date.toISOString()}">${esc(published)}</time>` : ''}
-                </span>`;
-                const description = esc(row.description);
-                return description
-                    ? `<details class="ktip-report-row">
-                        <summary>${meta}<strong>${title}</strong><span class="ktip-report-preview">${description}</span></summary>
-                        <p class="ktip-report-description">${description}</p>
-                    </details>`
-                    : `<article class="ktip-report-row"><div class="ktip-report-row-static">${meta}<strong>${title}</strong></div></article>`;
-            }).join('')}</div>` : '');
-    }
-
-    async function searchTipReports(query, output, signal) {
-        output.innerHTML = '<p class="ktip-report-status" role="status">Searching Kaspersky reports…</p>';
-        try {
-            const result = await fetchTipFeature('/api/ktip/reports/search?q=' + encodeURIComponent(query), { signal });
-            const rows = Array.isArray(result.items) ? result.items.filter(row => row && typeof row === 'object') : [];
-            if (!signal?.aborted) output.innerHTML = renderTipReports(rows, query);
-        } catch (error) {
-            if (!signal?.aborted) {
-                output.innerHTML = `<p class="ktip-report-status" role="status">${esc(error.message)}</p>`;
-            }
-        }
-    }
-
-    document.getElementById('ktip-report-form').addEventListener('submit', async event => {
-        event.preventDefault();
-        const form = event.currentTarget;
-        const query = String(new FormData(form).get('query') || '').trim();
-        const button = form.querySelector('button');
-        if (!query || button.disabled) return;
-        const request = new AbortController();
-        tipCtiReportRequest = request;
-        button.disabled = true;
-        await searchTipReports(query, document.getElementById('ktip-report-results'), request.signal);
-        if (tipCtiReportRequest === request) {
-            tipCtiReportRequest = undefined;
-            button.disabled = !tipFeatureToken();
-        }
-    });
-
 
     const renderThreatFoxKeywordInfo = (info) => {
 
@@ -10006,7 +9949,7 @@ const KEY_STORE = {
 
 
 
-        'MalShare', 'Malware.News', 'GitHub Code Search', 'GitHub Threat Intel Repos',
+        'MalShare', 'Malware.News', 'GitHub Code Search', 'GitHub Intel Sources',
 
 
 
@@ -10094,7 +10037,7 @@ const KEY_STORE = {
 
 
 
-        'GitHub Threat Intel Repos': 'GitHub Repos',
+        'GitHub Intel Sources': 'GitHub Intel Sources',
 
 
 
@@ -10338,7 +10281,7 @@ const KEY_STORE = {
 
 
 
-        if (titleText.startsWith('GitHub Threat Intel') || lower.includes('github_repos')) return 'GitHub Threat Intel Repos';
+        if (titleText.startsWith('GitHub Intel Sources') || titleText.startsWith('GitHub Threat Intel') || lower.includes('github_repos')) return 'GitHub Intel Sources';
 
 
 
@@ -10892,6 +10835,7 @@ const KEY_STORE = {
         const rows = [...groups.values()].sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
         rows.forEach(row => {
             row.icon = findSource(row.id)?.icon;
+            row.partial = !!run?.sources.get(row.id)?.partial;
             row.detail = row.mentions ? IocSearch.plural(row.mentions, 'article mention') : ['results', 'loading', 'pending'].includes(row.status) ? '' : IocSearch.explain(row.status, row.message, row.label);
         });
         resultRows.set(wrapper, new Map(rows.map(row => [row.name, row])));
@@ -12769,7 +12713,7 @@ const KEY_STORE = {
 
 
 
-                    ${t.origin_country ? `<div><span style="color:var(--text-muted);">Origin:</span> ${esc(t.origin_country)}</div>` : ''}
+                    ${t.origin_country ? `<div><span style="color:var(--text-muted);">Origin:</span> ${window.MantisUtils.countries(t.origin_country)}</div>` : ''}
 
 
 
@@ -13653,7 +13597,7 @@ const KEY_STORE = {
 
 
 
-            wrapper.appendChild(createIntelCard('GitHub Threat Intel Repos', 'code', renderGithubRepos(data.github_repos)));
+            wrapper.appendChild(createIntelCard('GitHub Intel Sources', 'code', renderGithubRepos(data.github_repos)));
 
 
 
@@ -14431,7 +14375,7 @@ if (data.threatactorusernames) {
         if (!verdict && !parts.length) verdict = data.error ? IocSearch.classifyResponse({ error: data.error }) : { status: 'empty', message: '' };
         if (!verdict && verdicts.every(Boolean)) verdict = verdicts.find(v => v.status !== 'empty') || verdicts[0];
         const cached = parts.some(([, value]) => value?.cached === true);
-        const record = (status, message) => IocSearch.setStatus(run, id, status, message, { at: Object.hasOwn(info, 'at') ? info.at : Date.now(), ms: info.ms ?? null, cached });
+        const record = (status, message) => IocSearch.setStatus(run, id, status, message, { at: Object.hasOwn(info, 'at') ? info.at : Date.now(), ms: info.ms ?? null, cached, partial: parts.some(([, value]) => Array.isArray(value?.provider_errors) && value.provider_errors.length > 0) });
         if (verdict) {
             record(verdict.status, verdict.message);
             showSourceState(run, id);
@@ -14532,10 +14476,16 @@ if (data.threatactorusernames) {
             showSourceState(run, id);
         });
         refreshLookup(run);
+        saveLookup(run); // the history shows it as In Progress
         const queue = [...ids];
-        await Promise.all(Array.from({ length: Math.min(IOC_PARALLEL, ids.length) }, async () => {
-            while (queue.length && !controller.signal.aborted) await querySource(run, queue.shift(), controller.signal);
-        }));
+        try {
+            await Promise.all(Array.from({ length: Math.min(IOC_PARALLEL, ids.length) }, async () => {
+                while (queue.length && !controller.signal.aborted) await querySource(run, queue.shift(), controller.signal);
+            }));
+        } catch (error) {
+            console.error('Lookup stopped:', error);
+            if (!controller.signal.aborted) stopIocRun(run, 'error', 'MANTIS stopped the lookup because of an error.');
+        }
         if (controller.signal.aborted) return;
         run.state = 'complete';
         run.results.sources_queried = [...run.sources.values()].filter(s => !['key', 'skipped', 'cancelled'].includes(s.status)).map(s => s.id);
@@ -14543,8 +14493,9 @@ if (data.threatactorusernames) {
         // An assessment saved by an earlier version does not describe the new results.
         LEGACY_FIELDS.forEach(name => { delete run.results[name]; });
         finishLookup(run);
-        window.saveHistory(run.type, run.indicator, run.results).catch(e => console.error('History save error:', e));
+        saveLookup(run);
     };
+    const saveLookup = run => window.saveHistory(run.type, run.indicator, run.results).catch(e => console.error('History save error:', e));
 
     const finishLookup = run => {
         const answered = IocSearch.counts(run).answered > 0;
@@ -14554,16 +14505,17 @@ if (data.threatactorusernames) {
     };
 
     function cancelIocRun(run) {
-        if (run?.state !== 'running') return;
-        run.state = 'cancelled';
+        if (run?.state === 'running') stopIocRun(run, 'cancelled');
+    }
+    /** Ends a lookup before all sources answered. `state` is "cancelled" or "error". A source that was not asked yet has no error. */
+    function stopIocRun(run, state, message = '') {
+        run.state = state;
         run.controller.abort();
-        for (const source of [...run.sources.values()]) {
-            if (!['pending', 'loading'].includes(source.status)) continue;
-            IocSearch.setStatus(run, source.id, 'cancelled');
-            showSourceState(run, source.id);
-        }
+        const open = [...run.sources.values()].filter(source => ['pending', 'loading'].includes(source.status));
+        open.forEach(source => source.sent ? IocSearch.setStatus(run, source.id, state, message) : IocSearch.setStatus(run, source.id, 'cancelled'));
+        saveLookup(run);
+        open.forEach(source => showSourceState(run, source.id));
         finishLookup(run);
-        if (IocSearch.counts(run).answered) window.saveHistory(run.type, run.indicator, run.results).catch(e => console.error('History save error:', e));
     }
 
     const performSearch = async (keywordType = 'all') => {
@@ -16678,6 +16630,7 @@ if (data.threatactorusernames) {
     let yaraModalState = { mode: 'view', isNew: false, repo: 'custom', rule: '', file: '', namespace: '', rawSource: '', draft: null };
     let yaraModalSeq = 0;
     let yaraModalListenersBound = false;
+    let yaraModalRelease = null;
 
     const yaraModalSource = () => yaraModalState.draft ?? yaraModalState.rawSource ?? '';
     const yaraModalDirty = () => yaraModalState.draft !== null && yaraModalState.draft !== yaraModalState.rawSource;
@@ -16697,7 +16650,16 @@ if (data.threatactorusernames) {
         yaraModalSeq++;
         yaraModalState.draft = null;
         overlay.style.display = 'none';
+        yaraModalRelease?.();
+        yaraModalRelease = null;
         return true;
+    }
+
+    function yaraShowModal() {
+        const overlay = document.getElementById('yara-rule-modal-overlay');
+        yaraModalRelease ||= window.MantisUtils.holdFocus(overlay, () => yaraCloseModal());
+        overlay.style.display = 'flex';
+        document.getElementById('yara-rule-modal-close').focus();
     }
 
     function yaraEnsureModalListenersBound() {
@@ -16707,7 +16669,6 @@ if (data.threatactorusernames) {
         const overlay = $('overlay');
         $('close').addEventListener('click', () => yaraCloseModal());
         overlay.addEventListener('click', (e) => { if (e.target === overlay) yaraCloseModal(); });
-        document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && overlay.style.display !== 'none') yaraCloseModal(); });
         $('copy').addEventListener('click', () => {
             if (!navigator.clipboard?.writeText) {
                 showNotification('Clipboard access unavailable');
@@ -16958,7 +16919,7 @@ if (data.threatactorusernames) {
         yaraModalState = { mode: 'edit', isNew: true, repo: 'custom', rule: 'New_Threat_Detection', file: 'new_threat_detection.yar', namespace: 'custom', rawSource: template, draft: null };
         document.getElementById('yara-rule-modal-title').textContent = 'New YARA Rule';
         document.getElementById('yara-rule-modal-origin').textContent = 'Custom';
-        document.getElementById('yara-rule-modal-overlay').style.display = 'flex';
+        yaraShowModal();
         yaraModalAlert();
         yaraSetModalMode('edit');
         document.getElementById('yara-rule-modal-editor').focus();
@@ -17002,7 +16963,7 @@ if (data.threatactorusernames) {
         document.getElementById('yara-rule-modal-title').textContent = window.MantisUtils.yaraDisplayName(rule);
         document.getElementById('yara-rule-modal-origin').textContent = custom ? 'Custom' : 'Upstream';
         document.getElementById('yara-rule-modal-meta').innerHTML = '<span class="hd-muted">Loading...</span>';
-        document.getElementById('yara-rule-modal-overlay').style.display = 'flex';
+        yaraShowModal();
         const controls = ['tab-edit', 'case', 'copy', 'download', 'workbench', 'ai-fix-btn', 'delete'].map(id => document.getElementById('yara-rule-modal-' + id));
         controls.forEach(b => { b.disabled = true; });
         yaraSetModalMode('view');
@@ -17026,7 +16987,7 @@ if (data.threatactorusernames) {
     document.getElementById('yara-rule-modal-case')?.addEventListener('click', () => {
         const s = yaraModalState, T = window.CaseTools;
         if (!s?.rawSource) return;
-        T.addToCase({ open: 'evidence', onOpen: yaraCloseModal, items: [T.evidenceItem({ kind: 'detection_rule', title: s.rule, source: `YARA, ${s.repo}`, record_id: `yara:${s.repo}/${s.namespace || s.file}/${s.rule}`, snapshot: Object.fromEntries(Object.entries({ file: s.file, author: s.author, license: s.rights?.license || 'Not stated', sharing_level: s.rights?.sharing_tlp, rule: s.rights?.restricted ? 'Not copied. The author limits the sharing of this rule.' : s.rawSource }).filter(([, v]) => v)) })] });
+        T.addToCase({ open: 'evidence', onOpen: () => yaraCloseModal(), items: [T.evidenceItem({ kind: 'detection_rule', title: s.rule, source: `YARA, ${s.repo}`, record_id: `yara:${s.repo}/${s.namespace || s.file}/${s.rule}`, snapshot: Object.fromEntries(Object.entries({ file: s.file, author: s.author, license: s.rights?.license || 'Not stated', sharing_level: s.rights?.sharing_tlp, rule: s.rights?.restricted ? 'Not copied. The author limits the sharing of this rule.' : s.rawSource }).filter(([, v]) => v)) })] });
     });
 
     window.yaraOpenCreateRuleModal = yaraOpenCreateRuleModal;
@@ -19845,7 +19806,7 @@ if (data.threatactorusernames) {
     const tgEmpty = (icon, title, text) => `<div class="hd-empty">${tgIcon(icon)}<h3>${title}</h3><p>${text}</p></div>`;
     const tgLoading = (text) => `<div class="hd-empty"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span><p>${text}</p></div>`;
     const tgFailed = (what, error) => `<div class="hd-alert error" role="alert">${what}: ${esc(error.message)}</div>`;
-    const tgTable = (heads, rows) => `<div class="hd-table-wrap"><table class="hd-table"><thead><tr>${heads.map(h => `<th scope="col">${h || '<span class="ir-sr-only">Actions</span>'}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+    const tgTable = (heads, rows) => `<div class="hd-table-wrap"><table class="hd-table"><thead><tr>${heads.map(h => `<th scope="col">${h || '<span class="sr-only">Actions</span>'}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 
     // Timestamps are stored in UTC; some have no zone suffix.
     function tgDate(value, withTime = true) {
@@ -20160,7 +20121,7 @@ if (data.threatactorusernames) {
 
 
 
-    async function tgSyncAllChannels() {
+    async function tgSyncAllChannels(quiet = false) {
 
 
 
@@ -20244,7 +20205,7 @@ if (data.threatactorusernames) {
 
 
 
-            if (failed) showNotification(`${failed} channel sync${failed === 1 ? '' : 's'} failed. Check authentication and channel access.`);
+            if (failed && !quiet) showNotification(`${failed} channel sync${failed === 1 ? '' : 's'} failed. Check authentication and channel access.`);
 
 
 
@@ -20443,7 +20404,7 @@ if (data.threatactorusernames) {
                 <td>${esc(TG_TARGET_TYPES[t.target_type] || tgLabel(t.target_type))}</td>
                 <td>${esc(t.description || '—')}</td>
                 <td>${esc(tgDate(t.created_at, false))}</td>
-                <td><div class="sgm-row-actions"><button type="button" class="sgm-icon-btn danger tg-del-target-btn" data-id="${esc(String(t.id))}" data-value="${esc(t.value)}" title="Remove target" aria-label="Remove ${esc(t.value)}">${tgIcon('delete')}</button></div></td></tr>`));
+                <td><div class="sgm-row-actions" data-admin-only><button type="button" class="sgm-icon-btn danger tg-del-target-btn" data-id="${esc(String(t.id))}" data-value="${esc(t.value)}" title="Remove target" aria-label="Remove ${esc(t.value)}">${tgIcon('delete')}</button></div></td></tr>`));
             box.querySelectorAll('.tg-del-target-btn').forEach(b => b.addEventListener('click', async () => {
                 if (!await window.mantisConfirm({ title: 'Remove Target', message: `Stop alerting on ${b.dataset.value}?`, danger: true })) return;
                 try {
@@ -21585,11 +21546,11 @@ if (data.threatactorusernames) {
 
 
 
-        const kindPill = (label, kind) => `<button class="galaxy-subtab${tgDiscKindFilter === kind ? ' active' : ''}" data-tgkindf="${esc(kind)}" style="font-size: 0.75rem;">${esc(label)}</button>`;
+        const kindPill = (label, kind) => `<button class="galaxy-subtab${tgDiscKindFilter === kind ? ' active' : ''}" data-tgkindf="${esc(kind)}">${esc(label)}</button>`;
 
 
 
-        const srcPill = (label, src) => `<button class="galaxy-subtab${tgDiscSourceFilter === src ? ' active' : ''}" data-tgsrcf="${esc(src)}" style="font-size: 0.75rem;">${esc(label)}</button>`;
+        const srcPill = (label, src) => `<button class="galaxy-subtab${tgDiscSourceFilter === src ? ' active' : ''}" data-tgsrcf="${esc(src)}">${esc(label)}</button>`;
 
 
 
@@ -21609,7 +21570,7 @@ if (data.threatactorusernames) {
 
 
 
-            html += `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:4px;">`
+            html += `<div class="mantis-tabs" role="group" aria-label="Kind of artifact" style="margin-bottom:4px;">`
 
 
 
@@ -21621,7 +21582,7 @@ if (data.threatactorusernames) {
 
 
 
-                html += `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">`
+                html += `<div class="mantis-tabs" role="group" aria-label="Source" style="margin-bottom:8px;">`
 
 
 
@@ -22545,11 +22506,12 @@ if (data.threatactorusernames) {
 
 
 
-                if (tgView === 'tg-channel-mon' && tgMonitorAuthenticated && subtab?.classList.contains('active') && !tgIsSyncingAll) {
+                // Telegram is only asked while somebody looks at the feed, not from every page that is opened after it.
+                if (!document.hidden && subtab?.getClientRects().length && tgMonitorAuthenticated && !tgIsSyncingAll) {
 
 
 
-                    await tgSyncAllChannels();
+                    await tgSyncAllChannels(true);
 
 
 
@@ -23634,6 +23596,8 @@ if (data.threatactorusernames) {
                 saveCurrentTabState();
             }, 100);
         },
+        /** Goes back to the lookup that is still running. */
+        resume() { document.querySelector('.nav-item[data-tab="ioc-search"]').click(); },
         /** Starts a new lookup with the sources that are selected now. */
         rerun(item) {
             openLookupTab(item.type);
@@ -23647,37 +23611,13 @@ if (data.threatactorusernames) {
 
 
 
-    // =========================================================================
-
-
-
-    // MANTIS Cyber HUD Homepage Engine (Banner Theme)
-
-
-
-    // =========================================================================
-
-
-
-
-
-
-
-    let homeGlobeAnimId = null;
-
-
-
-    let homeCanvasAnimId = null;
-
-
-
-    let homeInteractionsBound = false;
-
-
-
-
-
-
+    // ---------------- Home (content and background are in home.js) ----------------
+    /** The same as entering a value in IOC Search, with automatic detection and the selected sources, and pressing Search. */
+    window.startIocLookup = value => {
+        inputField.value = value;
+        switchToIocSearch('auto');
+        performSearch();
+    };
 
     function showHomePage() {
 
@@ -23795,15 +23735,7 @@ if (data.threatactorusernames) {
 
 
 
-            initHomeInteractions();
-
-
-
-            startHomeCanvas();
-
-
-
-            startHomeGlobe();
+            window.MantisHome.show();
 
 
 
@@ -23817,1528 +23749,6 @@ if (data.threatactorusernames) {
 
     window.showHomePage = showHomePage;
     document.getElementById('sidebar-logo-hero')?.addEventListener('click', showHomePage);
-
-
-
-
-
-
-
-    function startHomeGlobe() {
-
-
-
-        const canvas = document.getElementById('m-globe-canvas');
-
-
-
-        const stage = document.getElementById('m-globe-stage');
-
-
-
-        const homePane = document.getElementById('mantis-home-pane');
-
-
-
-        if (!canvas || !stage) return;
-
-
-
-
-
-
-
-        if (homeGlobeAnimId) {
-
-
-
-            cancelAnimationFrame(homeGlobeAnimId);
-
-
-
-            homeGlobeAnimId = null;
-
-
-
-        }
-
-
-
-
-
-
-
-        const ctx = canvas.getContext('2d');
-
-
-
-        const dpr = window.devicePixelRatio || 1;
-
-
-
-        const width = 280;
-
-
-
-        const height = 280;
-
-
-
-        canvas.width = width * dpr;
-
-
-
-        canvas.height = height * dpr;
-
-
-
-        ctx.scale(dpr, dpr);
-
-
-
-
-
-
-
-        const cx = width / 2;
-
-
-
-        const cy = height / 2;
-
-
-
-        const radius = 95;
-
-
-
-
-
-
-
-        // Generate sphere points
-
-
-
-        const points = [];
-
-
-
-        const latSteps = [-70, -50, -30, -10, 10, 30, 50, 70];
-
-
-
-        latSteps.forEach(lat => {
-
-
-
-            const phi = (lat * Math.PI) / 180;
-
-
-
-            const rLat = radius * Math.cos(phi);
-
-
-
-            const yVal = radius * Math.sin(phi);
-
-
-
-            const count = Math.max(12, Math.floor(26 * Math.cos(phi)));
-
-
-
-            for (let i = 0; i < count; i++) {
-
-
-
-                const theta = (i * 2 * Math.PI) / count;
-
-
-
-                points.push({
-
-
-
-                    x: rLat * Math.sin(theta),
-
-
-
-                    y: yVal,
-
-
-
-                    z: rLat * Math.cos(theta),
-
-
-
-                    baseLat: lat,
-
-
-
-                    baseTheta: theta
-
-
-
-                });
-
-
-
-            }
-
-
-
-        });
-
-
-
-
-
-
-
-        // Specific threat telemetry alert nodes (global cyber hubs)
-
-
-
-        const threatNodes = [
-
-
-
-            { lat: 40, lon: -74, name: 'NYC-NODE' },
-
-
-
-            { lat: 51, lon: 0, name: 'LDN-NODE' },
-
-
-
-            { lat: 35, lon: 139, name: 'TYO-NODE' },
-
-
-
-            { lat: 1.3, lon: 103.8, name: 'SGP-NODE' },
-
-
-
-            { lat: -33.8, lon: 151.2, name: 'SYD-NODE' },
-
-
-
-            { lat: -23.5, lon: -46.6, name: 'SAO-NODE' }
-
-
-
-        ].map(n => {
-
-
-
-            const phi = (n.lat * Math.PI) / 180;
-
-
-
-            const theta = (n.lon * Math.PI) / 180;
-
-
-
-            return {
-
-
-
-                x: radius * Math.cos(phi) * Math.sin(theta),
-
-
-
-                y: radius * Math.sin(phi),
-
-
-
-                z: radius * Math.cos(phi) * Math.cos(theta),
-
-
-
-                name: n.name,
-
-
-
-                pulse: Math.random() * Math.PI * 2
-
-
-
-            };
-
-
-
-        });
-
-
-
-
-
-
-
-        let rotX = 0.2;
-
-
-
-        let rotY = 0;
-
-
-
-        let targetRotX = 0.2;
-
-
-
-        let isHovered = false;
-
-
-
-        let isDragging = false;
-
-
-
-        let lastMouseX = 0;
-
-
-
-        let lastMouseY = 0;
-
-
-
-
-
-
-
-        stage.onmouseenter = () => { isHovered = true; };
-
-
-
-        stage.onmouseleave = () => { isHovered = false; isDragging = false; targetRotX = 0.2; };
-
-
-
-
-
-
-
-        stage.onmousedown = (e) => {
-
-
-
-            isDragging = true;
-
-
-
-            lastMouseX = e.clientX;
-
-
-
-            lastMouseY = e.clientY;
-
-
-
-        };
-
-
-
-
-
-
-
-        window.addEventListener('mouseup', () => { isDragging = false; });
-
-
-
-        window.addEventListener('mousemove', (e) => {
-
-
-
-            if (isDragging) {
-
-
-
-                const dx = e.clientX - lastMouseX;
-
-
-
-                const dy = e.clientY - lastMouseY;
-
-
-
-                rotY += dx * 0.01;
-
-
-
-                rotX += dy * 0.01;
-
-
-
-                lastMouseX = e.clientX;
-
-
-
-                lastMouseY = e.clientY;
-
-
-
-            } else if (isHovered) {
-
-
-
-                const rect = stage.getBoundingClientRect();
-
-
-
-                const my = e.clientY - (rect.top + rect.height / 2);
-
-
-
-                targetRotX = (my / rect.height) * 0.5;
-
-
-
-            }
-
-
-
-        });
-
-
-
-
-
-
-
-        let orbitBlipAngle = 0;
-
-
-
-
-
-
-
-        function renderGlobe() {
-
-
-
-            if (!homePane || homePane.style.display === 'none') {
-
-
-
-                homeGlobeAnimId = null;
-
-
-
-                return;
-
-
-
-            }
-
-
-
-
-
-
-
-            if (!isDragging) {
-
-
-
-                rotY += isHovered ? 0.009 : 0.005;
-
-
-
-                rotX += (targetRotX - rotX) * 0.05;
-
-
-
-            }
-
-
-
-            orbitBlipAngle += 0.035;
-
-
-
-
-
-
-
-            ctx.clearRect(0, 0, width, height);
-
-
-
-
-
-
-
-            // Center glow aura behind globe
-
-
-
-            const aura = ctx.createRadialGradient(cx, cy, 20, cx, cy, radius * 1.35);
-
-
-
-            aura.addColorStop(0, 'rgba(255, 204, 0, 0.12)');
-
-
-
-            aura.addColorStop(0.6, 'rgba(255, 204, 0, 0.03)');
-
-
-
-            aura.addColorStop(1, 'transparent');
-
-
-
-            ctx.fillStyle = aura;
-
-
-
-            ctx.beginPath();
-
-
-
-            ctx.arc(cx, cy, radius * 1.35, 0, Math.PI * 2);
-
-
-
-            ctx.fill();
-
-
-
-
-
-
-
-            // Transform 3D rotation matrix
-
-
-
-            const cosX = Math.cos(rotX);
-
-
-
-            const sinX = Math.sin(rotX);
-
-
-
-            const cosY = Math.cos(rotY);
-
-
-
-            const sinY = Math.sin(rotY);
-
-
-
-
-
-
-
-            function project(pt) {
-
-
-
-                const x1 = pt.x * cosY + pt.z * sinY;
-
-
-
-                const z1 = -pt.x * sinY + pt.z * cosY;
-
-
-
-                const y2 = pt.y * cosX - z1 * sinX;
-
-
-
-                const z2 = pt.y * sinX + z1 * cosX;
-
-
-
-
-
-
-
-                const fov = 300;
-
-
-
-                const scale = fov / (fov + z2);
-
-
-
-                return {
-
-
-
-                    x: cx + x1 * scale,
-
-
-
-                    y: cy - y2 * scale,
-
-
-
-                    z: z2,
-
-
-
-                    scale: scale
-
-
-
-                };
-
-
-
-            }
-
-
-
-
-
-
-
-            // Draw outer wireframe sphere outline
-
-
-
-            ctx.strokeStyle = 'rgba(255, 204, 0, 0.14)';
-
-
-
-            ctx.lineWidth = 1;
-
-
-
-            ctx.beginPath();
-
-
-
-            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-
-
-
-            ctx.stroke();
-
-
-
-
-
-
-
-            // Draw Orbiting Ring tilted
-
-
-
-            ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
-
-
-
-            ctx.setLineDash([4, 4]);
-
-
-
-            ctx.beginPath();
-
-
-
-            ctx.ellipse(cx, cy, radius * 1.25, radius * 0.45, -0.4, 0, Math.PI * 2);
-
-
-
-            ctx.stroke();
-
-
-
-            ctx.setLineDash([]);
-
-
-
-
-
-
-
-            // Orbiting photon blip
-
-
-
-            const blipX = cx + Math.cos(orbitBlipAngle) * radius * 1.25 * Math.cos(-0.4) - Math.sin(orbitBlipAngle) * radius * 0.45 * Math.sin(-0.4);
-
-
-
-            const blipY = cy + Math.cos(orbitBlipAngle) * radius * 1.25 * Math.sin(-0.4) + Math.sin(orbitBlipAngle) * radius * 0.45 * Math.cos(-0.4);
-
-
-
-            ctx.fillStyle = '#38bdf8';
-
-
-
-            ctx.shadowColor = '#38bdf8';
-
-
-
-            ctx.shadowBlur = 8;
-
-
-
-            ctx.beginPath();
-
-
-
-            ctx.arc(blipX, blipY, 3, 0, Math.PI * 2);
-
-
-
-            ctx.fill();
-
-
-
-            ctx.shadowBlur = 0;
-
-
-
-
-
-
-
-            // Project and sort points by Z
-
-
-
-            const projectedPoints = points.map(pt => project(pt)).sort((a, b) => a.z - b.z);
-
-
-
-
-
-
-
-            // Draw points
-
-
-
-            for (let i = 0; i < projectedPoints.length; i++) {
-
-
-
-                const p = projectedPoints[i];
-
-
-
-                const isFront = p.z > -radius * 0.1;
-
-
-
-                const alpha = isFront ? Math.min(1, 0.35 + (p.z / radius) * 0.6) : 0.1;
-
-
-
-                const dotSize = isFront ? (1.5 * p.scale) : 0.8;
-
-
-
-
-
-
-
-                ctx.fillStyle = isFront ? `rgba(255, 204, 0, ${alpha.toFixed(2)})` : `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
-
-
-
-                ctx.beginPath();
-
-
-
-                ctx.arc(p.x, p.y, Math.max(0.6, dotSize), 0, Math.PI * 2);
-
-
-
-                ctx.fill();
-
-
-
-            }
-
-
-
-
-
-
-
-            // Draw Threat Alert Nodes (pulsing)
-
-
-
-            threatNodes.forEach(tn => {
-
-
-
-                tn.pulse += 0.05;
-
-
-
-                const p = project(tn);
-
-
-
-                if (p.z > -radius * 0.2) {
-
-
-
-                    const pulseRadius = 3 + Math.sin(tn.pulse) * 2.5;
-
-
-
-                    const ringRadius = 6 + Math.sin(tn.pulse) * 4;
-
-
-
-
-
-
-
-                    // Outer pulse ring
-
-
-
-                    ctx.strokeStyle = `rgba(255, 204, 0, ${(0.6 - Math.sin(tn.pulse) * 0.25).toFixed(2)})`;
-
-
-
-                    ctx.lineWidth = 1.2;
-
-
-
-                    ctx.beginPath();
-
-
-
-                    ctx.arc(p.x, p.y, ringRadius, 0, Math.PI * 2);
-
-
-
-                    ctx.stroke();
-
-
-
-
-
-
-
-                    // Center solid amber node
-
-
-
-                    ctx.fillStyle = '#ffcc00';
-
-
-
-                    ctx.shadowColor = '#ffcc00';
-
-
-
-                    ctx.shadowBlur = 10;
-
-
-
-                    ctx.beginPath();
-
-
-
-                    ctx.arc(p.x, p.y, pulseRadius, 0, Math.PI * 2);
-
-
-
-                    ctx.fill();
-
-
-
-                    ctx.shadowBlur = 0;
-
-
-
-                }
-
-
-
-            });
-
-
-
-
-
-
-
-            homeGlobeAnimId = requestAnimationFrame(renderGlobe);
-
-
-
-        }
-
-
-
-
-
-
-
-        renderGlobe();
-
-
-
-    }
-
-
-
-
-
-
-
-    function startHomeCanvas() {
-
-
-
-        const canvas = document.getElementById('m-home-canvas');
-
-
-
-        const homePane = document.getElementById('mantis-home-pane');
-
-
-
-        if (!canvas) return;
-
-
-
-
-
-
-
-        if (homeCanvasAnimId) {
-
-
-
-            cancelAnimationFrame(homeCanvasAnimId);
-
-
-
-            homeCanvasAnimId = null;
-
-
-
-        }
-
-
-
-
-
-
-
-        const ctx = canvas.getContext('2d');
-
-
-
-        const dpr = window.devicePixelRatio || 1;
-
-
-
-
-
-
-
-        function resize() {
-
-
-
-            canvas.width = canvas.clientWidth * dpr;
-
-
-
-            canvas.height = canvas.clientHeight * dpr;
-
-
-
-            ctx.scale(dpr, dpr);
-
-
-
-        }
-
-
-
-        resize();
-
-
-
-
-
-
-
-        // Particles
-
-
-
-        const particles = [];
-
-
-
-        const count = 35;
-
-
-
-        for (let i = 0; i < count; i++) {
-
-
-
-            particles.push({
-
-
-
-                x: Math.random() * canvas.clientWidth,
-
-
-
-                y: Math.random() * canvas.clientHeight,
-
-
-
-                vx: (Math.random() - 0.5) * 0.25,
-
-
-
-                vy: -Math.random() * 0.35 - 0.1,
-
-
-
-                size: Math.random() * 1.5 + 0.5,
-
-
-
-                alpha: Math.random() * 0.5 + 0.2
-
-
-
-            });
-
-
-
-        }
-
-
-
-
-
-
-
-        function renderCanvas() {
-
-
-
-            if (!homePane || homePane.style.display === 'none') {
-
-
-
-                homeCanvasAnimId = null;
-
-
-
-                return;
-
-
-
-            }
-
-
-
-
-
-
-
-            const w = canvas.clientWidth;
-
-
-
-            const h = canvas.clientHeight;
-
-
-
-            ctx.clearRect(0, 0, w, h);
-
-
-
-
-
-
-
-            // Draw grid crosshairs at 60px intervals
-
-
-
-            const gridSize = 60;
-
-
-
-            ctx.fillStyle = 'rgba(255, 204, 0, 0.05)';
-
-
-
-            ctx.font = '8px monospace';
-
-
-
-            ctx.textAlign = 'center';
-
-
-
-            ctx.textBaseline = 'middle';
-
-
-
-            for (let x = gridSize; x < w; x += gridSize) {
-
-
-
-                for (let y = gridSize; y < h; y += gridSize) {
-
-
-
-                    ctx.fillText('+', x, y);
-
-
-
-                }
-
-
-
-            }
-
-
-
-
-
-
-
-            // Draw drifting particles
-
-
-
-            particles.forEach(p => {
-
-
-
-                p.x += p.vx;
-
-
-
-                p.y += p.vy;
-
-
-
-                if (p.y < 0) {
-
-
-
-                    p.y = h;
-
-
-
-                    p.x = Math.random() * w;
-
-
-
-                }
-
-
-
-                if (p.x < 0) p.x = w;
-
-
-
-                if (p.x > w) p.x = 0;
-
-
-
-
-
-
-
-                ctx.fillStyle = `rgba(255, 204, 0, ${p.alpha})`;
-
-
-
-                ctx.beginPath();
-
-
-
-                ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-
-
-
-                ctx.fill();
-
-
-
-            });
-
-
-
-
-
-
-
-            homeCanvasAnimId = requestAnimationFrame(renderCanvas);
-
-
-
-        }
-
-
-
-
-
-
-
-        renderCanvas();
-
-
-
-    }
-
-
-
-
-
-
-
-    function initHomeInteractions() {
-
-
-
-        if (homeInteractionsBound) return;
-
-
-
-        homeInteractionsBound = true;
-
-
-
-
-
-
-
-        const hud = document.getElementById('m-home-hud');
-
-
-
-        const glow = document.getElementById('m-home-cursor-glow');
-
-
-
-        const coords = document.getElementById('m-hud-coords');
-
-
-
-        const clock = document.getElementById('m-hud-clock');
-
-
-
-        const radar = document.getElementById('m-radar-wrap');
-
-
-
-        const quickInput = document.getElementById('m-home-quick-input');
-
-
-
-        const quickSubmit = document.getElementById('m-home-quick-submit');
-
-
-
-
-
-
-
-        // Clock
-
-
-
-        function updateClock() {
-
-
-
-            if (clock) {
-
-
-
-                const now = new Date();
-
-
-
-                clock.textContent = now.toISOString().substring(11, 19) + ' UTC';
-
-
-
-            }
-
-
-
-        }
-
-
-
-        updateClock();
-
-
-
-        setInterval(updateClock, 1000);
-
-
-
-
-
-
-
-        // Mouse Tracking Parallax and Grid Coordinates
-
-
-
-        if (hud) {
-
-
-
-            hud.addEventListener('mousemove', (e) => {
-
-
-
-                const rect = hud.getBoundingClientRect();
-
-
-
-                const x = e.clientX - rect.left;
-
-
-
-                const y = e.clientY - rect.top;
-
-
-
-
-
-
-
-                if (glow) {
-
-
-
-                    glow.style.left = `${x}px`;
-
-
-
-                    glow.style.top = `${y}px`;
-
-
-
-                }
-
-
-
-
-
-
-
-                if (coords) {
-
-
-
-                    coords.textContent = `SEC_GRID: [${(x / 10).toFixed(2)}, ${(y / 10).toFixed(2)}]`;
-
-
-
-                }
-
-
-
-
-
-
-
-                if (radar) {
-
-
-
-                    const rRect = radar.getBoundingClientRect();
-
-
-
-                    const cx = rRect.left + rRect.width / 2;
-
-
-
-                    const cy = rRect.top + rRect.height / 2;
-
-
-
-                    const tiltX = ((e.clientY - cy) / (window.innerHeight / 2)) * -12;
-
-
-
-                    const tiltY = ((e.clientX - cx) / (window.innerWidth / 2)) * 12;
-
-
-
-                    radar.style.transform = `perspective(800px) rotateX(${tiltX.toFixed(2)}deg) rotateY(${tiltY.toFixed(2)}deg)`;
-
-
-
-                }
-
-
-
-            });
-
-
-
-
-
-
-
-            hud.addEventListener('mouseleave', () => {
-
-
-
-                if (radar) {
-
-
-
-                    radar.style.transform = 'perspective(800px) rotateX(0deg) rotateY(0deg)';
-
-
-
-                }
-
-
-
-            });
-
-
-
-        }
-
-
-
-
-
-
-
-        // Mantis word click in center reticle -> Automatically open sidebar menu and open IOC search
-
-
-
-        const enterBtn = document.getElementById('m-home-enter-btn');
-
-
-
-        if (enterBtn) {
-
-
-
-            enterBtn.addEventListener('click', (e) => {
-
-
-
-                e.preventDefault();
-
-
-
-                const sb = document.getElementById('sidebar');
-
-
-
-                if (sb) sb.classList.remove('collapsed');
-
-
-
-                const revealBtn = document.getElementById('toggle-sidebar-reveal');
-
-
-
-                if (revealBtn) revealBtn.style.display = 'none';
-
-
-
-                switchToIocSearch('auto');
-
-
-
-            });
-
-
-
-        }
-
-
-
-
-
-
-
-        // Floating burger menu toggle on Home HUD
-
-
-
-        const homeBurgerBtn = document.getElementById('m-home-sidebar-toggle');
-
-
-
-        if (homeBurgerBtn) {
-
-
-
-            homeBurgerBtn.addEventListener('click', (e) => {
-
-
-
-                e.stopPropagation();
-
-
-
-                const sb = document.getElementById('sidebar');
-
-
-
-                if (sb) {
-
-
-
-                    sb.classList.toggle('collapsed');
-
-
-
-                }
-
-
-
-                syncSidebarRevealButton();
-
-
-
-            });
-
-
-
-        }
-
-
-
-    }
-
-
-
-
-
-
 
     // Restore the sidebar selection after refresh / direct navigation.
 

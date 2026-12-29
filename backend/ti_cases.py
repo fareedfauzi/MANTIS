@@ -976,8 +976,9 @@ def _without_limited_rules(kind, snapshot):
     return out
 
 
-def _add_evidence(db, case_id, data, actor):
-    """Link a source record. What the source said is kept as it was; linking it again only adds a new note."""
+def _add_evidence(db, case_id, data, actor, own_note=""):
+    """Link a source record. What the source said is kept as it was; linking it again only adds a new note.
+    `own_note` is what the analyst wrote about the selection. A record of a commercial provider may not bring a note of its own."""
     title, note = text(data.get("title"), 500, "The title").strip(), text(data.get("note"), 5000, "The note").strip()
     kind, source, url = data.get("kind") or "reference", str(data.get("source") or "").strip()[:200], str(data.get("url") or "").strip()
     if kind not in EVIDENCE_KINDS:
@@ -988,13 +989,15 @@ def _add_evidence(db, case_id, data, actor):
     if not title:
         raise ValueError("Evidence needs a title or a web address")
     # A case can have several readers, so of a commercial record only the reference is saved: title, date, source and link.
+    # `licensed_context` comes from ti_cases_routes: a short assessment that the analyst may keep, with the account that may read it.
     licensed = _licensed_evidence(data)
     if licensed and (note or data.get("ttps")):
         raise ValueError("The license of this provider does not allow copying its records into a case. Save the reference first, then add your own note.")
     from social_redaction import redact_obj as redact_social_secrets
+    note = note or text(own_note, 5000, "The note").strip()
     title = title[:300] if licensed else title
     safe_snap = redact_social_secrets(_without_limited_rules(kind, data.get("snapshot") or {}))
-    snapshot = json.dumps({} if licensed else safe_snap, ensure_ascii=False)
+    snapshot = json.dumps(data.get("licensed_context") or {} if licensed else safe_snap, ensure_ascii=False)
     if len(snapshot) > 20000:
         raise ValueError("The saved context is too large")
     record_id = str(data.get("record_id") or url or title).strip()[:500]
@@ -1110,7 +1113,7 @@ def add_to_case(target, actor, note="", iocs=(), evidence=(), samples=(), analys
                 raise ValueError(f"{str(ioc.get('value'))[:120]}: {exc}") from exc
             added["iocs"] += bool(new); already += not new
         for record in evidence:
-            new = _add_evidence(db, case_id, {**record, "note": record.get("note") or note}, actor)
+            new = _add_evidence(db, case_id, record, actor, note)
             added["evidence"] += new; already += not new
             if iocs and record.get("source") == "IOC Search":
                 _save_lookup_outcomes(db, case_id, record, actor)

@@ -19,6 +19,12 @@ def _current_user(
     return _main.get_current_user(request, authorization, mantis_session)
 
 
+def _admin(user: Dict[str, Any] = Depends(_current_user)) -> Dict[str, Any]:
+    """Everyone uses the same repositories, so only an administrator changes them."""
+    import main as _main
+    return _main.require_admin_user(user)
+
+
 class RepoRequest(BaseModel):
     repo: str = Field(max_length=240)
 
@@ -41,23 +47,23 @@ def repos():
     return library.repos()
 
 
-@router.post("/repos")
+@router.post("/repos", dependencies=[Depends(_admin)])
 def add_repo(req: RepoRequest):
     return {"repo": _call(library.add_repo, req.repo)}
 
 
-@router.delete("/repos/{owner}/{name}")
+@router.delete("/repos/{owner}/{name}", dependencies=[Depends(_admin)])
 def remove_repo(owner: str, name: str):
     _call(library.remove_repo, owner + "/" + name)
     return {"removed": True}
 
 
-@router.post("/repos/{owner}/{name}/sync")
+@router.post("/repos/{owner}/{name}/sync", dependencies=[Depends(_admin)])
 def sync_repo(owner: str, name: str):
     return _call(library.sync, owner + "/" + name)
 
 
-@router.post("/sync")
+@router.post("/sync", dependencies=[Depends(_admin)])
 def sync_all():
     return _call(library.sync_all)
 

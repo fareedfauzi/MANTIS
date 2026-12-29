@@ -97,7 +97,7 @@
             <div class="page-header-title-row"><span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="credential-stealer" aria-hidden="true">key</span><h1 class="page-header-title">Stealer Intelligence</h1></div>
             <p class="page-header-description">Investigate credential exposure, analyze authorized stealer log evidence, and monitor affected assets.</p>
         </div></header>
-        <div class="sigma-header-nav"><div class="sigma-nav-tabs">${TABS.map(([id, glyph, label]) => `<button type="button" class="sigma-nav-tab ${id === 'overview' ? 'active' : ''}" data-cs-tab="${id}">${icon(glyph)} <span>${label}</span></button>`).join('')}</div></div>
+        <div class="sigma-header-nav"><div class="mantis-tabs sigma-nav-tabs">${TABS.map(([id, glyph, label]) => `<button type="button" class="sigma-nav-tab ${id === 'overview' ? 'active' : ''}" data-cs-tab="${id}">${icon(glyph)} <span>${label}</span></button>`).join('')}</div></div>
         <div class="sigma-content-area">
             <div id="cs-status" class="hd-alert" role="status" hidden></div>
             <div class="sigma-view active" id="cs-view-overview"></div>
@@ -373,7 +373,7 @@
                 ['Password', r.password_plain ? `<span class="hd-mono" id="cs-secret">${esc(r.password_plain)}</span> <button type="button" class="sigma-btn-secondary cs-mini" data-cs="reveal" data-id="${r.id}">Reveal</button>` : 'Not recorded', true],
                 ['Stealer family', familyRow, true]]))}
                 ${section('Evidence and provenance', facts([['Record reference', `CS-${r.id}`], ['Source', r.source_name], ['Import method', ORIGINS[r.source_type] || r.source_type], ['File', r.file_name], ['Parser', r.parser_name], ['First observed', when(r.first_seen)], ['Last observed', when(r.last_seen)], ['Sightings', plural(sightings, 'evidence file')]]))}
-                ${maskedIp || r.victim_country || r.victim_os ? section('Affected device', facts([['IP address (masked)', maskedIp ? `<span class="hd-mono" id="cs-ip" data-masked="${esc(maskedIp)}">${esc(maskedIp)}</span>` : '', true], ['Country', r.victim_country], ['Operating system', r.victim_os]])) : ''}
+                ${maskedIp || r.victim_country || r.victim_os ? section('Affected device', facts([['IP address (masked)', maskedIp ? `<span class="hd-mono" id="cs-ip" data-masked="${esc(maskedIp)}">${esc(maskedIp)}</span>` : '', true], ['Country', window.MantisUtils.countries(r.victim_country), true], ['Operating system', r.victim_os]])) : ''}
                 ${section('Watchlist', r.watchlist.length ? facts(r.watchlist.map(w => [TARGET_TYPES[w.target_type] || w.target_type, w.description ? `${w.value} (${w.description})` : w.value])) : '<p class="hd-muted">This record does not match a monitored asset.</p>')}
                 ${section('Defensive remediation guidance', '<ul class="ca-points"><li>Force a password reset on the affected account and any services sharing the credential.</li><li>Revoke active sessions, refresh tokens, and OAuth grants.</li><li>Verify MFA enrollment and recent MFA factor changes.</li><li>Review authentication and IdP sign-in logs for suspicious activity.</li></ul>')}`,
             footer: `${window.CaseTools ? button('add-case', 'add', 'Add Redacted Evidence to Case', { id: r.id }) : ''}${r.domain ? button('ioc-domain', 'search', 'Prefill IOC Search', { id: r.domain }) : ''}${button('delete-record', 'delete', 'Delete Record', { id: r.id, cls: 'sigma-btn-danger' })}<button type="button" class="sigma-btn-secondary" data-cs="close-modal">Close</button>`,
@@ -1080,4 +1080,6 @@
     });
 
     window.openCredentialStealer = () => LOADERS[state.tab]();
+    /** Opens one record from another module. The access rules of this module apply. */
+    window.openStealerRecord = id => { document.querySelector('.nav-item[data-tab="credential-stealer"]')?.click(); openRecord(Number(id)); };
 })();

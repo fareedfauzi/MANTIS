@@ -6,6 +6,8 @@ work is exception-isolated.
 """
 import calendar
 import email.utils
+import ipaddress
+import http.client
 import logging
 import os
 import re
@@ -20,13 +22,13 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 
 import feedparser
-from bs4 import BeautifulSoup, Tag
 
 import cti_config as cfg
 import cti_db as db
 import cti_extract as cx
 import cti_quality as quality
 import cti_query
+import cti_reader as reader
 
 logger = logging.getLogger("mantis.cti.collect")
 
@@ -72,53 +74,7 @@ def extract_entry_image(entry, html: str = "") -> str:
 
 def extract_article_content(html: str, url: str = "") -> dict:
     """HTML -> {title, text, html, excerpt}. No assets kept, no JS run."""
-    soup = BeautifulSoup(html or "", "html.parser")
-    title = soup.title.get_text(" ", strip=True)[:300] if soup.title else ""
-    for node in soup.find_all(["script", "style", "nav", "footer", "header", "aside",
-                               "noscript", "iframe", "form", "button", "select", "svg"]):
-        node.decompose()
-    # Related stories are often <article> cards that come before the story, so the longest text wins.
-    articles = soup.find_all("article")
-    root = max(articles, key=lambda node: len(node.get_text(" ", strip=True)), default=None)
-    page = soup.find("main") or soup.body or soup
-    if root is None or len(root.get_text(" ", strip=True)) < 0.3 * len(page.get_text(" ", strip=True)):
-        root = page
-    blocks = []
-    block_tags = {"h1", "h2", "h3", "h4", "p", "ul", "ol", "pre", "blockquote"}
-
-    def walk(node):
-        if not isinstance(node, Tag):
-            return
-        if node.name in block_tags:
-            if node.name in {"ul", "ol"}:
-                items = [re.sub(r"\s+", " ", li.get_text()).strip()
-                         for li in node.find_all("li", recursive=False)]
-                if items:
-                    blocks.append((node.name, items))
-            else:
-                value = (node.get_text() if node.name == "pre"
-                         else re.sub(r"\s+", " ", node.get_text()).strip())
-                if value:
-                    blocks.append((node.name, value))
-            return
-        for child in node.children:
-            walk(child)
-
-    walk(root)
-    if not blocks:
-        fallback = root.get_text(" ", strip=True)
-        if fallback:
-            blocks = [("p", fallback)]
-    text = "\n\n".join("\n".join(value) if isinstance(value, list) else value
-                       for _, value in blocks).strip()[:200000]
-    safe_html = "".join(
-        f"<{tag}>" + ("".join(f"<li>{_esc(item)}</li>" for item in value)
-                        if isinstance(value, list) else _esc(value)) + f"</{tag}>"
-        for tag, value in blocks
-    )[:20000]
-    excerpt = quality.describe(text, title)
-    return {"title": title, "text": text,
-            "html": safe_html, "excerpt": excerpt[:600]}
+    return reader.extract(html, url)
 
 
 def _esc(s: str) -> str:
@@ -134,14 +90,6 @@ def html_to_text(html: str) -> str:
 def safe_paragraphs_html(text: str, max_paras: int = 6) -> str:
     paras = [p.strip() for p in (text or "").split("\n\n") if p.strip()][:max_paras]
     return "".join(f"<p>{_esc(p)}</p>" for p in paras)
-
-
-def _legacy_flat_article(article: dict) -> bool:
-    """Old collector stored lengthy articles as a single escaped paragraph."""
-    fragment = (article.get("content_html") or "").strip()
-    return (len(article.get("content_text") or "") > 700
-            and (article.get("content_text") or "").count("\n") >= 8
-            and fragment.startswith("<p>") and fragment.count("<p>") == 1)
 
 
 def entry_embedded_text(entry) -> tuple:
@@ -228,7 +176,37 @@ def entry_url(entry) -> str:
     return ""
 
 
-def fetch_article(url: str):
+# The publisher does not allow the request: sign-in, payment, forbidden, or legal reasons. MANTIS does not try another way.
+REFUSED = (401, 402, 403, 451)
+
+
+def _internal(url: str) -> bool:
+    """Whether an address leads into the network of this server. A name that cannot be looked up here is left to the proxy.
+    198.18.0.0/15 is what some VPN clients answer for every public name."""
+    try:
+        host = urllib.parse.urlsplit(url).hostname
+        found = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)} if host else ()
+    except (OSError, ValueError, UnicodeError):
+        return False
+    return any(not ip.is_global and not (ip.version == 4 and ip in ipaddress.ip_network("198.18.0.0/15")) for ip in found)
+
+
+def _guard(url: str, source: str) -> None:
+    """A publisher chooses the addresses in a feed and its redirects. Only a feed that is internal itself may name internal ones."""
+    if _internal(url) and not _internal(source):
+        raise ValueError("The address leads into the internal network and was not opened.")
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _guard(newurl, req.full_url)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_urlopen = urllib.request.build_opener(_Redirects).open
+
+
+def fetch_article(url: str, feed: str = ""):
     """GET article HTML (bounded). Returns (html, final_url) or (None, url)."""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -245,18 +223,16 @@ def fetch_article(url: str):
     }
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=cfg.ARTICLE_TIMEOUT_SECONDS) as resp:
+        _guard(url, feed)
+        with _urlopen(req, timeout=cfg.ARTICLE_TIMEOUT_SECONDS) as resp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if "html" not in ctype and "xml" not in ctype and "text" not in ctype:
                 return None, url
-            body = resp.read(cfg.ARTICLE_MAX_BYTES + 1)
+            body = reader.gunzip(resp.read(cfg.ARTICLE_MAX_BYTES + 1), cfg.ARTICLE_MAX_BYTES * 4)
             final = resp.geturl() or url
-        try:
-            return body.decode("utf-8", errors="replace"), final
-        except Exception:
-            return None, url
+        return reader.decode_page(body, ctype), final
     except urllib.error.HTTPError as e:
-        if e.code in (401, 403, 429):
+        if e.code in REFUSED or e.code == 429:
             raise  # poll_feed stops at a rate limit and reports a refusal
         logger.info("CTI article fetch failed %s: %s", url[:120], e)
         return None, url
@@ -272,8 +248,8 @@ class FeedLinkDiscoverer(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag == "link":
-            attr_dict = dict(attrs)
-            if attr_dict.get("rel") == "alternate":
+            attr_dict = {key: value or "" for key, value in attrs}
+            if "alternate" in attr_dict.get("rel", "").lower().split() and "comments" not in (attr_dict.get("title", "") + attr_dict.get("href", "")).lower():
                 ctype = attr_dict.get("type", "").lower()
                 if "application/rss+xml" in ctype or "application/atom+xml" in ctype or "text/xml" in ctype:
                     href = attr_dict.get("href")
@@ -281,19 +257,21 @@ class FeedLinkDiscoverer(HTMLParser):
                         self.feeds.append(href)
 
 def _do_fetch_feed_with_discovery(url: str, timeout: int, max_discoveries: int) -> tuple[bytes, str]:
+    if not url.lower().startswith(("http://", "https://")):  # a page can name any address as its feed
+        raise RuntimeError("HTML_NO_FEED: the page names a feed that is not a web address")
     req = urllib.request.Request(url, headers={"User-Agent": cfg.CTI_USER_AGENT})
     logger.info("[CTI] Fetching: %s", url)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _urlopen(req, timeout=timeout) as resp:
         final_url = resp.geturl()
         if final_url != url:
             logger.info("[CTI] HTTP 301/302 -> %s", final_url)
-        body = resp.read(cfg.ARTICLE_MAX_BYTES * 3)
         ctype = (resp.headers.get("Content-Type") or "").lower()
+        body = reader.feed_bytes(reader.gunzip(resp.read(cfg.ARTICLE_MAX_BYTES * 3), cfg.ARTICLE_MAX_BYTES * 12), ctype)
         
     logger.info("[CTI] Content-Type: %s", ctype)
     body_start = body[:2000].lower()
     
-    if b"<?xml" in body_start or b"<rss" in body_start or b"<feed" in body_start:
+    if b"<rss" in body_start or b"<feed" in body_start or b"<rdf:rdf" in body_start:
         return body, final_url
         
     if b"<html" in body_start or b"<!doctype html" in body_start:
@@ -309,12 +287,28 @@ def _do_fetch_feed_with_discovery(url: str, timeout: int, max_discoveries: int) 
                 discovered_url = urllib.parse.urljoin(final_url, parser.feeds[0])
                 logger.info("[CTI] RSS autodiscovery found: %s", discovered_url)
                 logger.info("[CTI] Fetching discovered feed")
+                _guard(discovered_url, final_url)
                 return _do_fetch_feed_with_discovery(discovered_url, timeout, max_discoveries - 1)
         raise RuntimeError("HTML_NO_FEED: HTML returned and RSS/Atom autodiscovery found nothing")
         
     return body, final_url
 
-def fetch_feed_with_discovery(url: str, timeout: int = 15, max_discoveries: int = 1) -> tuple[bytes, str]:
+def _network_reason(error: Exception) -> str:
+    """What went wrong with the connection, in words."""
+    text = f"{getattr(error, 'reason', '') or ''} {error}".lower()
+    if "getaddrinfo" in text or "name or service not known" in text or "nodename" in text or "name resolution" in text:
+        return "host name not found"
+    if "certificate" in text or "ssl" in text:
+        return "secure connection failed"
+    if "timed out" in text or "timeout" in text:
+        return "connection timed out"
+    if "refused" in text:
+        return "connection refused"
+    return "connection interrupted"
+
+
+def fetch_feed_with_discovery(url: str, timeout: int = 0, max_discoveries: int = 1) -> tuple[bytes, str]:
+    timeout = timeout or cfg.FEED_TIMEOUT_SECONDS
     attempt = 0
     max_attempts = 3
     delay = 2.0
@@ -323,7 +317,7 @@ def fetch_feed_with_discovery(url: str, timeout: int = 15, max_discoveries: int 
         try:
             return _do_fetch_feed_with_discovery(url, timeout, max_discoveries)
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
+            if e.code in REFUSED:
                 raise RuntimeError(f"BLOCKED: HTTP {e.code}")
             if e.code == 429:
                 raise RuntimeError("RATE_LIMITED: HTTP 429")
@@ -334,12 +328,12 @@ def fetch_feed_with_discovery(url: str, timeout: int = 15, max_discoveries: int 
                     continue
                 raise RuntimeError(f"TEMPORARY_ERROR: HTTP {e.code}")
             raise RuntimeError(f"HTTP_ERROR: {e.code} {e.reason}")
-        except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
-            if attempt < max_attempts:
+        except (urllib.error.URLError, socket.timeout, ConnectionError, http.client.HTTPException) as e:
+            if attempt < max_attempts and _network_reason(e) != "host name not found":
                 time.sleep(delay)
                 delay *= 2
                 continue
-            raise RuntimeError(f"TEMPORARY_ERROR: {e}")
+            raise RuntimeError(f"TEMPORARY_ERROR: {_network_reason(e)}")
 
 def _derived(article: dict, source: dict) -> dict:
     """Relevance and publisher of an article."""
@@ -348,11 +342,105 @@ def _derived(article: dict, source: dict) -> dict:
             "publisher": quality.publisher_of(article.get("url", ""), source, article.get("content_text", ""))}
 
 
-def _wrong_body(article: dict) -> bool:
-    """Earlier versions could store the text of a related story: not one word of the title occurs in it."""
-    words = {w[:6] for w in re.findall(r"[a-z0-9]{5,}", (article.get("title") or "").lower())}
-    text = (article.get("content_text") or "").lower()
-    return len(words) >= 3 and not any(w in text for w in words)
+_retry_at: dict = {}  # address of a stored article that is not complete -> when its page is tried again
+RETRY_SECONDS = 24 * 3600
+MAX_REFUSALS = 3  # a site that refuses three pages in a row is not asked for more in this run
+
+
+def _incomplete(article: dict) -> bool:
+    text = article.get("content_text") or ""
+    return len(text) < 200 or reader.is_flat(article) or reader.is_teaser(text) or reader.wrong_body(article.get("title"), text)
+
+
+def _read_page(url: str, title: str, stats: dict):
+    """The article page, or None with the reason counted in stats."""
+    if stats["halted"]:
+        return None
+    stats["pages"] += 1
+    time.sleep(1.0)  # Polite pacing between article requests to prevent rate-limiting (429)
+    try:
+        html, final_url = fetch_article(url, stats.get("feed", ""))
+    except urllib.error.HTTPError as e:
+        stats["fetch_failed"] += 1
+        if e.code == 429:
+            logger.warning("CTI article fetch rate-limited (HTTP 429) by %s. Halting remaining fetches for this feed this cycle.", url[:80])
+            stats["halted"] = 429
+        elif e.code in REFUSED:
+            stats["refused"], stats["refused_code"] = stats["refused"] + 1, e.code
+            stats["refused_in_row"] += 1
+            if stats["refused_in_row"] >= MAX_REFUSALS:
+                stats["halted"] = e.code
+        return None
+    except Exception:
+        html = None
+    if not html:
+        stats["fetch_failed"] += 1
+        return None
+    stats["refused_in_row"] = 0
+    content = extract_article_content(html, final_url)
+    if len(content["text"]) < 200:
+        stats["skipped_short"] += 1
+        return {}
+    if len(content["text"]) < 1000 and reader.wrong_body(title, content["text"]):
+        stats["wrong_text"] += 1  # only a related story was readable
+        return {}
+    return {**content, "url": final_url, "page": html}
+
+
+def _read_entry(entry, url: str, title: str, source: dict, stats: dict):
+    """Text of one feed entry: the full text in the feed, else the page, else the summary that the publisher put in the feed."""
+    content = None
+    embedded, via = entry_embedded_text(entry)
+    aggregator = quality.host_of(f"https://{source.get('domain', '')}") in quality.AGGREGATORS
+    if embedded:
+        blocks = entry.get("content") or []
+        fragment = (blocks[0].get("value") or "") if via == "feed-content" and blocks else (entry.get("summary") or "")
+        html = extract_article_content(fragment)["html"]
+        content = {"text": embedded, "html": html or safe_paragraphs_html(embedded), "title": "", "url": url, "page": ""}
+        if aggregator or not reader.is_teaser(embedded):
+            return content
+    if quality.host_of(url) == "malware.news":  # the feed holds the whole forum post, so its page has nothing more
+        page = {}
+        stats["skipped_short"] += 1
+    else:
+        page = _read_page(url, title, stats)
+    if page and len(page["text"]) > len(embedded):
+        return page
+    if content:
+        return content
+    # The page is refused or holds no article. A page that only failed is tried again with the next collection.
+    if page is None and stats["halted"] != 429 and not stats["refused_in_row"]:
+        return None
+    if stats["halted"] == 429:
+        return None
+    summary = html_to_text(entry.get("summary") or "")
+    if len(quality.own_text(summary)) < 120 or db.content_hash(summary) == db.content_hash(title):
+        return None
+    summary = summary if reader.is_teaser(summary) else f"{summary} […]"
+    stats["summaries"] += 1
+    return {"text": summary, "html": safe_paragraphs_html(summary), "title": "", "url": url, "page": ""}
+
+
+def _outcome(stats: dict, entries: int, stored: int, complete: bool, before: str) -> str:
+    """What the Sources page should say about a feed that was read. Empty when everything is in order."""
+    if not entries:
+        return "EMPTY_FEED: the feed has no entries"
+    if stats["refused"] and stats["refused"] == stats["pages"] and not complete:
+        return (f"ARTICLES_REFUSED: the site does not let MANTIS read its article pages (HTTP {stats['refused_code']})"
+                + ("; MANTIS shows the summaries from its feed" if stats["summaries"] else ""))
+    if not stats["seen"]:
+        return f"NO_ARTICLES: none of the {entries} entries links to an article"
+    if not stored:
+        return (f"NO_ARTICLES: entries in the feed: {stats['seen']}, pages that could not be read: {stats['fetch_failed']}, "
+                f"without enough text: {stats['skipped_short'] + stats['wrong_text']}")
+    if stats["halted"] == 429:
+        return "PARTIAL: the site limits requests (HTTP 429), the next collection continues"
+    if stats["refused"]:
+        return f"PARTIAL: the site refused {stats['refused']} of {stats['pages']} article pages (HTTP {stats['refused_code']})"
+    if stats["pages"] >= 3 and stats["fetch_failed"] + stats["wrong_text"] >= 0.5 * stats["pages"]:
+        return f"PARTIAL: {stats['fetch_failed'] + stats['wrong_text']} of {stats['pages']} article pages could not be read"
+    # Without a page request there is no new knowledge about the pages.
+    return before if not stats["pages"] and before.startswith(("ARTICLES_REFUSED", "PARTIAL: the site refused")) else ""
 
 
 def poll_feed(source: dict, conn=None) -> dict:
@@ -363,20 +451,18 @@ def poll_feed(source: dict, conn=None) -> dict:
                 "error": "Skipped: non-article feed (podcast/video)"}
     stats = {"feed": source.get("feed_url", ""), "new": 0, "updated": 0,
              "seen": 0, "skipped_known": 0, "skipped_short": 0,
-             "fetch_failed": 0, "duplicates": 0, "error": ""}
+             "fetch_failed": 0, "duplicates": 0, "error": "", "note": "",
+             "pages": 0, "refused": 0, "refused_code": 0, "refused_in_row": 0, "wrong_text": 0, "unreadable": 0, "summaries": 0, "halted": 0}
     own = conn is None
     if own:
         conn = db.connect()
     try:
         # Phase 1 (reads + quick writes only): parse the feed and decide
         # what needs fetching. No network inside a transaction.
-        try:
-            feed_bytes, final_url = fetch_feed_with_discovery(source["feed_url"])
-            parsed = feedparser.parse(feed_bytes)
-        except Exception as e:
-            raise RuntimeError(str(e))
+        feed_bytes, final_url = fetch_feed_with_discovery(source["feed_url"])
+        parsed = feedparser.parse(feed_bytes)
         entries = list(getattr(parsed, "entries", []) or [])
-        if getattr(parsed, "bozo", 0) and not entries:
+        if getattr(parsed, "bozo", 0) and not any(entry_url(e) for e in entries):
             exc_str = str(getattr(parsed, "bozo_exception", "parse failed"))
             raise RuntimeError(f"INVALID_FEED: {exc_str}")
         try:
@@ -385,7 +471,6 @@ def poll_feed(source: dict, conn=None) -> dict:
             feed_title = ""
         if feed_title and feed_title != (source.get("name") or ""):
             db.update_source_name(source["id"], feed_title, conn=conn)
-        db.touch_source(source["id"], True, conn=conn)  # attempt marker
         todos = []
         for entry in entries[:cfg.MAX_NEW_PER_FEED * 2]:
             url = entry_url(entry)
@@ -395,77 +480,57 @@ def poll_feed(source: dict, conn=None) -> dict:
             if not norm:
                 continue
             stats["seen"] += 1
-            try:
-                title = (getattr(entry, "title", None) or entry.get("title") or "").strip()
-            except Exception:
-                title = ""
+            title = str(entry.get("title") or "").strip()
             if "[virtual event]" in title.lower() or "[virtual event]" in str(entry.get("summary") or "").lower():
                 stats["skipped_short"] += 1
                 continue
-            try:
-                author = (getattr(entry, "author", None) or entry.get("author") or "").strip()
-            except Exception:
-                author = ""
+            author = str(entry.get("author") or "").strip()
             existing = db.find_article_by_url_norm(norm, conn=conn)
+            if existing and not existing.get("published_at") and published_iso(entry):
+                existing["published_at"] = published_iso(entry)
+                conn.execute("UPDATE articles SET published_at = ? WHERE id = ? AND COALESCE(published_at, '') = ''", (existing["published_at"], existing["id"]))
             todos.append((entry, url, norm, title, author, existing))
         if own:
             conn.commit()  # release the lock before any network I/O
         added_new = False
         fetched = []
-        refused = 0
         # Phase 2 (network, no open transaction): fetch + extract.
         for entry, url, norm, title, author, existing in todos:
             # If we already have this article stored with content, don't re-download it!
-            if existing and existing.get("content_text") and len(existing.get("content_text", "")) >= 200 and not _legacy_flat_article(existing) and not _wrong_body(existing):
+            if existing and (not _incomplete(existing) or time.time() < _retry_at.get(norm, 0)):
+                stats["skipped_known"] += 1
                 continue
-
-            text, via, final_url, page_title, html_frag = "", "", url, "", ""
-            embedded, via = entry_embedded_text(entry)
-            if embedded:
-                text, final_url = embedded, url
-                blocks = entry.get("content") or []
-                fragment = (blocks[0].get("value") or "") if blocks else (entry.get("summary") or "")
-                html_frag = extract_article_content(fragment)["html"]
-            else:
-                try:
-                    time.sleep(1.0)  # Polite pacing between article requests to prevent rate-limiting (429)
-                    html, final_url = fetch_article(url)
-                except urllib.error.HTTPError as e:
-                    if e.code == 429:
-                        logger.warning("CTI article fetch rate-limited (HTTP 429) by %s. Halting remaining fetches for this feed this cycle.", url[:80])
-                        stats["fetch_failed"] += 1
-                        break
-                    refused = e.code if e.code in (401, 403) else refused
-                    html = None
-                except Exception:
-                    html = None
-
-                if not html:
-                    stats["fetch_failed"] += 1
-                    continue
-                content = extract_article_content(html, final_url)
-                text, page_title, html_frag = content["text"], content["title"], content["html"]
-            if not text or len(text) < 200:
+            if not existing and sum(not a["existing"] for a in fetched) >= cfg.MAX_NEW_PER_FEED:
+                continue  # the next collection continues here
+            try:
+                content = _read_entry(entry, url, title, source, stats)
+            except Exception as e:  # one unusual page must not stop the feed
+                stats["unreadable"] += 1
                 stats["skipped_short"] += 1
-                continue  # boilerplate/empty page, not an article
-            if via and not html_frag:
-                html_frag = safe_paragraphs_html(text)
-            image_url = extract_entry_image(entry, html=html if not embedded else "")
+                logger.info("CTI article could not be read %s: %s", url[:120], type(e).__name__)
+                content = None
+            if existing or (content and reader.is_teaser(content["text"])):
+                _retry_at[norm] = time.time() + RETRY_SECONDS
+            if not content:
+                continue
+            text, page = content["text"], content["page"]
+            if existing and reader.is_teaser(text) and len(text) <= len(existing.get("content_text") or "") and not reader.wrong_body(title, existing.get("content_text")):
+                continue  # never replace a longer text by a teaser
             fetched.append({
                 "source_id": source["id"],
-                "title": title or page_title or final_url,
+                "title": title or content["title"] or content["url"],
                 "url": url,
-                "canonical_url": db.normalize_url(final_url) or norm,
+                "canonical_url": db.normalize_url(content["url"]) or norm,
                 "url_norm": norm,
                 "author": author[:200],
-                "published_at": published_iso(entry, html if not embedded else ""),
+                "published_at": published_iso(entry, page) or (existing or {}).get("published_at") or "",
                 "modified_at": "",
                 "fetched_at": db.now_iso(),
-                "content_text": text[:200000],
-                "content_html": html_frag[:20000],
-                "excerpt": quality.describe(text, title or page_title),
+                "content_text": text[:reader.TEXT_LIMIT],
+                "content_html": content["html"],
+                "excerpt": quality.describe(text, title or content["title"]),
                 "content_hash": db.content_hash(text),
-                "image_url": image_url,
+                "image_url": extract_entry_image(entry, html=page),
                 "existing": existing,
             })
             fetched[-1].update(_derived(fetched[-1], source))
@@ -473,32 +538,32 @@ def poll_feed(source: dict, conn=None) -> dict:
         for article in fetched:
             existing = article.pop("existing")
             if existing:
-                if existing.get("content_hash") != article["content_hash"] or (_legacy_flat_article(existing) and article["content_html"] != existing.get("content_html")):
+                if existing.get("content_hash") != article["content_hash"] or (reader.is_flat(existing) and article["content_html"] != existing.get("content_html")):
                     db.update_article_content(existing["id"], article, conn=conn)
                     db.replace_indicators(existing["id"],
                                           quality.tag_indicators(cx.extract_indicators(article["content_text"]), article, source.get("domain", "")),
                                           conn=conn)
                     stats["updated"] += 1
             else:
-                if stats["new"] >= cfg.MAX_NEW_PER_FEED:
-                    continue
                 # Same story under another URL (feed alias / cross-post)?
                 if db.find_articles_by_hash(article["content_hash"], conn=conn):
                     stats["duplicates"] += 1
                     continue
+                if db.find_article_by_url_norm(article["url_norm"], conn=conn):
+                    continue  # another feed stored it meanwhile, or the feed lists it twice
                 aid = db.insert_article(article, conn=conn)
                 db.replace_indicators(aid, quality.tag_indicators(cx.extract_indicators(article["content_text"]), article, source.get("domain", "")),
                                       conn=conn)
                 db.mark_duplicate(aid, conn)
                 stats["new"] += 1
                 added_new = True
-        if refused and not fetched and not any(existing for *_, existing in todos):
-            stats["error"] = f"ARTICLES_REFUSED: the site does not let MANTIS read its article pages (HTTP {refused})"
-            db.touch_source(source["id"], False, error=stats["error"], conn=conn)
-            if own:
-                conn.commit()
-            return stats
-        db.touch_source(source["id"], True, new_article=added_new, conn=conn)
+        stored = stats["new"] + stats["duplicates"] + sum(1 for *_, existing in todos if existing)
+        complete = any(existing and not _incomplete(existing) for *_, existing in todos) or any(not reader.is_teaser(a["content_text"]) for a in fetched)
+        stats["note"] = _outcome(stats, len(entries), stored, complete, source.get("last_error") or "")
+        refused = stats["note"].startswith("ARTICLES_REFUSED") and not stored
+        if refused:
+            stats["error"] = stats["note"]
+        db.touch_source(source["id"], not refused, error=stats["note"], new_article=added_new, conn=conn)
         if own:
             conn.commit()
         return stats
@@ -508,12 +573,13 @@ def poll_feed(source: dict, conn=None) -> dict:
                 conn.rollback()
             except Exception:
                 pass
-        stats["error"] = str(e)[:300]
+        known = isinstance(e, RuntimeError) and re.match(r"[A-Z_]+: ", str(e))
+        stats["error"] = str(e)[:300] if known else f"PROCESSING_ERROR: {type(e).__name__}"
         try:
             db.touch_source(source["id"], False, error=stats["error"])
         except Exception:
             pass
-        logger.warning("CTI feed failed %s: %s", source.get("feed_url", "")[:120], stats["error"])
+        logger.warning("CTI feed failed %s: %s", source.get("feed_url", "")[:120], str(e)[:300])
         return stats
     finally:
         if own:
@@ -543,7 +609,7 @@ def refresh_all_indicators(batch: int = 100) -> dict:
                 stats["refreshed"] += 1
             derived = _derived(row, source)
             conn.execute("UPDATE articles SET excerpt = ?, relevance = ?, publisher = ? WHERE id = ?",
-                         (quality.describe(row["content_text"], row["title"]), derived["relevance"], derived["publisher"], aid))
+                         (reader.describe(row), derived["relevance"], derived["publisher"], aid))
             if stats["checked"] % max(1, batch) == 0:
                 conn.commit()
         for (aid,) in conn.execute("SELECT MIN(id) FROM articles GROUP BY LOWER(title) HAVING COUNT(*) > 1").fetchall():
@@ -556,14 +622,27 @@ def refresh_all_indicators(batch: int = 100) -> dict:
     return stats
 
 
+def feed_key(feed_url: str) -> str:
+    """A feed address without the differences that lead to the same feed: scheme, www., upper case and a final slash."""
+    return re.sub(r"^https?://(?:www\.)?", "", (feed_url or "").strip().lower()).rstrip("/")
+
+
 def duplicate_feeds(sources) -> set:
-    """Automatically found feeds that repeat another feed of the same site. They stay in the list but are not polled."""
+    """Feeds that repeat another feed: the same address, or an automatically found feed of the same site and name.
+
+    They stay in the list with their articles but are not polled.
+    """
+    best = lambda group: sorted(group, key=lambda s: -(s.get("article_count") or 0))[1:]  # noqa: E731
+    active = [s for s in sources if s.get("enabled") and s.get("feed_url")]
+    same_address: dict = {}
+    for s in active:
+        same_address.setdefault(feed_key(s["feed_url"]), []).append(s)
+    repeated = {s["id"] for group in same_address.values() for s in best(group)}
     groups: dict = {}
-    for s in sources:
-        if s.get("enabled") and s.get("feed_url"):
+    for s in active:
+        if s["id"] not in repeated:
             groups.setdefault((s.get("domain"), s.get("name")), []).append(s)
-    return {s["id"] for group in groups.values() if len(group) > 1
-            for s in sorted(group, key=lambda s: -(s.get("article_count") or 0))[1:] if s.get("discovery") == "autodiscovery"}
+    return repeated | {s["id"] for group in groups.values() for s in best(group) if s.get("discovery") == "autodiscovery"}
 
 
 SYNC_LOCK = threading.Lock()

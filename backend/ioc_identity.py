@@ -167,7 +167,7 @@ def normalize(value, kind=None):
     canonical = {"ip": _ip, "domain": _domain, "url": _url, "email": _email}[kind](value) if kind in ("ip", "domain", "url", "email") \
         else value.lower() if is_hash and kind in ("hash", is_hash) else None
     if not canonical or (kind == "domain" and _ip(value)):
-        raise ValueError(f"This is not a valid {kind}")
+        raise ValueError(f"This is not a valid {'IP address' if kind == 'ip' else kind}")
     return value, is_hash if kind == "hash" else kind, canonical
 
 

@@ -77,7 +77,7 @@ Hermes can call `mantis.v1.permission_policy` to discover current permissions, r
 
 ```json
 {
-  "indicators": ["98.142.247.31", "203.0.113.0/24", "example-agent-domain.com"]
+  "indicators": ["203.0.113.10", "203.0.113.0/24", "example-agent-domain.com"]
 }
 ```
 
@@ -108,7 +108,7 @@ Up to 500 indicators per call, matched against the offensive.agency tracker of e
 
 ```json
 {
-  "indicator": "8.8.8.8",
+  "indicator": "192.0.2.10",
   "indicator_type": "ip",
   "limit": 50,
   "misp": {
@@ -207,7 +207,7 @@ or:
 Hermes should launch the local stdio MCP server:
 
 ```bash
-cd /path/to/IOC-Intel
+cd /path/to/MANTIS
 MANTIS_AGENT_TOKEN=change-me python backend/mantis_mcp_server.py
 ```
 
@@ -219,7 +219,7 @@ Example MCP server config shape:
     "mantis": {
       "command": "python",
       "args": ["backend/mantis_mcp_server.py"],
-      "cwd": "C:\\Work\\RESEARCH_AREA\\Tools_Scripts\\IOC-Intel",
+      "cwd": "C:\\path\\to\\MANTIS",
       "env": {
         "MANTIS_AGENT_TOKEN": "change-me",
         "MANTIS_AGENT_PERMISSIONS": "read_only"
@@ -303,7 +303,7 @@ curl -X POST \
   -H "Authorization: Bearer $MANTIS_AGENT_TOKEN" \
   -H "Content-Type: application/json" \
   http://127.0.0.1:9999/api/agent/tools/mantis.v1.extract_iocs \
-  -d '{"arguments":{"text":"Observed callback to hxxps://example[.]com/a and 8.8.8.8"}}'
+  -d '{"arguments":{"text":"Observed callback to hxxps://example[.]com/a and 192.0.2.10"}}'
 ```
 
 ## CLI Fallback

@@ -1,6 +1,6 @@
 // Breach Monitoring: public breach reports, the HaveIBeenPwned catalog and Leak-Lookup checks.
 (function () {
-    const { escapeHtml: esc, icon, badge, formatDate, plainText, safeUrl, openModal, stateHtml } = window.MantisUtils;
+    const { escapeHtml: esc, icon, badge, formatDate, plainText, safeUrl, openModal, stateHtml, country, countryFact } = window.MantisUtils;
     const $ = id => document.getElementById(id);
     const api = path => `${typeof API_BASE === 'string' ? API_BASE : ''}/api/breach-watcher/${path}`;
     const number = value => Number(value || 0).toLocaleString();
@@ -39,14 +39,14 @@
         return `<article class="sigma-rule-card tgm-card">
             <div class="sigma-card-top">${verificationBadge(item)}<span class="tgm-time">${esc(formatDate(item.published))}</span></div>
             <h3 class="sigma-rule-card-title">${esc(titleOf(item))}</h3>
-            ${facts.length ? `<dl class="hd-meta-list">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(plainText(v))}</dd>`).join('')}</dl>` : ''}
+            ${facts.length ? `<dl class="hd-meta-list">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${countryFact(k, plainText(v))}</dd>`).join('')}</dl>` : ''}
             ${text ? `<p class="sigma-rule-card-desc">${esc(text)}</p>` : ''}
             <div class="sigma-card-footer tgm-card-end"><span class="hd-muted">${esc(sources[0])}${sources.length > 1 ? ` and ${plural(sources.length - 1, 'more source')}` : ''}</span>
                 <button type="button" class="sigma-btn-secondary hd-small" data-bw-incident="${index}">Details</button></div></article>`;
     }
     function feedTable(items) {
         return `<div class="hd-table-wrap"><table class="hd-table"><thead><tr><th>Organization</th><th>Threat Actor</th><th>Country</th><th>Reported</th><th>Status</th><th>Sources</th><th></th></tr></thead><tbody>${items.map((item, i) => `<tr>
-            <td><strong class="hd-clip" title="${esc(titleOf(item))}">${esc(titleOf(item))}</strong></td><td>${esc(actorOf(item) || '–')}</td><td>${esc(item.country || '–')}</td>
+            <td><strong class="hd-clip" title="${esc(titleOf(item))}">${esc(titleOf(item))}</strong></td><td>${esc(actorOf(item) || '–')}</td><td>${country(item.country) || '–'}</td>
             <td>${esc(formatDate(item.published))}</td><td>${verificationBadge(item)}</td><td><span class="hd-clip hd-clip-short" title="${esc(sourcesOf(item).join(', '))}">${esc(sourcesOf(item).join(', '))}</span></td>
             <td><button type="button" class="sigma-btn-secondary hd-small" data-bw-incident="${i}">Details</button></td></tr>`).join('')}</tbody></table></div>`;
     }
@@ -102,7 +102,7 @@
         openModal({
             title: titleOf(item), tag: verificationBadge(item),
             body: `<p class="hd-muted">${esc(verificationOf(item).note)}${item.actor ? ' Threat actor names come from the listing and are not confirmed.' : ''}</p>
-                <dl class="hd-meta-list">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+                <dl class="hd-meta-list">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${countryFact(k, v)}</dd>`).join('')}</dl>
                 <h4 class="mantis-section">${reports.length > 1 ? `${reports.length} related reports` : 'Report'}</h4>
                 ${reports.map(r => `<div class="hd-occurrence"><div class="sigma-card-top"><strong>${esc(r.source)}</strong>${verificationBadge(r)}</div>
                     <p>${esc(plainText(r.title))}</p><p class="hd-muted">${esc(plainText(r.summary))}</p>
@@ -172,7 +172,7 @@
             ['Accounts', number(b.PwnCount)], ['Notes', flags.join(', ')]].filter(f => f[1]);
         openModal({
             title: b.Title || b.Name, tag: hibpBadge(b),
-            body: `<dl class="hd-meta-list">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+            body: `<dl class="hd-meta-list">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${countryFact(k, v)}</dd>`).join('')}</dl>
                 <h4 class="mantis-section">Description</h4><p>${esc(plainText(b.Description) || 'No description.')}</p>
                 <h4 class="mantis-section">Data types</h4><div class="mantis-chips">${(b.DataClasses || []).map(c => `<span class="mantis-chip">${esc(c)}</span>`).join('')}</div>`,
             footer: `<a class="sigma-btn-secondary" href="https://haveibeenpwned.com/Breach/${encodeURIComponent(b.Name)}" target="_blank" rel="noopener noreferrer">${icon('open_in_new')} View on HaveIBeenPwned</a>`,
@@ -180,63 +180,65 @@
     }
 
     // ---- Leak-Lookup ----
-    const SAFE_FIELDS = /^(id|date|source|database|breach|domain|country|city|state)$/i;
-    const mask = value => { const text = String(value ?? ''); return text.length > 2 ? `${text[0]}${'•'.repeat(6)}` : '••••'; };
-    const rowText = (row, reveal) => row && typeof row === 'object'
-        ? Object.entries(row).map(([k, v]) => `${k}: ${reveal || SAFE_FIELDS.test(k) ? (typeof v === 'object' ? JSON.stringify(v) : v) : mask(v)}`).join('  ')
-        : (reveal ? String(row) : mask(row));
-    let leakRows = {}, leakRequest = 0;
-
+    // The server decides which domains can be checked and returns only the names of breach databases.
+    let leakRequest = 0;
     const leakKey = () => ($('leaklookup-key')?.value || localStorage.getItem('ioc_leaklookup_key') || '').trim();
+    async function openLeakLookup() {
+        const box = $('bw-ll-results'), form = $('bw-ll-form'), request = ++leakRequest;
+        box.innerHTML = stateHtml('loading', 'Loading');
+        form.hidden = true;
+        try {
+            const state = await getJson(api('leak-lookup/status'));
+            if (request !== leakRequest) return;
+            const own = !!leakKey() || state.key === 'own';
+            $('bw-ll-access').textContent = !state.enabled ? '' : own ? 'Your own API key is used.' : state.key === 'shared' ? 'The key that your administrator shares is used.' : '';
+            if (!state.enabled) {
+                box.innerHTML = stateHtml('empty', 'Leak-Lookup checks are turned off', 'An administrator turns them on with MANTIS_LEAKLOOKUP_DOMAINS, after checking the contract with Leak-Lookup.');
+                return;
+            }
+            if (!own && !state.key) {
+                box.innerHTML = stateHtml('empty', 'Leak-Lookup needs an API key', 'Add your key in Settings, API Keys.', '<button type="button" class="sigma-btn-secondary" data-bw-keys>Open Settings</button>');
+                return;
+            }
+            $('bw-ll-domain').innerHTML = state.domains.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
+            form.hidden = false;
+            box.innerHTML = stateHtml('search', 'Choose a domain to check', 'Each check sends one request to Leak-Lookup.');
+        } catch (error) {
+            if (request === leakRequest) box.innerHTML = failed('Leak-Lookup could not be opened', error);
+        }
+    }
+    const LEAK_ERRORS = {
+        auth: 'Leak-Lookup did not accept the API key. Check it in Settings, API Keys.', plan: 'Your Leak-Lookup plan does not include this check.', denied: 'Your Leak-Lookup plan does not include this check.',
+        rate_limit: 'Leak-Lookup reached its request limit. Try again later.', credits: 'The Leak-Lookup account has no requests left.',
+    };
     async function searchLeaks() {
-        const query = $('bw-ll-query').value.trim(), box = $('bw-ll-results'), button = $('bw-ll-search-btn');
+        const query = $('bw-ll-domain').value, box = $('bw-ll-results'), button = $('bw-ll-search-btn');
         const request = ++leakRequest;
-        if (!query) { box.innerHTML = '<div class="hd-alert error">Enter a value to check.</div>'; $('bw-ll-query').focus(); return; }
         box.innerHTML = stateHtml('loading', 'Checking Leak-Lookup');
         button.disabled = true;
-        leakRows = {};
         try {
             const data = await getJson(api('leak-lookup/search'), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ query, query_type: $('bw-ll-type').value, key: leakKey() }) });
+                body: JSON.stringify({ query, query_type: 'domain', key: leakKey() }) });
             if (request !== leakRequest) return;
-            if (data.error === true || data.error === 'true') {
-                box.innerHTML = stateHtml('error', 'The check could not be completed', plainText(typeof data.message === 'string' ? data.message : 'Leak-Lookup returned an error.'));
+            if (data.error) {
+                box.innerHTML = stateHtml('error', 'The check could not be completed', LEAK_ERRORS[data.error_code] || data.error);
                 return;
             }
-            leakRows = data.message && typeof data.message === 'object' ? data.message : {};
-            const names = Object.keys(leakRows);
-            if (!names.length) {
-                box.innerHTML = stateHtml('search', 'Not listed', 'Leak-Lookup has no entry for this value. That does not prove it was never exposed.');
+            if (!data.listed) {
+                box.innerHTML = stateHtml('search', `${data.domain} is not listed`, 'Leak-Lookup has no entry for this domain. That does not prove it was never exposed.');
                 return;
             }
-            box.innerHTML = `<div class="hd-alert warn"><div><strong>Listed in ${plural(names.length, 'breach database')}</strong><br>
-                The value appears in data collected by Leak-Lookup. This does not show that your organization was compromised: entries are often old, copied between collections, or come from other services.</div></div>
-                ${names.length > 8 ? `<div class="tgm-toolbar"><div class="sigma-search-wrap">${icon('search')}<input type="text" id="bw-ll-db-filter" class="sigma-search-input" placeholder="Filter databases" aria-label="Filter databases"></div><span id="bw-ll-filter-count" class="hd-muted"></span></div>` : ''}
-                <div class="hd-table-wrap"><table class="hd-table"><thead><tr><th>Database</th><th>Records Returned</th><th></th></tr></thead><tbody>${names.map((name, i) => {
-                    const rows = Array.isArray(leakRows[name]) ? leakRows[name] : [];
-                    return `<tr data-bw-db="${esc(name.toLowerCase())}"><td><strong>${esc(name)}</strong></td><td>${rows.length ? number(rows.length) : 'Name only'}</td>
-                        <td>${rows.length ? `<button type="button" class="sigma-btn-secondary hd-small" data-bw-rows="${i}">View records</button>` : ''}</td></tr>`;
-                }).join('')}</tbody></table></div>`;
+            const names = data.databases, hidden = data.total - names.length;
+            box.innerHTML = `<div class="hd-alert warn"><div><strong>${esc(data.domain)} is listed in ${plural(data.total, 'breach database')}</strong><br>
+                This does not show that your organization was compromised: entries are often old, copied between collections, or come from other services. MANTIS shows the names of the databases only and does not save them.</div></div>
+                ${names.length > 8 ? `<div class="tgm-toolbar"><div class="sigma-search-wrap">${icon('search')}<input type="text" id="bw-ll-db-filter" class="sigma-search-input" placeholder="Filter databases" aria-label="Filter databases"></div><span id="bw-ll-filter-count" class="hd-muted">${plural(names.length, 'database')}</span></div>` : ''}
+                <div class="hd-table-wrap"><table class="hd-table"><thead><tr><th>Breach Database</th></tr></thead><tbody>${names.map(name => `<tr data-bw-db="${esc(name.toLowerCase())}"><td>${esc(name)}</td></tr>`).join('')}</tbody></table></div>
+                <p class="hd-muted">Source: Leak-Lookup, checked ${esc(formatDate(data.checked_at))}.${hidden > 0 ? ` ${plural(hidden, 'name')} could not be shown.` : ''}</p>`;
         } catch (error) {
             if (request === leakRequest) box.innerHTML = failed('The check could not be completed', error);
         } finally {
-            if (request === leakRequest) button.disabled = false;
+            button.disabled = false;
         }
-    }
-    function openRows(name) {
-        const rows = leakRows[name] || [];
-        const lines = reveal => rows.map(r => `<div>${esc(rowText(r, reveal))}</div>`).join('');
-        const modal = openModal({
-            title: name, body: `<p class="hd-muted">${plural(rows.length, 'record')} returned by Leak-Lookup. Values are masked.</p><div class="bwm-rows hd-mono">${lines(false)}</div>`,
-            footer: '<button type="button" class="sigma-btn-secondary" data-bw-reveal>Show values</button>',
-        });
-        const button = modal.querySelector('[data-bw-reveal]');
-        let shown = false;
-        button.onclick = () => {
-            shown = !shown;
-            button.textContent = shown ? 'Hide values' : 'Show values';
-            modal.querySelector('.bwm-rows').innerHTML = lines(shown);
-        };
     }
 
     // ---- Page ----
@@ -244,10 +246,7 @@
     function loadActive() {
         if (activeTab() === 'live-feed' && !feed.loaded) loadFeed();
         if (activeTab() === 'hibp-catalog' && !hibp.loaded) loadCatalog();
-        if (activeTab() === 'leak-lookup') {
-            $('bw-ll-access').textContent = leakKey() ? 'Your Leak-Lookup key is used. Public keys return database names only.'
-                : `${window.MantisApiKeysUI.keyState('leaklookup', { browserOnly: true }).text} Without it, checks work only if the server has its own key.`;
-        }
+        if (activeTab() === 'leak-lookup') openLeakLookup();
     }
     function selectTab(key) {
         document.querySelectorAll('[data-bw-tab]').forEach(b => b.classList.toggle('active', b.dataset.bwTab === key));
@@ -268,7 +267,7 @@
             else if (data.bwView) { feed.view = data.bwView; if (feed.items.length) renderFeed(); }
             else if (data.bwIncident) openIncident(feed.items[data.bwIncident]);
             else if (data.bwBreach) openBreach(data.bwBreach === 'latest' ? hibp.latest : hibp.items[data.bwBreach]);
-            else if (data.bwRows) openRows(Object.keys(leakRows)[data.bwRows]);
+            else if ('bwKeys' in data) window.openSettingsSection?.('api');
             else if (el.id === 'bw-refresh-btn') loadFeed(1, true);
             else if (el.id === 'bw-hibp-refresh') loadCatalog(true);
             else if (el.id === 'bw-feed-reset') { $('bw-feed-search').value = $('bw-feed-source-filter').value = $('bw-feed-status-filter').value = ''; loadFeed(); }

@@ -29,7 +29,7 @@ def _current_similarity_user(request: Request) -> Dict[str, Any]:
             token = auth[7:].strip()
     if not token:
         raise HTTPException(status_code=401, detail="Authentication required.")
-    user = auth_service.validate_session(token)
+    user = auth_service.verify_session_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired session.")
     return user

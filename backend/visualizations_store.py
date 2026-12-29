@@ -221,7 +221,8 @@ def update_doc(
         new_title = row["title"] if title is None else (str(title).strip()[:200] or "Untitled")
         new_payload = row["payload_json"] if payload is None else _serialize_payload(payload)
         new_case_id = row["case_id"] if case_id is ... else (int(case_id) if case_id is not None else None)
-        now = _now_iso()
+        # Linking to a case does not change the document, so an open studio may keep saving.
+        now = row["updated_at"] if title is None and payload is None else _now_iso()
         db.execute(
             "UPDATE visualizations SET title = ?, payload_json = ?, case_id = ?, updated_at = ? WHERE id = ?",
             (new_title, new_payload, new_case_id, now, int(doc_id)),

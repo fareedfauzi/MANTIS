@@ -154,7 +154,7 @@
         const n = tally();
         return n.asked ? { html: `${n.full} of ${n.asked} answered fully${n.partly ? `<small>${n.partly} only in part</small>` : ''}${n.failed ? `<small>${n.failed} without an answer</small>` : ''}` } : view.coverage.length ? 'No source was asked' : 'Not recorded';
     }
-    const statedBy = (value, sources) => `<span${mark(sources)}>${esc(value)}<small>${some(uniq(sources).map(provider), 2)}</small></span>`;
+    const statedBy = (value, sources, html = esc) => `<span${mark(sources)}>${html(value)}<small>${some(uniq(sources).map(provider), 2)}</small></span>`;
     /** Who and what the seed is. Different statements of the sources are named here and listed under Network & Ownership. */
     function identity() {
         const { data, context } = view, seed = data.seed_overview || {}, asns = context.filter(i => i.kind === 'asn'), places = intel_.country(view.intelligence), isNet = ['ip', 'cidr', 'asn'].includes(seed.type);
@@ -164,7 +164,7 @@
         const facts = rows([
             ...(isNet && 'organizations' in seed ? [['Network operator', { html: networks.length ? statedBy(networks[0].name, networks[0].sources) + differ(networks.length - 1) : muted('Unknown') }]] : []),
             ['ASN', asns.length ? { html: `<span${mark(asns.flatMap(sourcesOf))}>${some(asns.map(i => i.value), 2)}<small>${some(uniq(asns.flatMap(names)), 2)}</small></span>` } : isNet ? { html: muted('Unknown') } : ''],
-            ['Reported location', places.length ? { html: statedBy(places[0].name, places[0].sources) + differ(places.length - 1) } : isNet ? { html: muted('Unknown') } : ''],
+            ['Reported location', places.length ? { html: statedBy(places[0].name, places[0].sources, M.country) + differ(places.length - 1) } : isNet ? { html: muted('Unknown') } : ''],
             ['Last observed', { html: seed.last_seen ? when(seed.last_seen) : muted('Unknown') }],
             ['Investigated', view.at ? { html: when(view.at) } : ''],
             ['Sources', coverageFact()],
@@ -405,7 +405,7 @@
     }
 
     // ---- Page ----
-    const TABS = { overview: ['Overview', overview, () => null], observations: ['Infrastructure', observations, () => null], relationships: ['Relationships', relationships, () => notSearched() ? null : view.candidates.length || null],
+    const TABS = { overview: ['Overview', overview, () => null], observations: ['Infrastructure', () => observations() + (window.IocEnterprise?.infra(view.data.seed_overview?.type, view.seed) || ''), () => null], relationships: ['Relationships', relationships, () => notSearched() ? null : view.candidates.length || null],
         searches: ['Search Details', searches, () => phase('expansion').length || view.queries.length], sources: ['Sources', sources, () => view.sources.length || null] };
     let pane = 'overview';
     /** options: { seed, run, at, before (highest number of requests of the first lookup), tab } */
@@ -414,7 +414,7 @@
         view = { ...read(data, options.run), sources: providersOf(list(data.coverage)), seed: options.seed, at: options.at, before: options.before || 0, earlier: options.earlier || null };
         if (Object.hasOwn(TABS, options.tab)) pane = options.tab;
         root.innerHTML = `<div class="vtr shx obx infra-view">${identity()}${notices()}
-            <div class="infra-tabs" role="tablist" aria-label="Result views">${Object.entries(TABS).map(([id, [label, , number]]) => `<button type="button" role="tab" id="infra-tab-${id}" data-infra-tab="${id}" aria-controls="infra-pane-${id}" ${chosen(id === pane)}>${label}${number() === null ? '' : ` <span>${number().toLocaleString()}</span>`}</button>`).join('')}</div>
+            <div class="mantis-tabs infra-tabs" role="tablist" aria-label="Result views">${Object.entries(TABS).map(([id, [label, , number]]) => `<button type="button" role="tab" id="infra-tab-${id}" data-infra-tab="${id}" aria-controls="infra-pane-${id}" ${chosen(id === pane)}>${label}${number() === null ? '' : ` <small>${number().toLocaleString()}</small>`}</button>`).join('')}</div>
             ${Object.entries(TABS).map(([id, [label, draw]]) => `<div class="infra-pane" id="infra-pane-${id}" data-infra-pane="${id}" role="tabpanel" aria-labelledby="infra-tab-${id}"${id === pane ? '' : ' hidden'}>${draw()}</div>`).join('')}</div>`;
     }
     /** `part` is an evidence category of the tab Infrastructure. `focus` keeps the keyboard on the tab. */

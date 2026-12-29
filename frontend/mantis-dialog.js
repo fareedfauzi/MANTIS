@@ -2,6 +2,9 @@
 (function () {
     let activeResolve = null;
     let overlayEl = null;
+    let returnTo = null;
+    // Titles and messages hold names that other people chose, so they are text and never HTML.
+    const text = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
     function ensureOverlay() {
         if (overlayEl && document.body.contains(overlayEl)) return overlayEl;
@@ -11,12 +14,19 @@
         overlayEl.className = 'mantis-dialog-overlay';
         overlayEl.setAttribute('role', 'dialog');
         overlayEl.setAttribute('aria-modal', 'true');
+        overlayEl.setAttribute('aria-labelledby', 'mantis-dialog-title');
+        overlayEl.setAttribute('aria-describedby', 'mantis-dialog-message');
         document.body.appendChild(overlayEl);
 
-        // Escape key listener
+        // Escape closes, Tab stays inside
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape' && overlayEl && overlayEl.classList.contains('active')) {
                 closeDialog(false);
+            }
+            if (e.key === 'Tab' && overlayEl && overlayEl.classList.contains('active')) {
+                const items = [...overlayEl.querySelectorAll('button')];
+                e.preventDefault();
+                items[(items.indexOf(document.activeElement) + (e.shiftKey ? items.length - 1 : 1)) % items.length].focus();
             }
         });
 
@@ -26,6 +36,8 @@
     function closeDialog(result) {
         if (!overlayEl) return;
         overlayEl.classList.remove('active');
+        if (returnTo?.isConnected) returnTo.focus({ preventScroll: true });
+        returnTo = null;
         if (activeResolve) {
             const res = activeResolve;
             activeResolve = null;
@@ -42,6 +54,7 @@
         return new Promise((resolve) => {
             activeResolve = resolve;
             const root = ensureOverlay();
+            returnTo = document.activeElement;
 
             let opts = {};
             if (typeof options === 'string') {
@@ -75,22 +88,22 @@
                             <span class="material-symbols-outlined" aria-hidden="true">${iconClass}</span>
                         </div>
                         <div class="mantis-dialog-title-wrap">
-                            <h3 class="mantis-dialog-title">${opts.title}</h3>
+                            <h3 class="mantis-dialog-title" id="mantis-dialog-title">${text(opts.title)}</h3>
                             <p class="mantis-dialog-subtitle">MANTIS Security Action</p>
                         </div>
                     </div>
 
                     <div class="mantis-dialog-body">
-                        <div>${opts.message}</div>
-                        ${opts.details ? `<div class="mantis-dialog-details">${opts.details}</div>` : ''}
+                        <div id="mantis-dialog-message">${text(opts.message)}</div>
+                        ${opts.details ? `<div class="mantis-dialog-details">${text(opts.details)}</div>` : ''}
                     </div>
 
                     <div class="mantis-dialog-footer">
                         <button type="button" class="mantis-dialog-btn mantis-dialog-btn-cancel" id="mantis-dialog-btn-cancel">
-                            ${opts.cancelText}
+                            ${text(opts.cancelText)}
                         </button>
                         <button type="button" class="mantis-dialog-btn ${isDanger ? 'mantis-dialog-btn-danger' : 'mantis-dialog-btn-primary'}" id="mantis-dialog-btn-confirm">
-                            ${opts.confirmText}
+                            ${text(opts.confirmText)}
                         </button>
                     </div>
                 </div>
@@ -110,7 +123,7 @@
             // Trigger animation
             requestAnimationFrame(() => {
                 root.classList.add('active');
-                confirmBtn.focus();
+                (isDanger ? cancelBtn : confirmBtn).focus(); // a held Enter key must not delete anything
             });
         });
     }
@@ -124,6 +137,7 @@
         return new Promise((resolve) => {
             activeResolve = resolve;
             const root = ensureOverlay();
+            returnTo = document.activeElement;
 
             let opts = {};
             if (typeof options === 'string') {
@@ -159,18 +173,18 @@
                             <span class="material-symbols-outlined" aria-hidden="true">${cfg.icon}</span>
                         </div>
                         <div class="mantis-dialog-title-wrap">
-                            <h3 class="mantis-dialog-title">${opts.title}</h3>
+                            <h3 class="mantis-dialog-title" id="mantis-dialog-title">${text(opts.title)}</h3>
                             <p class="mantis-dialog-subtitle">MANTIS Notification</p>
                         </div>
                     </div>
 
                     <div class="mantis-dialog-body">
-                        <div>${opts.message}</div>
+                        <div id="mantis-dialog-message">${text(opts.message)}</div>
                     </div>
 
                     <div class="mantis-dialog-footer">
                         <button type="button" class="mantis-dialog-btn mantis-dialog-btn-primary" id="mantis-dialog-btn-ok">
-                            ${opts.buttonText}
+                            ${text(opts.buttonText)}
                         </button>
                     </div>
                 </div>

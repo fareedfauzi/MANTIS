@@ -97,14 +97,11 @@ fi
 
 echo "Active Deployment Mode: [$MANTIS_MODE]"
 
-# Set host/port defaults based on mode
-if [ "$MANTIS_MODE" = "server" ]; then
-    MANTIS_HOST="${MANTIS_HOST:-0.0.0.0}"
-    MANTIS_PORT="${MANTIS_PORT:-9999}"
-else
-    MANTIS_HOST="${MANTIS_HOST:-127.0.0.1}"
-    MANTIS_PORT="${MANTIS_PORT:-9999}"
-fi
+# MANTIS_HOST (environment or .env) decides where MANTIS listens. Without it a Workstation
+# is reachable from this computer only and a Team Server from the network.
+export MANTIS_MODE
+export MANTIS_HOST="$(python3 -c "import deployment_config; print(deployment_config.get_bind_host('$MANTIS_MODE'))")"
+export MANTIS_PORT="${MANTIS_PORT:-9999}"
 
 echo "Starting backend server (FastAPI) in foreground on $MANTIS_HOST:$MANTIS_PORT..."
 # Using exec for clean signal propagation under process managers (systemd, docker, supervisor)

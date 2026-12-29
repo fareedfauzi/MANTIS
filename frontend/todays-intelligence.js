@@ -1,6 +1,6 @@
 // Today's Intelligence: what the connected sources reported in the chosen period.
 (function () {
-    const { escapeHtml: esc, icon, badge, formatDate, safeUrl, plainText, copyText, openModal, stateHtml, getJson } = window.MantisUtils;
+    const { escapeHtml: esc, icon, badge, formatDate, safeUrl, plainText, copyText, openModal, stateHtml, getJson, countries } = window.MantisUtils;
     const $ = id => document.getElementById(id);
     const number = value => Number(value || 0).toLocaleString();
     const plural = (n, one, many = `${one}s`) => `${number(n)} ${Number(n) === 1 ? one : many}`;
@@ -44,7 +44,7 @@
                 <div class="page-header-actions"><select id="todays-filter-range" class="sigma-filter-select" aria-label="Period">${options(Object.entries(RANGES))}</select>
                     <button type="button" id="todays-refresh" class="sigma-btn-secondary">${icon('refresh')} Refresh</button>
                     <button type="button" id="todays-ai-report" class="sigma-btn-secondary">${icon('draw')} Create Report</button></div></header>
-            <div class="sigma-header-nav ti-nav"><div class="sigma-nav-tabs">${Object.entries(TABS).map(([id, [label, symbol]]) => `<button type="button" class="sigma-nav-tab" data-ti-tab="${id}">${icon(symbol)} <span>${label}</span></button>`).join('')}</div>
+            <div class="sigma-header-nav ti-nav"><div class="mantis-tabs sigma-nav-tabs">${Object.entries(TABS).map(([id, [label, symbol]]) => `<button type="button" class="sigma-nav-tab" data-ti-tab="${id}">${icon(symbol)} <span>${label}</span></button>`).join('')}</div>
                 <button type="button" id="ti-health" class="ti-health" data-ti-tab="sources" hidden></button></div>
             <div class="sigma-content-area">
                 <div class="tgm-toolbar" id="ti-toolbar">
@@ -247,12 +247,12 @@
     }
     const panel = (title, total, rows, empty, tab, section, note = '') => `<section class="sigma-panel ti-panel" ${AI_RULE[section] ? section === 'telegram' ? 'data-ai-source="cti_articles"' : 'data-ai-withheld' : ''}><div class="ti-panel-head"><h4>${title}</h4>${total === null ? '' : `<span class="hd-muted">${total}</span>`}
         <button type="button" class="ti-all" data-ti-tab="${tab}" data-ti-section="${section}">View all ${icon('chevron_right')}</button></div>${rows.length ? rows.slice(0, 5).join('') : `<p class="ti-none">${esc(empty)}</p>`}${note ? `<p class="hd-muted ti-note">${esc(note)}</p>` : ''}</section>`;
-    const join = (...parts) => parts.filter(Boolean).map(esc).join(' · ');
+    const join = (...parts) => parts.filter(Boolean).map(p => p.html ?? esc(p)).join(' · '), inCountry = value => value ? { html: countries(value) } : '';
 
     function renderOverview() {
         const d = state.data, cves = d.priority_cves || [], actors = d.mentions?.actors || [], malware = d.mentions?.malware || [], attacks = rowsOf(lane('netapi_compromised')), campaigns = lane('tweetfeed').campaigns || [];
         const metric = id => d.metrics.find(m => m.id === id)?.value;
-        const total = (id, noun) => metric(id) === null || metric(id) === undefined ? null : `${number(metric(id))} ${noun}`;
+        const total = (id, noun) => metric(id) === null || metric(id) === undefined ? null : `${number(metric(id))} ${metric(id) === 1 ? noun.replace(/s$/, '') : noun}`;
         const emerging = [
             ...[...actors.map(a => ['Threat actor', a]), ...malware.map(m => ['Malware', m])].sort((a, b) => b[1].mentions - a[1].mentions).slice(0, 2).map(([type, a]) => row({ title: a.name, meta: `${type} · ${plural(a.mentions, a.observations ? 'record' : 'article')}`, attrs: 'data-ti-tab="research" data-ti-section="entities"' })),
             ...campaigns.slice(0, 1).map(c => row({ withheld: true, title: c.name, meta: join('Campaign on TweetFeed', plural(c.ioc_count, 'indicator')), attrs: 'data-ti-tab="threats" data-ti-section="social"' })),
@@ -265,15 +265,29 @@
             <details class="ti-overview-counts"><summary>Reporting totals</summary><div class="sigma-stats-grid ti-kpis">${d.metrics.map(m => `<button type="button" class="sigma-stat-card" data-ti-tab="${m.tab}" data-ti-section="${{ cves: 'vulnerabilities', kev: 'vulnerabilities', ransomware: 'ransomware', breaches: 'breaches', articles: 'articles', honeypot: 'honeypots' }[m.id]}"><span class="info"><h4>${esc(m.label)}</h4><p class="number">${m.value === null ? '–' : number(m.value)}</p><small>${esc(m.detail)}</small></span></button>`).join('')}</div></details>
             <div class="ti-panels">
                 ${panel('Vulnerabilities', total('cves', 'new'), cves.map(c => row({ title: c.cve, meta: esc(plainText(c.title).slice(0, 90)), side: c.kev_date ? badge('high', 'Known Exploited') : severity(c.severity), attrs: `data-ti-cve="${esc(c.cve)}"` })), emptyText(['nvd', 'kev', 'github_advisories'], 'No vulnerabilities reported in this period.'), 'threats', 'vulnerabilities')}
-                ${panel('Ransomware claims', total('ransomware', 'victims'), rowsOf(d.ransomware).map(v => row({ title: v.name, meta: join(v.group, v.country, v.sector), side: muted(day(v.discovered)), attrs: `data-ti-open="ransom-overview" data-ti-query="${esc(v.name)}"` })), emptyText(['ransomlook', 'ransomware.live'], `No victims claimed in this period.${d.ransomware.latest ? ` Latest claim: ${day(d.ransomware.latest)}.` : ''}`), 'threats', 'ransomware')}
-                ${panel('Breach reports', total('breaches', 'reports'), rowsOf(lane('breaches')).filter(b => !b.ransomware_group).map(b => row({ title: b.organization || b.title, meta: join(b.source, b.country), side: verification(b.verification), url: b.url })), emptyText(['breaches'], 'No breach reports in this period.'), 'threats', 'breaches')}
+                ${panel('Ransomware claims', total('ransomware', 'victims'), rowsOf(d.ransomware).map(v => row({ title: v.name, meta: join(v.group, inCountry(v.country), v.sector), side: muted(day(v.discovered)), attrs: `data-ti-open="ransom-overview" data-ti-query="${esc(v.name)}"` })), emptyText(['ransomlook', 'ransomware.live'], `No victims claimed in this period.${d.ransomware.latest ? ` Latest claim: ${day(d.ransomware.latest)}.` : ''}`), 'threats', 'ransomware')}
+                ${panel('Breach reports', total('breaches', 'reports'), rowsOf(lane('breaches')).filter(b => !b.ransomware_group).map(b => row({ title: b.organization || b.title, meta: join(b.source, inCountry(b.country)), side: verification(b.verification), url: b.url })), emptyText(['breaches'], 'No breach reports in this period.'), 'threats', 'breaches')}
                 ${panel('Research', total('articles', 'articles'), rowsOf(d.cti).map(a => row({ title: a.title, meta: join(a.source, day(a.published)), attrs: `data-ti-article="${Number(a.id)}"` })), emptyText(['cti'], `No articles collected in this period.${d.cti.last_collected ? ` Last collection: ${when(d.cti.last_collected)}.` : ''}`), 'research', 'articles')}
                 ${panel('Emerging threats', null, emerging, emptyText(['netapi_compromised', 'tweetfeed'], 'No emerging threats in this period.'), 'threats', 'honeypots')}
                 ${panel('Telegram', source('telegram_monitor').count === undefined || source('telegram_monitor').status === 'not_configured' ? null : `${number(source('telegram_monitor').count)} messages`, rowsOf(lane('telegram_monitor')).map(m => row({ title: m.channel_title, meta: esc(plainText(m.summary).slice(0, 110)) || 'Media only', side: m.matched_targets?.length ? badge('high', 'Target match') : muted(day(m.published)), attrs: 'data-ti-tab="threats" data-ti-section="telegram"' })), emptyText(['telegram_monitor'], 'No messages in this period.'), 'threats', 'telegram')}
+                <section class="sigma-panel ti-panel" id="ti-enterprise" data-ai-withheld hidden></section>
             </div>`;
+        renderEnterprise();
         renderBrief();
         renderPriorities();
     }
+    /** Records of commercial providers that this account loaded in the last day. MANTIS holds them already, so this sends no request to a provider. */
+    async function renderEnterprise() {
+        const box = $('ti-enterprise');
+        if (!box || !window.EnterpriseIntel?.configured().length) return;
+        let items;
+        try { ({ items } = await getJson('/api/enterprise/opened')); } catch { return; } // an addition to the page, so an error hides it
+        if (!box.isConnected || !items.length) return;
+        const KIND = { actor: 'Threat actor', malware: 'Malware', vulnerability: 'Vulnerability', file: 'File', report: 'Report' };
+        box.innerHTML = `<div class="ti-panel-head"><h4>Enterprise Intelligence</h4><span class="hd-muted">${number(items.length)} in 24 hours</span></div>${items.slice(0, 5).map(r => row({ title: r.title, meta: join(KIND[r.kind], r.assessment[0] && `${r.assessment[0].label}: ${r.assessment[0].value}`, window.EnterpriseIntel.name(r.provider)), url: r.url })).join('')}`;
+        box.hidden = false;
+    }
+    document.addEventListener('mantis:enterprise-changed', () => { const box = $('ti-enterprise'); if (box) { box.hidden = true; box.replaceChildren(); renderEnterprise(); } });
     const shownPriorities = () => { const type = $('ti-priority-type')?.value; return (state.data.priorities || []).filter(p => !type || p.type === type); };
     function renderPriorities() {
         const items = shownPriorities(), from = (state.priorityPage - 1) * PAGE;
@@ -390,9 +404,9 @@
             vulnerabilities: { label: 'Vulnerabilities', ids: ['nvd', 'kev', 'pocs', 'github_advisories'], rows: () => state.data.priority_cves || [], more: ['poc-index', 'Vulnerability Intel'], note: () => `One row for each CVE, merged from every source. ${source('nvd').count > 200 ? `NVD published ${number(source('nvd').count)} CVEs in this period; the newest 200 are considered.` : ''}`,
                 cols: [['CVE', c => `<button type="button" class="ti-linkbtn hd-mono" data-ti-cve="${esc(c.cve)}">${esc(c.cve)}</button>`, 155], ['Summary', c => `<p class="vi-summary" data-ai-source="cti_articles">${esc(plainText(c.title))}</p>`], ['Severity', c => severity(c.severity), 110], ['EPSS', c => c.epss ? `${(c.epss * 100).toFixed(1)}%` : muted('–'), 80], ['Exploitation', c => c.kev_date ? badge('high', 'Known Exploited', `Since ${c.kev_date}`) : c.poc_count ? 'Exploit code' : muted('–'), 145], ['Reported by', c => esc(c.sources.join(', ')), 230], ['Latest', c => esc(day(c.date)), 120]] },
             ransomware: { label: 'Ransomware', ids: ['ransomlook', 'ransomware.live'], rows: () => rowsOf(state.data.ransomware), total: () => state.data.ransomware.total, more: ['ransom-overview', 'Ransomware Intelligence'], note: () => 'Claims from leak sites. They are not verified.', chart: ['Claims by group', () => Object.entries(state.data.ransomware.groups || {}).slice(0, 8)],
-                cols: [['Victim', v => titleCell(esc(v.name), v.website)], ['Group', v => esc(v.group || 'Unknown'), 170], ['Country', v => esc(v.country || 'Unknown'), 150], ['Sector', v => esc(v.sector || 'Unknown'), 200], ['Source', v => esc(v.source), 150], ['Reported', v => esc(when(v.discovered)), 180]] },
+                cols: [['Victim', v => titleCell(esc(v.name), v.website)], ['Group', v => esc(v.group || 'Unknown'), 170], ['Country', v => countries(v.country || 'Unknown'), 150], ['Sector', v => esc(v.sector || 'Unknown'), 200], ['Source', v => esc(v.source), 150], ['Reported', v => esc(when(v.discovered)), 180]] },
             breaches: { label: 'Breaches', ids: ['breaches'], rows: () => rowsOf(lane('breaches')), total: () => lane('breaches').total, more: ['breach-watcher', 'Breach Monitoring'], note: () => lane('breaches').ransomware_overlap ? `${plural(lane('breaches').ransomware_overlap, 'report')} also ${lane('breaches').ransomware_overlap === 1 ? 'appears' : 'appear'} as ransomware claims.` : '',
-                cols: [['Organization', b => titleCell(link(b.url, b.organization || b.title), b.title)], ['Actor', b => esc(b.actor || 'Not named'), 160], ['Country', b => esc(b.country || 'Unknown'), 140], ['Status', b => verification(b.verification) + (b.ransomware_group ? ` ${muted(`Claimed by ${b.ransomware_group}`)}` : ''), 200], ['Source', b => esc((b.sources?.length ? b.sources : [b.source]).join(', ')), 170], ['Reported', b => esc(day(b.published)), 120]] },
+                cols: [['Organization', b => titleCell(link(b.url, b.organization || b.title), b.title)], ['Actor', b => esc(b.actor || 'Not named'), 160], ['Country', b => countries(b.country || 'Unknown'), 140], ['Status', b => verification(b.verification) + (b.ransomware_group ? ` ${muted(`Claimed by ${b.ransomware_group}`)}` : ''), 200], ['Source', b => esc((b.sources?.length ? b.sources : [b.source]).join(', ')), 170], ['Reported', b => esc(day(b.published)), 120]] },
             telegram: { label: 'Telegram', ids: ['telegram_monitor'], rows: () => rowsOf(lane('telegram_monitor')), total: () => lane('telegram_monitor').total, more: ['tg-channel-mon', 'Telegram Monitoring'],
                 cols: [['Channel', m => titleCell(esc(m.channel_title), m.channel_username ? `@${m.channel_username.replace(/^@/, '')}` : ''), 220], ['Message', m => `<p class="vi-summary" data-ai-source="cti_articles">${esc(plainText(m.summary)) || 'Media only'}</p>`], ['Attachment', m => m.file_name ? esc(m.file_name) : muted('–'), 200], ['Target', m => m.matched_targets?.length ? badge('high', m.matched_targets.join(', ')) : muted('–'), 150], ['Sent', m => esc(when(m.published)), 180]] },
             social: { label: 'Social indicators', ids: ['tweetfeed'], rows: () => rowsOf(lane('tweetfeed')), total: () => lane('tweetfeed').total, note: () => 'Indicators posted by researchers on social media. They are leads, not verdicts.', extra: socialExtra,
@@ -423,7 +437,7 @@
     };
     function socialExtra() {
         const t = lane('tweetfeed'), campaigns = (t.campaigns || []).slice(0, 6), people = (t.contributors || []).slice(0, 6);
-        return `${campaigns.length ? `<div class="ti-cards">${campaigns.map(c => `<section class="sigma-panel"><strong>${esc(c.name)}</strong><p class="vi-summary" data-ai-source="cti_articles">${esc(c.context || 'No description')}</p><small class="hd-muted">${join(plural(c.ioc_count, 'indicator'), c.targeted_sector, c.targeted_country, c.last_seen && `last seen ${day(c.last_seen)}`)}</small></section>`).join('')}</div>` : ''}
+        return `${campaigns.length ? `<div class="ti-cards">${campaigns.map(c => `<section class="sigma-panel"><strong>${esc(c.name)}</strong><p class="vi-summary" data-ai-source="cti_articles">${esc(c.context || 'No description')}</p><small class="hd-muted">${join(plural(c.ioc_count, 'indicator'), c.targeted_sector, inCountry(c.targeted_country), c.last_seen && `last seen ${day(c.last_seen)}`)}</small></section>`).join('')}</div>` : ''}
             ${people.length ? `<p class="hd-muted">Most active reporters (${esc({ today: 'today', week: 'past 7 days', month: 'past 30 days' }[t.contributors_window] || 'recently')}): ${people.map(p => `@${esc(p.user || p.username)} (${number(p.iocs || p.count)})`).join(', ')}</p>` : ''}`;
     }
     function honeypotExtra() {
@@ -434,7 +448,7 @@
         return `<div class="ti-facts">${facts.map(([k, v]) => `<div><span class="hd-muted">${k}</span><strong>${number(v)}</strong></div>`).join('')}</div>
             <p class="hd-muted">${esc(n.coverage_disclosure || '')} Attempts seen by honeypots do not confirm a compromise. Data: ${link('https://netapi.com/compromised-ips/', 'NetAPI Nightwatch')} (CC BY 4.0), synchronized ${esc(when(n.last_sync_at || n.feed_updated_at))}. ${sync}</p>
             <details class="sigma-panel hd-fold"><summary>${icon('chevron_right', 'hd-fold-caret')}<strong>Origins, categories and CVEs</strong></summary><div class="hd-fold-grid ti-breakdown">
-                ${list('Countries', (n.top_countries || []).slice(0, 10).map(c => `${esc(c.country)} (${number(c.unique_ips)})`))}${list('Networks', (n.top_asns || []).slice(0, 8).map(a => `AS${esc(a.asn)} ${esc(a.as_name)} (${number(a.unique_ips)})`))}
+                ${list('Countries', (n.top_countries || []).slice(0, 10).map(c => `${countries(c.country)} (${number(c.unique_ips)})`))}${list('Networks', (n.top_asns || []).slice(0, 8).map(a => `AS${esc(a.asn)} ${esc(a.as_name)} (${number(a.unique_ips)})`))}
                 ${list('Categories', (n.classifications || []).map(c => `${esc(c.label)} (${number(c.unique_ips)})`))}${list('Threat families', (n.malware_families || []).slice(0, 12).map(f => esc(f.name || f.family || f)))}${list('CVEs targeted', (n.cves || []).slice(0, 16).map(c => `<button type="button" class="ti-linkbtn hd-mono" data-ti-cve="${esc(c.cve)}">${esc(c.cve)}</button> (${number(c.unique_ips)})`))}</div></details>`;
     }
 
@@ -443,7 +457,7 @@
         applyAiRule(box, id);
         const count = x => { const t = x.total ? x.total() || 0 : x.rows().length; return t ? number(t) : x.ids.map(source).every(q => ['not_configured', 'skipped'].includes(q.status)) ? '' : '0'; };
         const chart = s.chart && s.chart[1]();
-        box.innerHTML = `<div class="ti-switch" role="group" aria-label="${TABS[state.tab][0]}">${Object.entries(all).map(([key, x]) => `<button type="button" class="${key === id ? 'active' : ''}" aria-pressed="${key === id}" data-ti-section="${key}">${x.label}<small>${count(x)}</small></button>`).join('')}</div>
+        box.innerHTML = `<div class="mantis-tabs ti-switch" role="group" aria-label="${TABS[state.tab][0]}">${Object.entries(all).map(([key, x]) => `<button type="button" class="${key === id ? 'active' : ''}" aria-pressed="${key === id}" data-ti-section="${key}">${x.label}<small>${count(x)}</small></button>`).join('')}</div>
             <div class="ti-list-head"><p class="hd-muted">${esc(s.note?.() || '')}</p>${s.more ? `<button type="button" class="ti-all" data-ti-open="${s.more[0]}">Open ${s.more[1]} ${icon('chevron_right')}</button>` : ''}</div>
             ${chart?.length > 1 ? `<section class="dc-panel ti-chart"><h4>${s.chart[0]}</h4><div class="dc-chart" id="ti-chart"></div></section>` : ''}${s.extra?.() || ''}
             ${rows.length ? `<div class="hd-table-wrap"><table class="hd-table ti-table"><colgroup>${s.cols.map(c => `<col ${c[2] ? `style="width:${c[2]}px"` : ''}>`).join('')}</colgroup><thead><tr>${s.cols.map(c => `<th class="${c[3] || ''}">${esc(c[0])}</th>`).join('')}</tr></thead><tbody>${rows.slice(from, from + PAGE).map(r => `<tr>${s.cols.map(c => `<td class="${c[3] || ''}">${c[1](r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`

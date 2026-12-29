@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 from country_names import COUNTRY_NAMES
-from data_safety import ensure_backup
+from data_safety import add_column, ensure_backup
 from local_dataset import dataset
 from x_providers import DEFAULT_PROVIDER, PROVIDER_LABELS, fetch_timeline_page, normalize_provider, provider_requires_key
 
@@ -180,14 +180,8 @@ def init_db(path: str = "", *, force: bool = False) -> str:
 
 
 def migrate_schema(conn: sqlite3.Connection) -> None:
-    columns = {row["name"] for row in conn.execute("PRAGMA table_info(x_accounts)").fetchall()}
-    migrations = {
-        "last_seen_published_at": "ALTER TABLE x_accounts ADD COLUMN last_seen_published_at TEXT NOT NULL DEFAULT ''",
-        "last_result_count": "ALTER TABLE x_accounts ADD COLUMN last_result_count INTEGER NOT NULL DEFAULT 0",
-    }
-    for name, sql in migrations.items():
-        if name not in columns:
-            conn.execute(sql)
+    add_column(conn, "x_accounts", "last_seen_published_at", "TEXT NOT NULL DEFAULT ''")
+    add_column(conn, "x_accounts", "last_result_count", "INTEGER NOT NULL DEFAULT 0")
 
 
 def normalize_username(value: str) -> str:

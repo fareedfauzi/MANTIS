@@ -953,15 +953,23 @@
                 container: pane.querySelector('.mmd-top-right'),
                 localStorageKey: STORAGE_KEY,
                 getTitle: () => state.title || 'Untitled Mermaid Diagram',
-                getPayload: () => ({ title: state.title, code: state.code, view: state.view, canvasBg: state.canvasBg, fontFamily: state.fontFamily }),
+                getPayload: () => ({ title: state.title, code: state.code, view: state.view, theme: state.theme, curve: state.curve, canvasBg: state.canvasBg, fontFamily: state.fontFamily }),
                 applyDocument: (doc) => {
                     const p = doc && doc.payload ? doc.payload : {};
                     if (doc && doc.title) state.title = doc.title;
                     if (typeof p.code === 'string') state.code = p.code;
                     const ti = document.getElementById('mmd-title-input');
                     if (ti) ti.value = state.title;
-                    const ed = document.getElementById('mmd-code-editor');
+                    const ed = document.getElementById('mmd-code-textarea');
                     if (ed) ed.value = state.code;
+                    for (const [key, id] of [['theme', 'mmd-theme-select'], ['curve', 'mmd-curve-select'], ['fontFamily', 'mmd-font-select']]) {
+                        if (typeof p[key] !== 'string') continue;
+                        state[key] = p[key];
+                        const select = document.getElementById(id);
+                        if (select) select.value = p[key];
+                    }
+                    if (['dark', 'white', 'transparent'].includes(p.canvasBg)) setCanvasBg(p.canvasBg);
+                    else configureMermaid();
                     saveToStorage();
                     updateEditorLineNumbers();
                     renderMermaidDiagram(true);
@@ -985,10 +993,10 @@
                         <span class="mmd-status" id="mmd-status-pill" data-ok="1">VALID</span>
                     </div>
 
-                    <div class="mmd-seg" role="tablist" aria-label="View mode">
-                        <button type="button" role="tab" data-mmd-view="code" class="${view === 'code' ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">code</span><span>Editor</span></button>
-                        <button type="button" role="tab" data-mmd-view="split" class="${view === 'split' ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">view_column</span><span>Split</span></button>
-                        <button type="button" role="tab" data-mmd-view="preview" class="${view === 'preview' ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">visibility</span><span>Preview</span></button>
+                    <div class="mantis-tabs mmd-seg" role="group" aria-label="View mode">
+                        <button type="button" data-mmd-view="code" class="${view === 'code' ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">code</span><span>Editor</span></button>
+                        <button type="button" data-mmd-view="split" class="${view === 'split' ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">view_column</span><span>Split</span></button>
+                        <button type="button" data-mmd-view="preview" class="${view === 'preview' ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">visibility</span><span>Preview</span></button>
                     </div>
 
                     <div class="mmd-top-right">
@@ -1053,7 +1061,7 @@
                         </div>
                         <div class="mmd-code-wrap">
                             <div class="mmd-lines" id="mmd-line-numbers">1</div>
-                            <textarea id="mmd-code-textarea" class="mmd-code" spellcheck="false" wrap="off" placeholder="Enter Mermaid syntax here...">${esc(state.code)}</textarea>
+                            <textarea id="mmd-code-textarea" aria-label="Mermaid source" class="mmd-code" spellcheck="false" wrap="off" placeholder="Enter Mermaid syntax here...">${esc(state.code)}</textarea>
                         </div>
                         <div class="mmd-error" id="mmd-error-box"></div>
                     </section>
@@ -1075,7 +1083,7 @@
                             <span class="mmd-sep"></span>
                             <div class="mmd-float-group" role="group" aria-label="Zoom">
                                 <button type="button" class="mmd-chip" id="mmd-zoom-out" title="Zoom out"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
-                                <span class="mmd-zoom" id="mmd-zoom-label">100%</span>
+                                <span class="mmd-zoom" id="mmd-zoom-label" role="button" tabindex="0" title="Fit to screen">100%</span>
                                 <button type="button" class="mmd-chip" id="mmd-zoom-in" title="Zoom in"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
                                 <button type="button" class="mmd-chip" id="mmd-zoom-fit" title="Fit &amp; center"><span class="material-symbols-outlined" aria-hidden="true">open_in_full</span></button>
                             </div>
@@ -1090,7 +1098,7 @@
                             <button type="button" class="mmd-x" id="mmd-presets-close" title="Close"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>
                         </div>
                         <div class="mmd-drawer-tools">
-                            <input type="text" class="dd-input" id="mmd-presets-search" placeholder="Search presets..." value="${esc(state.presetQuery)}" />
+                            <input type="text" class="dd-input" id="mmd-presets-search" placeholder="Search presets..." aria-label="Search presets" value="${esc(state.presetQuery)}" />
                             <div class="mmd-filter" id="mmd-presets-filter"></div>
                         </div>
                         <div class="mmd-drawer-list dark-scroll" id="mmd-inspector-body"></div>
@@ -1132,6 +1140,7 @@
             btn.addEventListener('click', () => {
                 const tpl = TEMPLATES.find(t => t.id === btn.getAttribute('data-mmd-tpl'));
                 if (!tpl) return;
+                window.MantisStudio?.startNewDocument('mermaid');
                 state.title = tpl.title;
                 state.code = tpl.code;
                 const titleIn = document.getElementById('mmd-title-input');
@@ -1495,9 +1504,11 @@
             if (!file) return;
             const reader = new FileReader();
             reader.onload = () => {
-                let raw = String(reader.result || '');
+                let raw = window.MantisStudio.fileText(reader.result);
+                if (raw === null) return;
                 const mMatch = raw.match(/```mermaid\s*([\s\S]*?)```/i);
                 if (mMatch && mMatch[1]) raw = mMatch[1].trim();
+                window.MantisStudio?.startNewDocument('mermaid');
                 state.code = raw;
                 state.title = file.name.replace(/\.(mmd|mermaid|md|txt)$/i, '');
                 if (ta) ta.value = state.code;

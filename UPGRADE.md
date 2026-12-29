@@ -9,7 +9,7 @@ An update with `git pull` keeps your databases, uploaded files, API keys, settin
 
    ```bash
    git pull
-   pip install -r backend/requirements.txt
+   pip install --upgrade --upgrade-strategy eager -r requirements.txt
    ```
 
 3. Start MANTIS the way you normally do.
@@ -17,12 +17,24 @@ An update with `git pull` keeps your databases, uploaded files, API keys, settin
 
 API keys that you saved in the browser stay in that browser. Keep using the same address and port.
 
+The file `VERSION` contains the version that you have. The update to 0.3.0 was tested from `v0.2.0` in both modes and from `v0.1.1` on a Team Server, but not from `v0.1.0`. From there, make [your own full backup](#your-own-full-backup) first.
+
 ## What happens at the first start
 
 - If the new version changes a database, MANTIS first copies it to `backend/data/backups/`, for example `cti_articles.db.before-v2-20261225-132810.bak`. This happens once for each change. MANTIS keeps the two newest copies for each database and version.
 - The copies need as much free disk space as the databases themselves. A 2 GB database can take a minute.
 - MANTIS then adds the missing columns and tables. It does not empty or recreate a database. The changes are safe to repeat, so an interrupted start continues at the next one.
 - Articles collected earlier are checked once in the background with the current rules for indicators, publishers and dates. The article text does not change.
+
+After this version, check these points once:
+
+- **Workstation with a name of its own:** if you open MANTIS through a reverse proxy or an entry in the hosts file, add this address to `MANTIS_ALLOWED_ORIGINS`. Otherwise MANTIS answers "Unknown host name". `127.0.0.1`, `localhost` and the name of the computer work without it.
+- **Windows package:** build it again. Older packages cannot run Malware Similarity and Static Triage.
+- **Team Server, keys in `.env`:** analysts can use a key of the server only when its switch is on. This now also covers OTX, Hybrid Analysis, Triage, Kaspersky TIP and Leak-Lookup, and the use of server keys in Today's Intelligence, Ransomware Intelligence and Data Feeds. Set the switches that your contracts allow, see `.env.example`.
+- **Ransomware.live PRO:** older saved records do not say whose key loaded them, so MANTIS no longer shows them. The files stay on disk. With a key, the history is loaded again once, which uses requests of your plan.
+- **VulnCheck:** saved answers of earlier versions are loaded again when you open a CVE.
+- **Leak-Lookup** is off until `MANTIS_LEAKLOOKUP_DOMAINS` lists your domains.
+- **ThreatBook CyberStrikeAI feed** is turned off, because its address is not protected by HTTPS.
 
 Some features have moved or were removed from the interface. Their stored records stay in the database. For Infra Pivot, see [Data of removed features](docs/data-and-storage.md#data-of-removed-features).
 

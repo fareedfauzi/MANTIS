@@ -16,7 +16,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 from typing import List
 
@@ -43,9 +42,8 @@ _GO_MAGIC = b"\xff Go buildinf:"   # present in every Go 1.13+ binary's build in
 
 def goresym_binary() -> str:
     """Installed GoReSym path, or '' when it is not installed."""
-    from deployment_config import DATA_DIR
-    name = "GoReSym.exe" if sys.platform.startswith("win") else "GoReSym"
-    path = os.path.join(DATA_DIR, "tools", "goresym", name)
+    from deployment_config import find_tool_binary
+    path = find_tool_binary("goresym").get("path") or ""
     return path if os.path.isfile(path) else ""
 
 

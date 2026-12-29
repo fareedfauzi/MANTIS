@@ -1,0 +1,78 @@
+/* Agentic Malware Analysis and Agentic Threat Attribution. Tables, folds, alerts, buttons and fields come from the shared components. */
+.aa { display: flex; flex-direction: column; gap: 16px; min-width: 0; scroll-margin-top: 76px; }
+.aa-result { scroll-margin-top: 76px; }
+.aa > *, .aa-result > * { margin: 0; min-width: 0; }
+.aa :is(.hd-alert, .hd-fold) { margin: 0; }
+.aa-head h2 { margin: 0; color: var(--text-main); font-size: 1rem; }
+.aa-head > div:first-child { flex: 1 1 320px; min-width: 0; }
+.aa-head p { max-width: 760px; margin: 4px 0 0; font-size: .8rem; line-height: 1.55; }
+.aa-result { display: flex; flex-direction: column; gap: 20px; }
+.aa-row, .aa-bar, .aa-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.aa :is(.aa-run, .aa-assessment, .aa-send) { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; }
+.aa-assessment p, .aa-part p { margin: 0; font-size: .82rem; line-height: 1.6; }
+.aa-part > p { max-width: 900px; }
+.aa :is(.aa-part, .aa-assessment) h3 { margin: 0; color: var(--text-main); font-size: .88rem; }
+.aa-part { display: flex; flex-direction: column; gap: 8px; }
+.aa-part ul { margin: 0; padding-left: 18px; font-size: .82rem; line-height: 1.6; }
+.aa-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px 32px; }
+.aa .sigma-badge { text-transform: none; letter-spacing: 0; white-space: nowrap; }
+.aa-groups { display: flex; flex-direction: column; gap: 8px; }
+.aa-send h3 { margin: 0; color: var(--text-main); font-size: .88rem; }
+.aa-send .hd-meta-list { margin: 0; line-height: 1.55; }
+.aa .hd-meta-list dt { color: var(--text-muted); }
+.aa-origins { display: block; margin-top: 6px; font-size: .72rem; }
+.aa-bar .hd-pane-actions { align-items: center; }
+.aa-check { display: flex; align-items: flex-start; gap: 8px; color: var(--text-main); font-size: .82rem; line-height: 1.5; cursor: pointer; }
+.aa input[type="checkbox"] { color-scheme: dark; flex: none; width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
+.aa input[type="checkbox"]:disabled { cursor: not-allowed; }
+.aa .hd-table.aa-findings td { vertical-align: top; white-space: normal; }
+.aa .hd-table.aa-findings td:last-child { width: auto; }
+.aa .hd-table.aa-findings :is(th, td):has(> .aa-chips) { min-width: 90px; }
+/* The same columns in every table of one result */
+.aa .aa-findings:has(td:first-child > input) { table-layout: fixed; min-width: 720px; }
+.aa-findings:has(td:first-child > input) :is(th, td):first-child { width: 42px; }
+.aa-findings:has(td:first-child > input) :is(th, td):nth-child(n+3) { width: 128px; }
+.aa .aa-findings.is-claims:has(td:first-child > input) { min-width: 940px; }
+.aa .aa-findings.is-claims:has(td:first-child > input) :is(th, td):nth-child(3) { width: 200px; }
+.aa-note .ti-linkbtn { white-space: nowrap; }
+.aa-finding { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: 820px; overflow-wrap: anywhere; }
+.aa-finding p { margin: 0; line-height: 1.5; }
+.aa-note { display: flex; align-items: flex-start; gap: 6px; color: var(--text-muted); font-size: .76rem; }
+.aa-note .material-symbols-outlined { flex: none; font-size: 15px; line-height: 1.5; }
+.aa-chips { display: flex; flex-wrap: wrap; gap: 4px; max-width: 180px; }
+.aa button.mantis-chip { border: 1px solid var(--border); cursor: pointer; font-family: var(--font-mono); }
+.aa button.mantis-chip:is(:hover, :focus-visible) { border-color: var(--accent); color: var(--accent); }
+.aa-history small { display: block; }
+.aa-history .aa-current td { background: var(--accent-tint); }
+.aa-origin .hd-meta-list { margin: 0 0 14px; }
+.aa-origin .hd-meta-list dd { overflow-wrap: anywhere; }
+.aa-group > summary input { margin: 0; }
+.aa-items { max-height: 340px; overflow-y: auto; border-top: 1px solid var(--border); }
+.aa-item { display: flex; align-items: flex-start; gap: 10px; padding: 8px 4px; font-size: .8rem; cursor: pointer; }
+.aa-item[hidden] { display: none; }
+.aa-item + .aa-item { border-top: 1px solid var(--border-light, var(--border)); }
+.aa-item-main { flex: 1 1 auto; min-width: 0; }
+.aa-item small { display: block; color: var(--text-muted); font-size: .72rem; }
+.aa-size { flex: none; font-variant-numeric: tabular-nums; }
+.aa-tools .sigma-search-wrap { flex: 0 1 320px; }
+.aa .aa-over { color: var(--danger); }
+.aa-withheld { margin: 0; padding-left: 18px; font-size: .8rem; line-height: 1.7; }
+.aa-withheld small { display: block; }
+.aa-extra { margin: 0; padding: 0; border: 0; }
+.aa-exact { max-height: 420px; overflow: auto; }
+@media (max-width: 760px) {
+    .aa-tools .sigma-search-wrap { flex-basis: 100%; }
+    .aa-send .hd-meta-list { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    .aa-send .hd-meta-list dd { margin-bottom: 8px; }
+    /* Each finding becomes a block, so that its evidence and confidence are visible without scrolling sideways. */
+    .aa .aa-findings:has(td:first-child > input), .aa .aa-findings.is-claims:has(td:first-child > input) { display: block; min-width: 0; }
+    .aa-findings:has(td:first-child > input) thead { display: none; }
+    .aa-findings:has(td:first-child > input) tbody { display: block; }
+    .aa-findings:has(td:first-child > input) tr { display: grid; grid-template-columns: 42px minmax(0, 1fr); padding: 6px 0; border-bottom: 1px solid var(--border); }
+    .aa-findings:has(td:first-child > input) tr:last-child { border-bottom: 0; }
+    .aa .hd-table.aa-findings:has(td:first-child > input) td { width: auto; border: 0; padding-top: 5px; padding-bottom: 5px; }
+    .aa .hd-table.aa-findings:has(td:first-child > input) td[data-label] { display: grid; grid-column: 2; grid-template-columns: 110px minmax(0, 1fr); align-items: start; }
+    .aa .hd-table.aa-findings td[data-label]::before { content: attr(data-label); color: var(--text-muted); font-size: .76rem; line-height: 1.7; }
+    .aa .aa-findings td[data-label] > * { justify-self: start; }
+    .aa .aa-findings td[data-label] > .aa-origins { grid-column: 2; margin-top: 2px; }
+}

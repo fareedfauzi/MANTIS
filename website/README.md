@@ -1,6 +1,6 @@
-# MANTIS Website
+# MANTIS website
 
-Static Astro landing page for [MANTIS](https://github.com/fareedfauzi/MANTIS), built for deployment to GitHub Pages at `https://fareedfauzi.github.io/MANTIS/`.
+Static Astro website of [MANTIS](https://github.com/fareedfauzi/MANTIS), published at <https://fareedfauzi.github.io/MANTIS/>.
 
 ## Development
 
@@ -9,23 +9,34 @@ pnpm install
 pnpm dev
 ```
 
-The development server is available at `http://localhost:4321/MANTIS/`.
+The site is at <http://localhost:4321/MANTIS/>. Run the commands in a checkout of the whole repository, because the screenshots come from `docs/`.
 
-## Production build
+## Build
 
 ```bash
 pnpm build
 pnpm preview
 ```
 
-Astro writes the static site to `website/dist/`.
+`pnpm build` checks the types and writes the site to `website/dist/`.
 
-## GitHub Pages deployment
+## Where the content is
 
-The repository workflow at `.github/workflows/deploy-website.yml` builds and deploys the site whenever changes to `website/` land on `main`, or when it is started manually.
+| Content | File |
+| --- | --- |
+| Homepage | `src/pages/index.astro` |
+| Feature pages | `src/data/features.ts`, one entry for each feature |
+| Links to the guides | `src/pages/docs.astro`. The guides themselves are only in `docs/` |
+| Colors and fonts | `src/styles/global.css` |
 
-In **Repository settings → Pages**, set **Source** to **GitHub Actions**. The workflow does not require a separate Pages branch.
+## Screenshots
 
-## Source accuracy
+`docs/screenshots/` is the only collection. The website has no copies. `shot('investigation/ioc-search')` in `src/lib/site.ts` reads `docs/screenshots/investigation/ioc-search.png` or `.jpg`, and the build writes WebP versions in several widths to `dist/_astro/`. Their names start with the name of the original.
 
-Copy, integrations, commands, licensing, and screenshots are based on the root MANTIS README and documentation. Product images in `public/images/` are the official screenshots embedded in the upstream repository README (screenshot set synced from commit `cc0ada9`). External integrations may require their own API keys, subscriptions, or services.
+To replace a screenshot, change the file in `docs/screenshots/`. Use only real screenshots with invented data.
+
+## Publication
+
+`.github/workflows/deploy-website.yml` publishes the site after a change in `website/` reaches `main`, or when it is started by hand. A change only in `docs/screenshots/` does not start it, so start it by hand then.
+
+In **Repository settings > Pages**, **Source** must be **GitHub Actions**.

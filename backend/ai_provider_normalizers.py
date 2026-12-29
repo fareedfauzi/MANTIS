@@ -29,8 +29,8 @@ REPORT_KEYS = {"pulse", "pulses", "report", "reports", "article", "articles", "t
 # FOFA, ZoomEye, Netlas and LeakIX: their terms do not mention AI services. FOFA forbids to show its content elsewhere, and LeakIX data is confidential.
 # ORKL collects reports of other publishers and states no terms for them. OpenPhish allows personal use only.
 # Censys, DNSDumpster, Driftnet, Etugen, URLScan.io and both web archives: nothing in their terms allows it. abuse.ch forbids to improve AI products with URLhaus data without consent.
-_WITHHELD_RE = re.compile(r"(tip|crowdstrike_(falcon_)?intel(ligence)?|recorded_future_intel|gti(_.*)?|opendir_hunt|fofa|zoomeye|netlas|leakix(_subdomains)?|silent_?push|validin(_pdns)?|censys|dnsdumpster|driftnet|etugen|phishstats|(dyn_)?openphish(_.*)?|orkl(_cti)?(_library)?|threatcluster(_.*)?|misp(_(intelligence|instance|lookup))?|threat_?actor_?usernames|crt_?sh(_.*)?|ripe(stat)?(_.*)?|ransom_?look(_io)?|rwlive|ransomware_?live(_pro)?|ransom_yara_explorer|ransomware_monitor_yara|twitter(_x)?|twitterapi(_io)?|tweet_?feed|urlscan(_io)?|urlhaus|archive|internet_archive|wayback(_machine)?|common_?crawl|kaspersky|(ktip|kaspersky_(tip|dangerous|malicious|phishing|botnet))(_.*)?)")
-_WITHHELD_RESULTS = {"tip", "crowdstrike_intel", "recorded_future_intel", "gti", "gti_assessment", "fofa", "zoomeye", "netlas", "leakix", "leakix_subdomains", "silentpush", "validin", "censys", "dnsdumpster", "driftnet", "etugen", "phishstats", "openphish", "orkl", "threatcluster", "misp", "threatactorusernames", "urlscan", "urlhaus", "commoncrawl", "crtsh", "ripe", "ransomlook", "rwlive", "ransom_yara_explorer", "twitter", "tweetfeed"}
+_WITHHELD_RE = re.compile(r"(tip|leak_?lookup|vulncheck|crowdstrike_(falcon_)?intel(ligence)?|recorded_future_intel|gti(_.*)?|securitytrails|snusbase|leakradar|hackcheck|grayhat_?warfare|gitguardian|intruder|opendir_hunt|fofa|zoomeye|netlas|leakix(_subdomains)?|silent_?push|validin(_pdns)?|censys|dnsdumpster|driftnet|etugen|phishstats|(dyn_)?openphish(_.*)?|orkl(_cti)?(_library)?|threatcluster(_.*)?|misp(_(intelligence|instance|lookup))?|threat_?actor_?usernames|crt_?sh(_.*)?|ripe(stat)?(_.*)?|ransom_?look(_io)?|rwlive|ransomware_?live(_pro)?|ransom_yara_explorer|ransomware_monitor_yara|twitter(_x)?|twitterapi(_io)?|tweet_?feed|urlscan(_io)?|urlhaus|archive|internet_archive|wayback(_machine)?|common_?crawl|kaspersky|(ktip|kaspersky_(tip|dangerous|malicious|phishing|botnet))(_.*)?)")
+_WITHHELD_RESULTS = {"tip", "crowdstrike_intel", "recorded_future_intel", "gti", "gti_assessment", "securitytrails", "fofa", "zoomeye", "netlas", "leakix", "leakix_subdomains", "silentpush", "validin", "censys", "dnsdumpster", "driftnet", "etugen", "phishstats", "openphish", "orkl", "threatcluster", "misp", "threatactorusernames", "urlscan", "urlhaus", "commoncrawl", "crtsh", "ripe", "ransomlook", "rwlive", "ransom_yara_explorer", "twitter", "tweetfeed"}
 # Lookups with a NetAPI account are not under CC BY 4.0 like its public lists (https://netapi.com/tos/, 4.2 and 4.3). They are in lookups that were saved before.
 _NETAPI_ACCOUNT = ("enrichment", "reverse_ip")  # names of these providers in a lookup result
 _SOURCE_FIELDS = ("source", "provider", "evidence_source", "source_id", "source_label", "feed")
@@ -84,7 +84,7 @@ def may_export(source: Any) -> bool:
 
 
 # Sources that an administrator can name in MANTIS_STORAGE_TERMS_CONFIRMED, because the own contract allows saving their records.
-STORE_CONFIRMABLE = EXPORT_CONFIRMABLE | {"fofa", "zoomeye", "netlas", "censys", "silentpush", "driftnet", "validin", "etugen", "urlscan", "crtsh", "ripe"}
+STORE_CONFIRMABLE = EXPORT_CONFIRMABLE | {"fofa", "zoomeye", "netlas", "censys", "silentpush", "driftnet", "validin", "etugen", "urlscan", "crtsh", "ripe", "ransomware_live"}
 
 
 def may_store(source: Any, workstation: bool) -> bool:

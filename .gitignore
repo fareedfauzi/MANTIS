@@ -162,6 +162,7 @@ backend/data/tools/
 
 # Backend tests. Files that Git already tracks stay tracked.
 /backend/test_*
+!/backend/test_hermes_*.py
 
 # Test and lint caches
 .pytest_cache/
@@ -180,6 +181,11 @@ backend/data/archive/
 backend/data/cti_images/
 backend/data/*.bak
 backend/data/workspace/
+# Server log and its older files (mantis.log.1 is not covered by *.log)
+backend/data/logs/
+
+# Optional Hermes Agent connection. home/ can hold the login of a model provider.
+backend/data/hermes/
 
 # Internal project documents: plans, reports, test screenshots, handovers and agent notes. User documentation in docs/ stays public.
 /docs/planning/

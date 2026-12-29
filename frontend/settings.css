@@ -2,12 +2,11 @@
    MANTIS — Unified Settings Design System (Full-Width Workbench)
    Single source of truth for:
      - Settings -> API Keys & Integrations
-     - Settings -> GitHub Target Repositories
+     - Settings -> GitHub Intel Sources
      - Settings -> MANTIS AI
      - Settings -> Analysis Tools
      - Settings -> Telegram Auth Settings
-     - Settings -> Deployment Mode
-     - Settings -> Users & Team
+     (Deployment & Storage: deployment-mode.css, Users & Team: auth.css)
    ========================================================================== */
 
 :root {
@@ -44,7 +43,6 @@ body {
    1. Shared Settings Shell & Typography
    ========================================================================== */
 #settings-view.settings-page {
-    padding: 0 0 48px 0;
     font-family: var(--st-font-ui);
     color: var(--st-text);
 }
@@ -52,102 +50,11 @@ body {
 #settings-view .settings-panel {
     display: none;
     width: 100%;
-    max-width: 1360px;
-    margin: 0;
+    max-width: var(--page-form-width);
 }
 
 #settings-view .settings-panel.active {
     display: block;
-}
-
-/* Unified Section Header (aligned with shared .page-header) */
-.st-header,
-.ai-workbench-header,
-.gh-header,
-.at-header,
-.users-mgmt-header,
-.deploy-hero {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-    padding: 0;
-    margin: 0 0 24px 0;
-    background: transparent;
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
-}
-
-.st-header-title,
-.ai-workbench-title,
-.gh-header-title,
-.at-header-title,
-.deploy-hero-title {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    flex: 1 1 auto;
-    min-width: 0;
-}
-
-.st-header-title > i,
-.ai-workbench-title > i,
-.gh-header-title > i,
-.at-header-title > i,
-.deploy-hero-title > i,
-.st-header-title > .page-header-icon,
-.ai-workbench-title > .page-header-icon,
-.gh-header-title > .page-header-icon,
-.at-header-title > .page-header-icon,
-.deploy-hero-title > .page-header-icon {
-    margin-top: 3px;
-    font-size: 24px;
-    width: 24px;
-    height: 24px;
-    color: var(--st-text);
-    background: none;
-    border: none;
-    padding: 0;
-    flex: 0 0 24px;
-}
-
-.st-header-title h3,
-.ai-workbench-title h3,
-.gh-header-title h3,
-.at-header-title h3,
-.deploy-hero-title h3,
-.users-mgmt-header h4 {
-    margin: 0;
-    font-size: 24px;
-    font-weight: 600;
-    line-height: 1.25;
-    letter-spacing: -0.015em;
-    color: var(--st-text);
-    display: flex;
-    align-items: center;
-    gap: 12px;
-}
-
-.st-header-title p,
-.ai-workbench-title p,
-.gh-header-title p,
-.at-header-title p,
-.deploy-hero-title p,
-.users-mgmt-header p {
-    margin: 5px 0 0;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--st-text-sec);
-}
-
-.st-header-actions,
-.gh-header-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 0 0 auto;
 }
 
 /* Shared Flat Panel Surface */
@@ -379,6 +286,7 @@ body {
     font-weight: 400 !important;
     transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
+#settings-view .sigma-search-wrap .sigma-search-input { padding-left: 38px !important; } /* room for the icon */
 
 #settings-view input.ai-mono-input,
 #settings-view input.ak-input,
@@ -783,6 +691,8 @@ body {
 .ak-status-indicator.is-ready .ak-status-dot { background: var(--st-success); }
 .ak-status-indicator.is-dirty { color: var(--st-warning); }
 .ak-status-indicator.is-dirty .ak-status-dot { background: var(--st-warning); }
+.ak-status-indicator.is-problem { color: #f87171; }
+.ak-status-indicator.is-problem .ak-status-dot { background: #f87171; }
 
 /* Enterprise Section Heading */
 .ak-section-head {
@@ -1069,37 +979,6 @@ body {
 .ai-section-title { font-size: 13.5px; font-weight: 700; color: var(--st-text); }
 .ai-section-desc { font-size: 12px; color: var(--st-text-sec); }
 
-.ai-category-pills {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 4px;
-    padding: 4px;
-    background: var(--st-inset);
-    border: 1px solid var(--st-border);
-    border-radius: 9px;
-}
-
-.ai-category-pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    height: 34px;
-    padding: var(--tab-padding);
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: var(--control-radius);
-    color: var(--st-text-sec);
-    font-size: 12.5px !important;
-    font-weight: 500 !important;
-    cursor: pointer;
-    white-space: nowrap;
-}
-.ai-category-pill:hover { color: var(--st-text); background: rgba(255, 255, 255, 0.03); }
-.ai-category-pill.active { color: var(--accent); background: var(--accent-tint); }
-.ai-category-pill i { font-size: 12px; opacity: 0.85; }
-.ai-category-pill.active i { opacity: 1; color: var(--st-accent); }
-
 .ai-field-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .ai-field-group-narrow { max-width: 520px; }
 .ai-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -1185,6 +1064,7 @@ body {
     font-size: 12.5px;
 }
 
+/* Save row of a settings form: state and secondary actions on the left, the primary action on the right */
 .ai-actions-footer {
     display: flex;
     align-items: center;
@@ -1218,7 +1098,7 @@ body {
 .ai-inherit-meta { font-size: 12px; color: var(--st-text-sec); display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 
 /* ==========================================================================
-   5. GitHub Target Repositories
+   5. GitHub Intelligence Sources
    ========================================================================== */
 .gh-count-meta { font-family: var(--st-font-mono); font-size: 12px; color: var(--st-text-sec); }
 .gh-add-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -1236,7 +1116,7 @@ body {
 .gh-repo-row:last-child { border-bottom: none; }
 .gh-repo-row:hover { background: rgba(255, 255, 255, 0.015); }
 .gh-repo-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.gh-repo-main i { color: var(--st-text-sec); font-size: 14px; }
+.gh-repo-main .material-symbols-outlined { color: var(--st-text-sec); font-size: 14px; }
 .gh-repo-name { font-family: var(--st-font-mono); font-size: 13px; color: var(--st-text); word-break: break-all; }
 .gh-repo-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .gh-repo-status { font-size: 12px; font-weight: 600; color: var(--st-success); margin-right: 4px; }
@@ -1257,17 +1137,6 @@ body {
     resize: vertical;
 }
 
-.gh-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    margin-top: 16px;
-    padding-top: 14px;
-    border-top: 1px solid var(--st-border);
-}
-.gh-footer-left { display: flex; align-items: center; gap: 10px; }
 
 /* ==========================================================================
    6. Analysis Tools
@@ -1286,16 +1155,28 @@ body {
 .at-tool-meta { font-size: 12px; color: var(--st-text-sec); line-height: 1.4; }
 .at-tool-meta code { font-family: var(--st-font-mono); font-size: 11.5px; color: var(--st-text); background: rgba(255, 255, 255, 0.06); padding: 1px 6px; border-radius: 4px; }
 .at-tool-right { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; }
-.at-tool-status { font-family: var(--st-font-mono); font-size: 12px; font-weight: 500; }
+.at-tool-status { font-size: 12.5px; font-weight: 500; }
 .at-tool-status.is-ready { color: var(--st-success); }
 .at-tool-status.is-missing { color: var(--st-warning); }
 .at-tool-status.is-busy { color: var(--st-accent); }
 .at-tool-status.is-error { color: var(--st-danger); }
 
-.at-ida-body { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 4px; }
-.at-ida-linux { flex-direction: column; align-items: stretch; }
-.at-ida-input-row { display: flex; align-items: center; gap: 8px; }
-.at-ida-input-row input { flex: 1 1 auto; min-width: 0; }
+.at-group { margin-bottom: 28px; }
+.at-group > header { margin-bottom: 10px; }
+.at-group h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--st-text); }
+.at-group > header p { max-width: 760px; margin: 4px 0 0; font-size: 13px; line-height: 1.55; color: var(--st-text-sec); }
+.at-group .at-tool-info { flex: 1 1 340px; }
+.at-group .at-tool-meta { line-height: 1.6; overflow-wrap: anywhere; }
+.at-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.at-row-actions small { color: var(--st-text-sec); font-weight: 400; }
+.at-path { margin-top: 12px; }
+.at-path label { display: block; margin-bottom: 6px; font-size: 12px; color: var(--st-text-sec); }
+.at-path .bl-link { margin-top: 8px; }
+.at-line { display: flex; align-items: center; gap: 8px; }
+.at-line input { flex: 1 1 auto; min-width: 0; }
+.at-line .ai-btn { flex: none; }
+.at-ida-linux { display: grid; gap: 8px; margin-top: 14px; }
+.at-ida-linux p { margin: 0; }
 .at-file-input { font-size: 12px; color: var(--st-text-sec); }
 .at-error { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(239, 68, 68, 0.09); border: 1px solid rgba(239, 68, 68, 0.32); color: #FCA5A5; font-size: 12.5px; }
 .at-error[hidden] { display: none; }
@@ -1305,24 +1186,12 @@ body {
    ========================================================================== */
 #tg-auth-settings-view.tg-auth-page {
     width: 100%;
-    max-width: 1360px;
-    margin: 0;
-    padding: 0 0 48px 0;
-    box-sizing: border-box;
+    max-width: var(--page-form-width);
     font-family: var(--st-font-ui);
     color: var(--st-text);
 }
 
-.tg-auth-workbench {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-}
-
-.tg-auth-workbench .st-header {
-    margin-bottom: 4px;
-}
+.tg-auth-workbench > :not(.page-header) + * { margin-top: 16px; }
 
 .tg-auth-feedback {
     padding: 10px 14px;
@@ -1586,7 +1455,6 @@ body {
 .tg-help-summary {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     padding: 13px 18px;
     cursor: pointer;
     list-style: none;
@@ -1598,13 +1466,6 @@ body {
 
 .tg-help-summary:hover { color: var(--st-text); }
 
-.tg-help-caret {
-    font-size: 18px !important;
-    color: var(--st-text-muted);
-    transition: transform 150ms ease;
-}
-
-.tg-help-details[open] .tg-help-caret { transform: rotate(180deg); }
 
 .tg-help-body {
     padding: 0 18px 16px;
@@ -1634,42 +1495,21 @@ body {
 }
 
 @media (max-width: 760px) {
-    #tg-auth-settings-view.tg-auth-page { padding: 18px 16px 40px; }
     .tg-form-grid { grid-template-columns: 1fr; }
 }
 
 /* ==========================================================================
-   8. Deployment Mode & Users & Team Harmonization
-   ========================================================================== */
-#settings-section-deployment .deploy-container { max-width: none; padding: 0; }
-#settings-section-deployment .deploy-mode-card { background: var(--st-surface); border: 1px solid var(--st-border); border-radius: var(--st-radius); box-shadow: none; }
-#settings-section-deployment .deploy-mode-card.active-mode { border-color: var(--st-accent-border); background: rgba(255, 204, 0, 0.04); }
-#settings-section-deployment .deploy-active-badge.badge-server { background: var(--st-accent-soft); color: var(--st-accent); border-color: var(--st-accent-border); }
-
-#settings-section-users .users-mgmt-box { background: transparent; border: none; padding: 0; box-shadow: none; }
-#settings-section-users .user-form-card { background: var(--st-surface) !important; border: 1px solid var(--st-border) !important; border-radius: var(--st-radius); box-shadow: none; }
-#settings-section-users .user-form-title { color: var(--st-text) !important; }
-#settings-section-users .users-table { background: var(--st-surface); border: 1px solid var(--st-border); border-radius: var(--st-radius); overflow: hidden; }
-
-/* ==========================================================================
-   9. Responsive
+   8. Responsive
    ========================================================================== */
 @media (max-width: 900px) {
-    #settings-view.settings-page,
-    #tg-auth-settings-view { padding: 16px; }
-    .st-header, .ai-workbench-header, .gh-header, .at-header { flex-wrap: wrap; }
     .st-overview, .ai-engine-overview, .at-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .ai-category-pills { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .ai-field-group, .ai-field-group-narrow, .ak-misp-fields { grid-template-columns: 1fr; }
 }
 
-/* Enterprise Threat Intelligence */
+/* Enterprise Intelligence */
 .eti-logo { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 36px; height: 36px; border: 1px solid var(--st-border); border-radius: 8px; color: var(--st-text-sec); }
-.eti-notice, .eti-policy, .eti-message { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12.5px; line-height: 19px; color: var(--st-text-sec); }
-.eti-notice { padding: 10px 14px; border: 1px solid var(--st-border); border-radius: 8px; background: var(--st-surface); }
-.eti-notice strong { color: var(--st-text); }
-.eti-policy { margin: 12px 0 0; }
-:is(.eti-notice, .eti-policy, .eti-message) .material-symbols-outlined { flex: none; font-size: 17px; line-height: 19px; }
+.eti-message { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12.5px; line-height: 19px; color: var(--st-text-sec); }
+.eti-message .material-symbols-outlined { flex: none; font-size: 17px; line-height: 19px; }
 .eti-message { align-items: center; flex-wrap: wrap; margin: 0; }
 .eti-message.is-problem { color: #f87171; }
 .eti-result:not(:empty) { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
@@ -1684,9 +1524,59 @@ body {
 .eti-features li .sigma-badge { flex: none; }
 .eti-features li .is-muted { opacity: .65; }
 .eti-features p { margin: 0; }
+.eti-state { margin-top: 10px; }
+.eti-group { margin-top: 24px; }
+.eti-form { display: flex; flex-direction: column; gap: 10px; }
+details > .eti-form { margin-top: 10px; }
+.eti-form > strong { color: var(--st-text); font-size: 12.5px; font-weight: 500; }
+.eti-handling dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 10px 24px; margin: 10px 0; }
+.eti-handling dt { color: var(--st-text); font-weight: 500; }
+.eti-handling dd { margin: 0; }
 .eti-quota { max-width: 420px; font-size: 12.5px; color: var(--st-text-sec); }
 .eti-quota > span { display: flex; justify-content: space-between; gap: 12px; }
 .eti-quota b { color: var(--st-text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .eti-quota > i { display: block; height: 5px; margin-top: 4px; border-radius: 3px; background: rgba(148, 163, 184, .18); overflow: hidden; }
 .eti-quota > i > i { display: block; height: 100%; background: var(--chart-1, #338ced); }
 @media (max-width: 900px) { [data-eti-card] .ak-list-main { flex-wrap: wrap; } [data-eti-card] .ak-list-actions { flex-wrap: wrap; } }
+
+/* Agentic AI */
+.ag-actions, .ag-gap, .hd-alert.ag-gap { margin-top: 12px; }
+#settings-agentic-ai-mount .at-ov-value { min-width: 0; overflow-wrap: anywhere; }
+.ag-actions a { text-decoration: none; }
+#settings-agentic-ai-mount .at-tool-status:not([class*='is-']) { color: var(--st-text-sec); }
+.ag-form { margin-top: 12px; }
+.ag-form label { display: block; margin-bottom: 6px; font-size: 12px; color: var(--st-text-sec); }
+.ag-line { display: flex; align-items: center; gap: 8px; }
+.ag-line .ak-input { flex: 1 1 auto; min-width: 0; }
+.ag-line .ai-btn { flex: none; }
+.ag-command { margin-top: 12px; }
+.ag-command p, .ag-note { margin: 0 0 8px; font-size: 12.5px; line-height: 19px; color: var(--st-text-sec); }
+.ag-command code { flex: 1 1 auto; min-width: 0; padding: 9px 12px; border: 1px solid var(--st-border); border-radius: 8px; font-family: var(--st-font-mono); font-size: 12px; color: var(--st-text); overflow-wrap: anywhere; user-select: all; }
+.ag-problem { margin: 0 0 12px; }
+.ag-title { margin: 20px 0 10px; font-size: 13.5px; font-weight: 600; }
+.ag-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 12px 24px; margin: 0 0 16px; font-size: 13px; }
+.ag-facts dt { font-size: 12px; opacity: .7; }
+.ag-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.ag-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ag-table th, .ag-table td { padding: 7px 10px; border-bottom: 1px solid rgba(148, 163, 184, .18); text-align: left; }
+.ag-steps { margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.ag-steps li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.ag-steps time { opacity: .7; font-variant-numeric: tabular-nums; }
+.ag-kind { margin-bottom: 14px; }
+.ag-kind p { margin: 8px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--st-text-sec); }
+.ag-server { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px 16px; align-items: end; }
+.ag-server > :is(.ag-check, .eti-actions) { grid-column: 1 / -1; }
+.ag-server .ak-input { box-sizing: border-box; width: 100%; }
+.ag-form .ag-check { display: flex; align-items: flex-start; gap: 8px; margin: 0; line-height: 1.5; }
+.ag-check input { flex: none; margin-top: 2px; accent-color: var(--accent); }
+.ag-steps-text { margin: 10px 0 0; padding-left: 20px; line-height: 1.7; }
+.ag-steps-text code { overflow-wrap: anywhere; }
+.ag-details { padding: 12px 4px 0; border-top: 0; }
+#settings-agentic-ai-mount .at-tool-top { flex-wrap: nowrap; }
+#settings-agentic-ai-mount .at-tool-info { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+#settings-agentic-ai-mount .at-tool-right { flex: none; }
+.ag-details .at-list-panel { margin: 10px 0 4px; }
+.ag-details > summary .at-tool-status.is-error { color: var(--st-danger); }
+#settings-agentic-ai-mount .ag-list { grid-template-columns: minmax(0, 1fr); }
+#settings-agentic-ai-mount .ag-list li strong { display: inline; }
+.ag-side { display: flex; flex: none; align-items: center; gap: 10px; }

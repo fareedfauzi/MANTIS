@@ -7,7 +7,9 @@
     const { escapeHtml: esc, defangIoc, icon, badge, stateHtml, menuHtml, copyText } = window.MantisUtils;
     const $ = id => document.getElementById(id);
     const TYPES = { ip: 'IP address', domain: 'Domain', cidr: 'CIDR', asn: 'ASN', keyword: 'Text or query' };
-    const STATUS = { complete: ['Completed', 'valid'], partial: ['Partial', 'medium'], empty: ['No records', 'neutral'], restricted: ['Refused', 'medium'], failed: ['Failed', 'critical'] };
+    // How the run ended, with the names of IOC Lookup History. What the sources answered is its own fact and stands under Result.
+    const STATUS = { running: 'running', complete: 'done', failed: 'error', cancelled: 'cancelled' };
+    const OUTCOME = { partial: 'some sources failed', empty: 'no records', restricted: 'all sources refused', failed: 'no source answered' };
     const page = { q: '', type: '', saved: '', page: 1, size: 25, items: [], request: 0, active: false };
     const api = (path = '', options) => window.InfraInvestigations.api(`/api/infra-hunts/investigations${path}`, options);
     const shown = row => ['ip', 'domain', 'cidr'].includes(row.seed_type) ? defangIoc(row.seed) : row.seed;
@@ -37,11 +39,11 @@
         return parts.join('');
     }
     function row(r) {
-        const [label, tone] = STATUS[r.status] || ['Not recorded', 'neutral'];
+        const [label, tone] = window.IocHistory.STATUS[STATUS[r.run_status] || 'unknown'], outcome = OUTCOME[r.status] || '';
         const act = (name, symbol, title) => `<button type="button" class="sgm-icon-btn" data-ihx="${name}" title="${title}" aria-label="${title}: ${esc(r.title || shown(r))}">${icon(symbol)}</button>`;
-        const narrowMeta = `${TYPES[r.seed_type] || 'Unknown'}${typeof r.observations === 'number' ? ` · ${plural(r.observations, 'obs')}` : ''}${r.withheld ? ` · ${r.withheld} withheld` : ''}`;
+        const narrowMeta = `${TYPES[r.seed_type] || 'Unknown'}${typeof r.observations === 'number' ? ` · ${plural(r.observations, 'obs')}` : ''}${r.withheld ? ` · ${r.withheld} withheld` : ''}${outcome ? ` · ${outcome}` : ''}`;
         return `<tr data-investigation="${r.id}"><td><button type="button" class="ti-linkbtn ih-value${r.title ? '' : ' hd-mono'}" data-ihx="open">${esc(r.title || shown(r))}</button>${r.title && r.title !== r.seed ? `<small class="hd-muted hd-mono">${esc(shown(r))}</small>` : ''}<small class="hd-muted ih-narrow-meta">${esc(narrowMeta)}</small>${r.notes ? `<small class="hd-muted infra-note-line" title="${esc(r.notes)}">${esc(r.notes)}</small>` : ''}</td>
-            <td class="ih-col-type">${esc(TYPES[r.seed_type] || 'Unknown')}</td><td class="ih-col-sources">${typeof r.observations === 'number' ? plural(r.observations, 'observation') : 'Not recorded'}<small class="hd-muted">${typeof r.related_hosts === 'number' ? plural(r.related_hosts, 'related host') : r.stage === 'lookup' ? 'Related hosts not searched' : ''}${r.withheld ? `, ${r.withheld.toLocaleString()} ${r.withheld === 1 ? 'record' : 'records'} not saved` : ''}</small></td>
+            <td class="ih-col-type">${esc(TYPES[r.seed_type] || 'Unknown')}</td><td class="ih-col-sources">${typeof r.observations === 'number' ? plural(r.observations, 'observation') : 'Not recorded'}<small class="hd-muted">${typeof r.related_hosts === 'number' ? plural(r.related_hosts, 'related host') : r.stage === 'lookup' ? 'Related hosts not searched' : ''}${r.withheld ? `, ${r.withheld.toLocaleString()} ${r.withheld === 1 ? 'record' : 'records'} not saved` : ''}</small>${outcome ? `<small class="hd-muted">${outcome[0].toUpperCase()}${outcome.slice(1)}</small>` : ''}</td>
             <td>${badge(tone, label)}${r.saved_at ? ` ${badge('valid', 'Saved')}` : ''}</td><td class="ih-sources">${timingCell(r)}</td>
             <td><div class="sgm-row-actions">${act('open', 'visibility', 'Open Investigation')}${menuHtml(`<button type="button" data-ihx="edit">${icon('edit')} ${r.saved_at ? 'Edit Title and Notes' : 'Save with a Title'}</button><button type="button" data-ihx="copy">${icon('content_copy')} Copy Seed</button><button type="button" class="danger" data-ihx="delete">${icon('delete')} Delete Investigation</button>`)}</div></td></tr>`;
     }

@@ -92,7 +92,7 @@
 summary { list-style: none; cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
 details > summary::before,
-details > summary:is(.ai-intel-title, .ktip-report-row > *, .ai-toolbox > *, .ai-evidence-details > *, .provider-result-card > *, .infra-tool > *, .ai-disclosure > *, .ai-advanced-details > *, .tg-manual-help *, .df-feed-controls > *)::after,
+details > summary:is(.ai-intel-title, .ai-toolbox > *, .ai-evidence-details > *, .provider-result-card > *, .infra-tool > *, .ai-disclosure > *, .ai-advanced-details > *, .tg-manual-help *, .df-feed-controls > *)::after,
 .cc-check input[type="checkbox"]:checked::after,
 .dd-check-pill input[type="checkbox"]::after {
     font: 400 18px/1 'Material Symbols Outlined';
@@ -104,7 +104,7 @@ details > summary:is(.ai-intel-title, .ktip-report-row > *, .ai-toolbox > *, .ai
     -webkit-font-smoothing: antialiased;
 }
 details > summary::before,
-details > summary:is(.ai-intel-title, .ktip-report-row > *, .ai-toolbox > *, .ai-evidence-details > *, .provider-result-card > *, .infra-tool > *, .ai-disclosure > *, .ai-advanced-details > *, .tg-manual-help *, .df-feed-controls > *)::after {
+details > summary:is(.ai-intel-title, .ai-toolbox > *, .ai-evidence-details > *, .provider-result-card > *, .infra-tool > *, .ai-disclosure > *, .ai-advanced-details > *, .tg-manual-help *, .df-feed-controls > *)::after {
     display: inline-block;
     flex: none;
     width: 18px;
@@ -116,9 +116,9 @@ details > summary:is(.ai-intel-title, .ktip-report-row > *, .ai-toolbox > *, .ai
 }
 details > summary::before { content: 'chevron_right'; margin-right: 4px; }
 details[open] > summary::before { transform: rotate(90deg); }
-details > summary:is(.ai-intel-title, .ktip-report-row > *, .ai-toolbox > *, .ai-evidence-details > *, .provider-result-card > *, .infra-tool > *, .ai-disclosure > *, .ai-advanced-details > *, .tg-manual-help *, .df-feed-controls > *)::before{ content: none; }
-details > summary:is(.ai-intel-title, .ktip-report-row > *, .ai-toolbox > *, .ai-evidence-details > *, .provider-result-card > *, .infra-tool > *, .ai-disclosure > *, .ai-advanced-details > *, .tg-manual-help *, .df-feed-controls > *)::after { content: 'keyboard_arrow_down'; margin-left: auto; }
-details[open] > summary:is(.ai-intel-title, .ktip-report-row > *, .ai-toolbox > *, .ai-evidence-details > *, .provider-result-card > *, .infra-tool > *, .ai-disclosure > *, .ai-advanced-details > *, .tg-manual-help *, .df-feed-controls > *)::after { transform: rotate(180deg); }
+details > summary:is(.ai-intel-title, .ai-toolbox > *, .ai-evidence-details > *, .provider-result-card > *, .infra-tool > *, .ai-disclosure > *, .ai-advanced-details > *, .tg-manual-help *, .df-feed-controls > *)::before{ content: none; }
+details > summary:is(.ai-intel-title, .ai-toolbox > *, .ai-evidence-details > *, .provider-result-card > *, .infra-tool > *, .ai-disclosure > *, .ai-advanced-details > *, .tg-manual-help *, .df-feed-controls > *)::after { content: 'keyboard_arrow_down'; margin-left: auto; }
+details[open] > summary:is(.ai-intel-title, .ai-toolbox > *, .ai-evidence-details > *, .provider-result-card > *, .infra-tool > *, .ai-disclosure > *, .ai-advanced-details > *, .tg-manual-help *, .df-feed-controls > *)::after { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) {
     details > summary::before, details > summary::after { transition: none; }
 }
@@ -170,7 +170,7 @@ td .material-symbols-outlined{
     font-size: 15px;
 }
 
-#sidebar, #toggle-sidebar, #toggle-sidebar-reveal, #m-home-sidebar-toggle { display: none !important; }
+#sidebar, #toggle-sidebar, #toggle-sidebar-reveal { display: none !important; }
 
 button { font-family: var(--font-ui) !important; }
 
@@ -186,14 +186,6 @@ button { font-family: var(--font-ui) !important; }
     display: flex;
     flex-direction: column;
     min-height: 100vh;
-}
-.workspace-shell > .main-content,
-.app-container > .main-content {
-    min-width: 0;
-    width: auto;
-    flex: 1 1 auto;
-    padding: 28px 32px 48px;
-    box-sizing: border-box;
 }
 
 /* Global Workspace Header & Breadcrumbs */
@@ -247,7 +239,7 @@ button { font-family: var(--font-ui) !important; }
     font-size: 16px !important;
     width: 16px;
     height: 16px;
-    color: #64748B;
+    color: var(--text-muted);
 }
 
 .ws-crumb-parent {
@@ -945,7 +937,7 @@ button { font-family: var(--font-ui) !important; }
     justify-content: space-between;
     gap: 16px;
     flex-wrap: wrap;
-    margin: 0 0 24px 0;
+    margin: 0 0 var(--page-header-gap) 0;
     padding: 0;
     background: transparent;
     border: none;
@@ -1027,29 +1019,8 @@ button { font-family: var(--font-ui) !important; }
     color: #94A3B8;
 }
 
-/* Remove extra horizontal container padding so every module's .page-header shares the 32px workspace origin */
-.c2-hunting-catalog-pane,
-.ti-shell,
-.todays-intel-pane,
-.poc-index-pane,
-.data-feeds-page,
-.samples-downloader-pane,
-.x-monitor-pane,
-#breach-watcher-pane,
-.galaxy-scroll-wrap,
-.mwdb-container,
-.ir-wrap,
-#ti-cases-pane,
-#binary-lab-pane,
-#malware-db-pane,
-#credential-stealer-pane,
-#tg-auth-settings-pane {
-    padding-left: 0 !important;
-    padding-right: 0 !important;
-    padding-top: 0 !important;
-    margin-left: 0 !important;
-    margin-right: 0 !important;
-}
+/* The scrollbar keeps its place, so short and long pages have the same edges. Studios fill the window and do not scroll. */
+html:not(:has(.dd-pane[style*="display: flex"])) { scrollbar-gutter: stable; }
 
 .ioc-source-picker .source-pill[hidden] {
     display: none;
@@ -1256,13 +1227,6 @@ button { font-family: var(--font-ui) !important; }
     --font-ui: var(--ioc-font);
     --font-mono: var(--ioc-mono);
 }
-.main-content:has(.search-container:not([style*="display: none"])) > .content-header {
-    flex-wrap: wrap;
-    margin-bottom: 18px;
-}
-.main-content:has(.search-container:not([style*="display: none"])) #current-tab-title {
-    font: 600 24px/30px 'Plus Jakarta Sans', var(--ioc-font);
-}
 #search-box-container :is(.btn-search, .btn-secondary),
 #source-selector-panel .source-action-btn {
     font: 500 13px/18px var(--font-ui) !important;
@@ -1361,10 +1325,6 @@ button { font-family: var(--font-ui) !important; }
     font-size: 12px;
 }
 
-/* Lookup history */
-.main-content:has(> #history-pane[style*="display: flex"]) #current-tab-title {
-    font: 600 26px/34px 'Plus Jakarta Sans', system-ui, sans-serif;
-}
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -1409,8 +1369,6 @@ button { font-family: var(--font-ui) !important; }
 .mn-result-card h4 a { color: inherit; text-decoration: none; }
 .mn-result-card h4 a:hover, .mn-result-card h4 a:focus-visible { color: var(--accent); text-decoration: underline; }
 .mn-result-card h4 a i { margin-inline-start: 4px; font-size: 11px; color: var(--text-muted); }
-
-html:has(.mn-results) { scrollbar-gutter: stable; }
 
 .top-nav-menu .top-menu-direct {
     cursor: pointer;

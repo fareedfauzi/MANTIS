@@ -3,6 +3,8 @@
 @font-face { font-family: 'Plus Jakarta Sans'; src: url('./PlusJakartaSans-SemiBold.ttf') format('truetype'); font-style: normal; font-weight: 600; font-display: swap; }
 @font-face { font-family: 'Plus Jakarta Sans'; src: url('./PlusJakartaSans-Bold.ttf') format('truetype'); font-style: normal; font-weight: 700; font-display: swap; }
 @font-face { font-family: 'Plus Jakarta Sans'; src: url('./PlusJakartaSans-Italic.ttf') format('truetype'); font-style: italic; font-weight: 400; font-display: swap; }
+/* Brand face: the MANTIS wordmark only, through --font-brand. */
+@font-face { font-family: 'Michroma'; src: url('./Michroma-Regular.ttf') format('truetype'); font-style: normal; font-weight: 400; font-display: swap; }
 @font-face { font-family: 'JetBrains Mono'; src: url('./JetBrainsMono-Regular.ttf') format('truetype'); font-style: normal; font-weight: 400; font-display: swap; }
 @font-face { font-family: 'JetBrains Mono'; src: url('./JetBrainsMono-Medium.ttf') format('truetype'); font-style: normal; font-weight: 500; font-display: swap; }
 @font-face { font-family: 'JetBrains Mono'; src: url('./JetBrainsMono-SemiBold.ttf') format('truetype'); font-style: normal; font-weight: 600; font-display: swap; }

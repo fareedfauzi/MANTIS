@@ -232,7 +232,7 @@ CREATE INDEX IF NOT EXISTS idx_bookmarks_owner ON article_bookmarks(owner_id, sa
 
 def connect(path: str = "") -> sqlite3.Connection:
 
-    db_path = path or cfg.CTI_DB_PATH
+    db_path = path or init_db()  # a page can be the first to open the database after an update
 
     os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
 
@@ -832,7 +832,7 @@ def _upsert_source(feed: dict, conn: sqlite3.Connection = None,
 
         else:
 
-            # Refresh metadata, never clobber operator enabled/disabled state.
+            # Refresh metadata, never clobber operator enabled/disabled state, category or feed address.
 
             # keep_name skips the title so poll-set real feed titles survive
 
@@ -844,7 +844,7 @@ def _upsert_source(feed: dict, conn: sqlite3.Connection = None,
 
                     "UPDATE sources SET domain = ?, feed_type = ?,"
 
-                    " discovery = ?, upstream = ? WHERE id = ?",
+                    " discovery = ?, upstream = CASE WHEN COALESCE(upstream, '') = '' THEN ? ELSE upstream END WHERE id = ?",
 
                     (domain, (feed.get("feed_type") or "").strip(),
 
@@ -856,7 +856,7 @@ def _upsert_source(feed: dict, conn: sqlite3.Connection = None,
 
                     "UPDATE sources SET name = CASE WHEN custom_name THEN name ELSE ? END, domain = ?, feed_type = ?,"
 
-                    " discovery = ?, upstream = ? WHERE id = ?",
+                    " discovery = ?, upstream = CASE WHEN COALESCE(upstream, '') = '' THEN ? ELSE upstream END WHERE id = ?",
 
                     (name, domain, (feed.get("feed_type") or "").strip(),
 
@@ -864,7 +864,7 @@ def _upsert_source(feed: dict, conn: sqlite3.Connection = None,
 
             if feed_url:
 
-                conn.execute("UPDATE sources SET feed_url = ? WHERE id = ?", (feed_url, sid))
+                conn.execute("UPDATE sources SET feed_url = ? WHERE id = ? AND feed_url = ''", (feed_url, sid))
 
         if own:
 
@@ -1156,7 +1156,7 @@ def touch_source(source_id: str, success: bool, error: str = "",
 
                 + (", last_new_article = ?" if new_article else "") + " WHERE id = ?",
 
-                ((ts, ts, "") + ((ts,) if new_article else ()) + (source_id,)))
+                ((ts, ts, (error or "")[:500]) + ((ts,) if new_article else ()) + (source_id,)))
 
         else:
 

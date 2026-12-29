@@ -1,7 +1,7 @@
 // Country Threat Landscape (CTL) & Industry Intelligence Dossiers.
 // Local-first country & industry workspaces consolidating MANTIS local stores.
 (function () {
-    const { escapeHtml: esc, icon, formatDate, safeUrl, stateHtml, getJson, showProgress } = window.MantisUtils;
+    const { escapeHtml: esc, icon, formatDate, safeUrl, stateHtml, getJson, showProgress, flag, country } = window.MantisUtils;
     const $ = id => document.getElementById(id);
     const number = value => Number(value || 0).toLocaleString();
     const plural = (n, word) => `${number(n)} ${word}${Number(n) === 1 ? '' : 's'}`;
@@ -62,16 +62,6 @@
 
     const defang = val => String(val || '').replace(/^https?:\/\//i, m => m.replace(/http/i, 'hxxp')).replace(/\./g, '[.]');
 
-    const flagFont = document.createElement('canvas').getContext('2d');
-    if (flagFont) flagFont.font = '24px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
-    function flagEmblem(code, large = false) {
-        const cc = String(code || '').toUpperCase();
-        if (!/^[A-Z]{2}$/.test(cc)) return '';
-        const flag = String.fromCodePoint(...[...cc].map(letter => 0x1f1e6 + letter.charCodeAt(0) - 65));
-        if (!flagFont || flagFont.measureText(flag).width >= [...flag].reduce((sum, glyph) => sum + flagFont.measureText(glyph).width, 0)) return '';
-        return `<span class="ctl-flag-emblem${large ? ' lg' : ''}" aria-hidden="true">${flag}</span>`;
-    }
-
     const labelValue = value => String(value || '').replaceAll('_', ' ').replace(/^./, letter => letter.toUpperCase());
 
     function industryIcon(name) {
@@ -103,33 +93,27 @@
         writeList(PREF_FAVS, [...state.favorites]);
     }
 
+    /** One line with availability, records and last sync. The table and the explanations of the sources open on request. */
     function renderExpandableCoverage(coverage, caveat, generatedAt) {
-        const list = coverage || [];
-        const avail = list.filter(c => c.status === 'available' || c.status === 'zero_in_window').length;
-        const stale = list.filter(c => c.status === 'stale').length;
-        const unsynced = list.filter(c => c.status === 'not_synced' || c.status === 'unavailable').length;
-        const optIn = list.filter(c => c.status === 'not_configured').length;
+        const list = coverage || [], of = (...states) => list.filter(c => states.includes(c.status)).length, counted = c => ['available', 'zero_in_window', 'stale'].includes(c.status);
+        const available = of('available', 'zero_in_window'), stale = of('stale'), missing = of('not_synced', 'unavailable');
+        const newest = list.map(c => c.last_updated).filter(v => !Number.isNaN(Date.parse(v))).sort((x, y) => Date.parse(x) - Date.parse(y)).pop();
+        const tone = c => c.status === 'stale' ? ' is-warn' : ['available', 'zero_in_window'].includes(c.status) ? '' : ' hd-muted';
+        const about = list.map(c => [c.label, [c.note, c.restricted ? 'Sharing restrictions apply.' : ''].filter(Boolean).join(' ')]).filter(([, text]) => text);
         return `<details class="ctl-cov-box">
             <summary class="ctl-cov-summary">
-                <span class="ctl-cov-summary-left">
-                    ${icon('chevron_right', 'ctl-cov-chevron')}
-                    <strong>Intelligence Coverage</strong>
-                    <span class="ctl-cov-pill ok">${avail} available</span>
-                    ${stale ? `<span class="ctl-cov-pill warn">${stale} stale</span>` : ''}
-                    ${unsynced ? `<span class="ctl-cov-pill neutral">${unsynced} not synced or unavailable</span>` : ''}
-                    ${optIn ? `<span class="ctl-cov-pill neutral">${optIn} optional</span>` : ''}
-                </span>
-                <span class="hd-muted">Aggregated ${esc(formatDate(generatedAt) || generatedAt || 'locally')}</span>
+                ${icon('chevron_right', 'ctl-cov-chevron')}<strong>Intelligence Coverage</strong>
+                <span>${available} of ${plural(list.length, 'source')} available</span>
+                ${stale ? `<span class="is-warn">${stale} stale</span>` : ''}${missing ? `<span class="hd-muted">${missing} without data</span>` : ''}
+                <span>${plural(list.filter(counted).reduce((sum, c) => sum + Number(c.count || 0), 0), 'record')}</span>
+                <span class="hd-muted">Last sync ${esc(newest ? formatDate(newest) : 'not recorded')}</span>
             </summary>
-            <div class="ctl-cov-panel" tabindex="0" role="region" aria-label="Intelligence source coverage">
-                <p class="ctl-cov-disclaimer">${esc(caveat || 'Counts reflect available local sources.')}</p>
-                <ul class="ctl-source-list">${list.map(c => `<li>
-                    <strong>${esc(c.label)}</strong>
-                    <span class="hd-muted">${esc(COV_LABELS[c.status] || labelValue(c.status))}
-                    ${['available', 'zero_in_window', 'stale'].includes(c.status) ? `<span class="ctl-source-meta">${plural(c.count || 0, 'record')}</span>` : ''}
-                    ${c.last_updated ? `<time class="ctl-source-meta hd-mono">${esc(formatDate(c.last_updated) || c.last_updated)}</time>` : ''}</span>
-                    <p>${esc([c.note, c.restricted ? 'Sharing restrictions apply.' : ''].filter(Boolean).join(' '))}</p>
-                </li>`).join('')}</ul>
+            <div class="ctl-cov-panel">
+                <div class="hd-table-wrap" tabindex="0" role="region" aria-label="Intelligence sources"><table class="hd-table ctl-cov-table"><thead><tr><th>Source</th><th>Availability</th><th class="ctl-num">Records</th><th>Last sync</th></tr></thead><tbody>${list.map(c => `<tr>
+                    <td>${esc(c.label)}</td><td class="${tone(c).trim()}">${esc(COV_LABELS[c.status] || labelValue(c.status))}</td><td class="ctl-num">${counted(c) ? number(c.count) : '–'}</td><td>${esc(c.last_updated ? formatDate(c.last_updated) || c.last_updated : '–')}</td></tr>`).join('')}</tbody></table></div>
+                <details class="ctl-cov-about"><summary>${icon('chevron_right', 'ctl-cov-chevron')}About these sources</summary>
+                    <p>${esc(caveat || 'Counts reflect available local sources.')} Put together ${esc(formatDate(generatedAt) || 'locally')}.</p>
+                    <dl>${about.map(([label, text]) => `<div><dt>${esc(label)}</dt><dd>${esc(text)}</dd></div>`).join('')}</dl></details>
             </div>
         </details>`;
     }
@@ -140,18 +124,18 @@
         pane.dataset.ready = '1';
         pane.innerHTML = `
             <div class="ctl-workspace">
-                <header class="page-header ctl-top-header">
+                <header class="page-header">
                     <div class="page-header-main">
                         <div class="page-header-title-row">${icon('public', 'page-header-icon')}<h1 class="page-header-title">Country Threat Landscape</h1></div>
                         <p class="page-header-description">Local-first country &amp; industry intelligence dossiers across MANTIS datasets.</p>
                     </div>
-                    <div class="page-header-actions">
-                        <div class="ctl-primary-tabs" role="tablist" aria-label="Intelligence workspace">
-                            <button type="button" class="ctl-primary-tab" role="tab" data-ir-view="country" aria-selected="true">${icon('public')}<span>Countries</span></button>
-                            <button type="button" class="ctl-primary-tab" role="tab" data-ir-view="industry" aria-selected="false">${icon('domain')}<span>Industries</span></button>
-                        </div>
-                    </div>
                 </header>
+                <div class="tabs-row">
+                    <div class="mantis-tabs ctl-primary-tabs" role="tablist" aria-label="Intelligence workspace">
+                        <button type="button" class="ctl-primary-tab" role="tab" data-ir-view="country" aria-selected="true">${icon('public')}<span>Countries</span></button>
+                        <button type="button" class="ctl-primary-tab" role="tab" data-ir-view="industry" aria-selected="false">${icon('domain')}<span>Industries</span></button>
+                    </div>
+                </div>
 
                 <div id="ir-error" class="hd-alert error" role="alert" hidden></div>
 
@@ -201,7 +185,7 @@
                             <label class="ctl-search">${icon('search')}<input type="search" id="ir-search" placeholder="Search industries…" aria-label="Search industries" autocomplete="off"></label>
                             <select id="ir-sort" class="ctl-select" aria-label="Order"><option value="articles">Sort: Most articles</option><option value="name">Sort: Industry name</option></select>
                             <select id="ir-period" class="ctl-select" aria-label="Period"><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option></select>
-                            <div class="df-segmented" role="group" aria-label="Industry layout">
+                            <div class="mantis-tabs df-segmented" role="group" aria-label="Industry layout">
                                 <button type="button" class="df-seg-btn ${state.indLayout === 'catalog' ? 'active' : ''}" data-ir-layout="catalog" aria-pressed="${String(state.indLayout === 'catalog')}">${icon('grid_view')}<span>Catalog</span></button>
                                 <button type="button" class="df-seg-btn ${state.indLayout === 'table' ? 'active' : ''}" data-ir-layout="table" aria-pressed="${String(state.indLayout === 'table')}">${icon('list')}<span>Table</span></button>
                             </div>
@@ -363,8 +347,8 @@
         if (!box) return;
         const d = state.ctlIndex;
         const nameByCode = new Map(((d && d.all_countries) || []).map(c => [c.code, c.name]));
-        const favChips = [...state.favorites].map(code => `<button type="button" class="ctl-pin-chip" data-ctl-open="${esc(code)}">${icon('star')} ${esc(nameByCode.get(code) || code)} <span class="hd-mono">${esc(code)}</span></button>`);
-        const recChips = state.recent.filter(r => !state.favorites.has(r.code)).slice(0, 4).map(r => `<button type="button" class="ctl-pin-chip" data-ctl-open="${esc(r.code)}">${icon('history')} ${esc(r.name)} <span class="hd-mono">${esc(r.code)}</span></button>`);
+        const favChips = [...state.favorites].map(code => `<button type="button" class="ctl-pin-chip" data-ctl-open="${esc(code)}">${icon('star')} ${country(nameByCode.get(code) || code, code)} <span class="hd-mono">${esc(code)}</span></button>`);
+        const recChips = state.recent.filter(r => !state.favorites.has(r.code)).slice(0, 4).map(r => `<button type="button" class="ctl-pin-chip" data-ctl-open="${esc(r.code)}">${icon('history')} ${country(r.name, r.code)} <span class="hd-mono">${esc(r.code)}</span></button>`);
         if (!favChips.length && !recChips.length) {
             box.hidden = true;
             return;
@@ -428,8 +412,8 @@
                 const fav = state.favorites.has(r.code);
                 return `<tr class="ctl-click-row" data-ctl-open="${esc(r.code)}">
                     <td><button type="button" class="ctl-fav-btn ${fav ? 'is-fav' : ''}" data-ctl-fav="${esc(r.code)}" aria-label="${fav ? 'Unpin' : 'Pin'} ${esc(r.name)}" title="${fav ? 'Unpin country' : 'Pin country'}">${icon(fav ? 'star' : 'star_border')}</button></td>
-                    <td><button type="button" class="ctl-country-cell ctl-dossier-link" data-ctl-open="${esc(r.code)}">${flagEmblem(r.code)}<strong>${esc(r.name)}</strong><span class="hd-mono hd-muted">${esc(r.code)}</span></button></td>
-                    <td class="hd-muted">${esc(r.region || '?')}</td>
+                    <td><button type="button" class="ctl-country-cell ctl-dossier-link" data-ctl-open="${esc(r.code)}"><strong>${country(r.name, r.code)}</strong><span class="hd-mono hd-muted">${esc(r.code)}</span></button></td>
+                    <td class="hd-muted">${esc(r.region || '–')}</td>
                     ${Object.keys(laneFields).map(field => `<td class="ctl-num">${metric(r, field)}</td>`).join('')}
                 </tr>`;
             }).join('')}</tbody>
@@ -640,7 +624,7 @@
             <div class="ctl-dossier-header">
                 <div class="ctl-dossier-id">
                     <button type="button" class="sigma-btn-secondary hd-small" data-ctl-back="1">${icon('arrow_back')} Countries</button>
-                    ${flagEmblem(d.country_code, true)}
+                    ${flag(d.country_code, true)}
                     <div>
                         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                             <h2>${esc(d.country_name)}</h2>
@@ -676,7 +660,7 @@
             </div>
 
             <div class="ctl-shell">
-                <div class="ctl-lane-tabs" role="group" aria-label="Dossier sections">
+                <div class="mantis-tabs ctl-lane-tabs" role="group" aria-label="Dossier sections">
                     <button type="button" class="ctl-lane-tab ${state.activeLane === 'overview' ? 'active' : ''}" data-ctl-lane="overview" aria-pressed="${state.activeLane === 'overview'}">${icon('info')} Overview</button>
                     <button type="button" class="ctl-lane-tab ${state.activeLane === 'victimology' ? 'active' : ''}" data-ctl-lane="victimology" aria-pressed="${state.activeLane === 'victimology'}">${icon('shield')} Victimology &amp; Incidents</button>
                     <button type="button" class="ctl-lane-tab ${state.activeLane === 'actors' ? 'active' : ''}" data-ctl-lane="actors" aria-pressed="${state.activeLane === 'actors'}">${icon('groups')} Threat Actors &amp; Campaigns</button>
@@ -885,7 +869,7 @@
             <div class="ctl-dossier-header">
                 <div class="ctl-dossier-id">
                     <button type="button" class="sigma-btn-secondary hd-small" data-ir-back="1">${icon('arrow_back')} Industries</button>
-                    <span class="ctl-flag-emblem lg">${icon(industryIcon(d.name))}</span>
+                    <span class="ctl-ind-emblem">${icon(industryIcon(d.name))}</span>
                     <div>
                         <h2>${esc(d.name)}</h2>
                         <div class="ctl-dossier-meta"><span>Industry Intelligence Dossier</span><span>·</span><span>${esc(periodLbl)}</span><span>·</span><span>Article volume ≠ attack count</span></div>
@@ -898,7 +882,7 @@
                 <div class="ctl-metric-card"><span class="ctl-metric-label">Latest Article</span><strong class="ctl-metric-val" style="font-size:1.05rem;">${esc(formatDate(d.latest) || '—')}</strong><span class="ctl-metric-sub">Most recent publication date</span></div>
             </div>
             <div class="ctl-shell">
-                <div class="ctl-lane-tabs" role="group" aria-label="Dossier sections">
+                <div class="mantis-tabs ctl-lane-tabs" role="group" aria-label="Dossier sections">
                     <button type="button" class="ctl-lane-tab" data-ir-dtab="overview">${icon('info')} Overview</button>
                     <button type="button" class="ctl-lane-tab" data-ir-dtab="research">${icon('article')} Threat Research <span class="ctl-lane-count">${number((d.articles || []).length)}</span></button>
                     <button type="button" class="ctl-lane-tab" data-ir-dtab="countries">${icon('public')} Countries <span class="ctl-lane-count">${number((d.countries || []).length)}</span></button>
@@ -977,7 +961,7 @@
                 <p class="hd-muted" style="margin:0 0 10px;font-size:.76rem;">Countries referenced in articles tagged with ${esc(d.name)}. Mention in an article does not establish targeting or victimhood.</p>
                 ${countries.length ? `<div class="hd-table-wrap"><table class="hd-table"><thead><tr><th>Country</th><th class="ctl-num">Articles</th><th style="text-align:right;">Country Dossier</th></tr></thead><tbody>${countries.map(c => {
                     const cc = c.code || codeByName.get(String(c.name || '').toLowerCase()) || '';
-                    return `<tr><td><strong>${esc(c.name)}</strong>${cc ? ` <span class="ctl-iso-badge">${esc(cc)}</span>` : ''}</td><td class="ctl-num">${number(c.articles)}</td><td style="text-align:right;">${cc ? `<button type="button" class="sigma-btn-secondary hd-small" data-ctl-open="${esc(cc)}">Open country profile</button>` : '<span class="hd-muted">—</span>'}</td></tr>`;
+                    return `<tr><td><strong>${country(c.name, cc)}</strong>${cc ? ` <span class="ctl-iso-badge">${esc(cc)}</span>` : ''}</td><td class="ctl-num">${number(c.articles)}</td><td style="text-align:right;">${cc ? `<button type="button" class="sigma-btn-secondary hd-small" data-ctl-open="${esc(cc)}">Open country profile</button>` : '<span class="hd-muted">—</span>'}</td></tr>`;
                 }).join('')}</tbody></table></div>` : '<p class="hd-muted">No countries referenced in these articles.</p>'}
             `;
         } else if (state.indTab === 'related') {

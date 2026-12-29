@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sqlite3
 from collections import defaultdict
@@ -391,6 +390,8 @@ def extract_workspace_indicators(workspace_dir: Path, sample_info: Dict[str, Any
             seen_configs.add(val)
             dedup_configs.append(cfg)
     indicators["config_artifacts"] = dedup_configs
+    # A last part of 0 is a network address or, far more often, a version number such as Chrome/131.0.0.0.
+    indicators["ips"] = {ip for ip in indicators["ips"] if not ip.endswith(".0")}
     return indicators
 
 
@@ -484,7 +485,8 @@ def query_reputation_feeds(indicators: Dict[str, Any], data_dir: Optional[Path] 
     try:
         conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
         cur = conn.cursor()
-        tip_configured = bool(os.environ.get("TIP_API_KEY", "").strip())
+        import feed_intel
+        kaspersky = feed_intel.kaspersky_sources()  # only what the token of this installation may read
         for ind_type, val in targets[:80]:
             cur.execute(
                 """
@@ -492,10 +494,10 @@ def query_reputation_feeds(indicators: Dict[str, Any], data_dir: Optional[Path] 
                 FROM feed_indicators
                 WHERE indicator_type=? AND normalized_value=?
                   AND source IN (SELECT id FROM feed_sources WHERE enabled = 1)
-                  AND (source NOT GLOB 'kaspersky_*' OR ?)
+                  AND (source NOT GLOB 'kaspersky_*' OR source IN (SELECT value FROM json_each(?)))
                 LIMIT 5
                 """,
-                (ind_type, val, tip_configured),
+                (ind_type, val, json.dumps(sorted(kaspersky))),
             )
             for row in cur.fetchall():
                 meta = {}
@@ -643,6 +645,35 @@ def query_cti_articles(indicators: Dict[str, Any], data_dir: Optional[Path] = No
     return matches
 
 
+GENERIC_STOP_WORDS = {
+    "agent", "client", "server", "system", "service", "windows", "microsoft",
+    "google", "apple", "linux", "test", "demo", "setup", "update", "patch",
+    "runner", "sample", "helper", "loader", "builder", "cleaner", "token",
+    "password", "payload", "module", "string", "beacon", "session", "config",
+    "global", "local", "default", "common", "generic", "unknown", "standard",
+    "public", "private", "shared", "native", "kernel", "driver", "memory",
+    "process", "thread", "handle", "object", "socket", "packet", "buffer",
+    "stream", "crypto", "cipher", "random", "format", "parser", "engine",
+    "plugin", "script", "binary", "target", "master", "worker", "bridge",
+    "portal", "matrix", "vector", "shadow", "phantom", "shield", "hunter",
+    "watcher", "monitor", "scanner", "tracker", "collector", "manager",
+    "control", "console", "runtime", "library", "wrapper", "package",
+    "archive", "install", "upgrade", "restore", "backup", "export", "import",
+    "report", "status", "result", "output", "device", "network", "domain",
+    "address", "account", "profile", "message", "request", "response",
+    "command", "execute", "channel", "context", "desktop", "explorer",
+    "utility", "toolbox", "toolkit", "global\\", "mutex", "event", "mutexes",
+}
+
+# Matches of a general word, or of the file name, in an article. They are reading suggestions and not evidence.
+WEAK_ARTICLE_MATCHES = {"string_search", "keyword"}
+
+
+def is_direct_article(match: Dict[str, Any]) -> bool:
+    """True if the article names an indicator of the sample itself, such as its hash or a domain."""
+    return bool(match.get("matched_value")) and match.get("matched_type") not in WEAK_ARTICLE_MATCHES
+
+
 def query_misp_actors_and_malware(text_corpus: List[str], data_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
     """Scan MISP threat-actor and malware galaxies for matches against extracted terms and titles."""
     data_dir = data_dir or _find_data_dir()
@@ -665,25 +696,6 @@ def query_misp_actors_and_malware(text_corpus: List[str], data_dir: Optional[Pat
         ("backdoor", misp_dir / "backdoor.json"),
         ("stealer", misp_dir / "stealer.json"),
     ]
-    GENERIC_STOP_WORDS = {
-        "agent", "client", "server", "system", "service", "windows", "microsoft",
-        "google", "apple", "linux", "test", "demo", "setup", "update", "patch",
-        "runner", "sample", "helper", "loader", "builder", "cleaner", "token",
-        "password", "payload", "module", "string", "beacon", "session", "config",
-        "global", "local", "default", "common", "generic", "unknown", "standard",
-        "public", "private", "shared", "native", "kernel", "driver", "memory",
-        "process", "thread", "handle", "object", "socket", "packet", "buffer",
-        "stream", "crypto", "cipher", "random", "format", "parser", "engine",
-        "plugin", "script", "binary", "target", "master", "worker", "bridge",
-        "portal", "matrix", "vector", "shadow", "phantom", "shield", "hunter",
-        "watcher", "monitor", "scanner", "tracker", "collector", "manager",
-        "control", "console", "runtime", "library", "wrapper", "package",
-        "archive", "install", "upgrade", "restore", "backup", "export", "import",
-        "report", "status", "result", "output", "device", "network", "domain",
-        "address", "account", "profile", "message", "request", "response",
-        "command", "execute", "channel", "context", "desktop", "explorer",
-        "utility", "toolbox", "toolkit", "global\\", "mutex", "event", "mutexes",
-    }
     ACTOR_GALAXIES = {"threat_actor", "microsoft_activity_group", "tidal_group"}
     # Build per-element lowercase sets to detect whether a match occurs in multiple independent artifacts
     corpus_items = [str(c or "").lower() for c in text_corpus if c]
@@ -794,7 +806,7 @@ def query_all_threat_intelligence(
 
     # Build corpus for galaxy and keyword queries
     corpus = [sample_name]
-    for a in results["article_matches"]:
+    for a in filter(is_direct_article, results["article_matches"]):  # other articles would add names that have nothing to do with the sample
         corpus.append(a.get("title", ""))
         corpus.append(a.get("excerpt", ""))
     for u in indicators.get("unique_strings", []): corpus.append(u)
@@ -831,15 +843,17 @@ def query_all_threat_intelligence(
     target_ips = list(indicators.get("ips", []))[:5]
     target_urls = list(indicators.get("urls", []))[:5]
 
-    abusech_key = os.environ.get("ABUSECH_API_KEY") or os.environ.get("ABUSECH_KEY", "")
-    vt_key = os.environ.get("VT_API_KEY") or os.environ.get("VIRUSTOTAL_API_KEY", "")
-    otx_key = os.environ.get("OTX_API_KEY") or os.environ.get("ALIENVAULT_KEY", "")
+    # Keys of the server. On a Team Server they work here only when the administrator shares them.
+    shared = iq.provider_server_key if iq else lambda *_: ""
+    abusech_key = shared("abusech", ("ABUSECH_API_KEY", "ABUSECH_KEY"))
+    vt_key = shared("vt", ("VT_API_KEY", "VIRUSTOTAL_API_KEY"))
+    otx_key = shared("otx", ("OTX_API_KEY", "ALIENVAULT_KEY"))
 
     def _safe_call(fn, *args):
         try:
             return fn(*args)
         except Exception as e:
-            return {"error": str(e)}
+            return {"error": f"The source did not answer ({type(e).__name__})."}  # the message can quote an address with a key
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=14) as executor:
         futures = {}
@@ -911,13 +925,13 @@ def query_all_threat_intelligence(
             # Commercial Sandboxes & Threat Intelligence (if keys configured)
             if vt_key and target_hash and hasattr(iq, "query_vt"):
                 futures["virustotal"] = executor.submit(_safe_call, iq.query_vt, target_hash, "hash", vt_key)
-            ha_key = os.environ.get("HA_API_KEY", "")
+            ha_key = shared("ha", ("HA_API_KEY",))
             if ha_key and target_hash and hasattr(iq, "query_hybrid_analysis"):
                 futures["hybrid_analysis"] = executor.submit(_safe_call, iq.query_hybrid_analysis, target_hash, ha_key)
-            triage_key = os.environ.get("TRIAGE_API_KEY", "")
+            triage_key = shared("triage", ("TRIAGE_API_KEY",))
             if triage_key and target_hash and hasattr(iq, "query_triage"):
                 futures["triage"] = executor.submit(_safe_call, iq.query_triage, f"hash:{target_hash}", triage_key)
-            tip_key = os.environ.get("TIP_API_KEY", "")
+            tip_key = shared("tip", iq.TIP_KEY_ENVS)
             if tip_key and target_hash and hasattr(iq, "query_tip"):
                 futures["tip"] = executor.submit(_safe_call, iq.query_tip, "hash", target_hash, tip_key)
 
@@ -1175,7 +1189,16 @@ def score_attribution(
     network_intel = network_intel or []
     ransomware_intel = ransomware_intel or []
     yara_matches = yara_matches or indicators.get("yara_matches", [])
-    """Score attribution hypotheses across the 6-category threat evidence guidelines."""
+    related_articles = article_matches
+    article_matches = [match for match in related_articles if is_direct_article(match)]
+    direct_text = " ".join(f"{a.get('title', '')} {a.get('excerpt', '')}" for a in article_matches).lower()
+
+    def corroborated(match: Dict[str, Any]) -> bool:
+        term = str(match.get("matched_term") or match.get("name") or "").lower().strip()
+        if not term or term in GENERIC_STOP_WORDS:
+            return False
+        return bool(match.get("corroborated")) or bool(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", direct_text))
+
     evidence_matrix = {
         "malware_code": {
             "score": "Absent",
@@ -1303,7 +1326,7 @@ def score_attribution(
     # Separate malware family matches from threat actor matches and distinguish corroborated vs weak string-only hits.
     actor_matches = [m for m in misp_matches if m.get("entity_class") == "threat_actor" or m.get("galaxy_type") in {"threat_actor", "microsoft_activity_group", "tidal_group"}]
     malware_matches = [m for m in misp_matches if m not in actor_matches]
-    corroborated_misp = [m for m in misp_matches if m.get("corroborated") or article_matches]
+    corroborated_misp = [m for m in misp_matches if corroborated(m)]
 
     ext_obs = []
     if article_matches:
@@ -1312,6 +1335,8 @@ def score_attribution(
         ext_obs.append(f"{len(corroborated_misp)} corroborated galaxy profiles matched ({', '.join(m['name'] for m in corroborated_misp[:3])})")
     elif misp_matches:
         ext_obs.append(f"{len(misp_matches)} uncorroborated text-only galaxy match(es) — insufficient for standalone attribution")
+    if len(related_articles) > len(article_matches):
+        ext_obs.append(f"{len(related_articles) - len(article_matches)} article(s) share only a general word or the file name with the sample. Not counted as evidence")
     if ext_obs:
         evidence_matrix["external_reporting"]["observations"] = ext_obs
         if article_matches and corroborated_misp:
@@ -1356,8 +1381,8 @@ def score_attribution(
         band = "Inconclusive / Uncorrelated"
 
     # Keep malware family identification distinct from threat actor attribution.
-    corroborated_actors = [m for m in actor_matches if m.get("corroborated") or article_matches]
-    corroborated_malware = [m for m in malware_matches if m.get("corroborated") or article_matches or has_yara]
+    corroborated_actors = [m for m in actor_matches if corroborated(m)]
+    corroborated_malware = [m for m in malware_matches if corroborated(m)]
 
     malware_family_hypothesis = "Unknown / Unclassified"
     if corroborated_malware:

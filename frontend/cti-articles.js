@@ -87,6 +87,7 @@
             const parts = [];
             if (data.last_collected) parts.push(`Library updated ${esc(formatDate(data.last_collected))}`);
             if (data.failed_sources) parts.push(`<button type="button" class="tgm-more" data-ctiview="sources">${plural(data.failed_sources, 'feed')} ${data.failed_sources === 1 ? 'needs' : 'need'} attention</button>`);
+            if (data.restricted_sources) parts.push(`<button type="button" class="tgm-more" data-ctiview="sources">${plural(data.restricted_sources, 'feed')} restricted by the publisher</button>`);
             health.innerHTML = parts.join(' · ');
         }
         const options = sourceOptions();
@@ -212,9 +213,10 @@
         modal.querySelector('h3').textContent = a.title || 'Untitled';
         modal.querySelector('.mantis-modal-box').setAttribute('aria-label', a.title || 'Article');
         const total = GROUPS.reduce((sum, [key]) => sum + (a.indicators?.[key] || []).filter(i => i.role !== 'reference').length, 0);
-        body.innerHTML = `<div class="sigma-nav-tabs ca-tabs" role="tablist">${[['overview', 'Overview'], ['indicators', `Indicators${total ? ` (${total})` : ''}`], ['structured', 'Structured Intelligence'], ['summary', 'AI Summary']].map(([key, label], i) =>
+        body.innerHTML = `<div class="mantis-tabs sigma-nav-tabs ca-tabs" role="tablist">${[['overview', 'Overview'], ['indicators', `Indicators${total ? ` (${total})` : ''}`], ['structured', 'Structured Intelligence'], ['summary', 'AI Summary']].map(([key, label], i) =>
             `<button type="button" role="tab" class="sigma-nav-tab ${i ? '' : 'active'}" aria-selected="${!i}" data-ca-tab="${key}">${label}</button>`).join('')}</div>
-            <section data-ca-pane="overview"><div class="ca-head">${thumb(a, 'ca-cover')}<dl class="hd-meta-list"><dt>Publisher</dt><dd>${publisher(a)}</dd>${a.author ? `<dt>Author</dt><dd>${esc(a.author)}</dd>` : ''}<dt>${a.date_known ? 'Published' : 'Collected'}</dt><dd>${esc(formatDate(a.published))}</dd>${countText({ ...a, ioc_count: total }) ? `<dt>Extracted</dt><dd>${plural(total, 'entry').replace('entrys', 'entries')}</dd>` : ''}</dl></div>
+            <section data-ca-pane="overview"><div class="ca-head">${a.has_image ? thumb(a, 'ca-cover') : a.publisher_domain ? thumb(a) : ''}<dl class="hd-meta-list"><dt>Publisher</dt><dd>${publisher(a)}</dd>${a.author ? `<dt>Author</dt><dd>${esc(a.author)}</dd>` : ''}<dt>${a.date_known ? 'Published' : 'Collected'}</dt><dd>${esc(formatDate(a.published))}</dd>${countText({ ...a, ioc_count: total }) ? `<dt>Extracted</dt><dd>${plural(total, 'entry').replace('entrys', 'entries')}</dd>` : ''}</dl></div>
+                ${a.content_state?.note ? `<div class="hd-alert ca-text-note" role="note">${icon('info')} <span>${esc(a.content_state.note)}</span></div>` : ''}
                 <div class="mantis-md ca-body" data-ai-source="cti_articles">${window.DOMPurify.sanitize(a.content_html || '') || `<p>${esc(a.excerpt || 'The article text is not stored. Open the original.')}</p>`}</div></section>
             <section data-ca-pane="indicators" hidden>${indicatorHtml(a)}</section>
             <section data-ca-pane="structured" hidden><div id="ca-structured-intel">${stateHtml('loading', 'Loading structured intelligence')}</div></section>
@@ -265,7 +267,11 @@
     }
 
     // ---- Sources ----
-    const STATUS = s => s.status === 'Active' ? 'valid' : /^(Error|Invalid)/.test(s.status) ? 'high' : /^(Temporary|Rate|Articles refused)/.test(s.status) ? 'medium' : 'status';
+    const STATUS = s => s.status === 'Active' ? 'valid' : /^(Error|Invalid)/.test(s.status) ? 'high' : /^(Temporary|Rate|Partial|No articles)/.test(s.status) ? 'medium' : 'status';
+    const statusHtml = s => {
+        const [name, reason = ''] = s.status === 'Duplicate feed' ? [s.status, 'Repeats another feed of the same site and is not polled'] : s.status === 'Skipped' ? [s.status, 'Podcasts and videos have no article text'] : s.status.split(' · ');
+        return `${badge(STATUS(s), name, reason || name)}${reason ? `<span class="hd-muted ca-status-reason">${esc(reason[0].toUpperCase() + reason.slice(1))}</span>` : ''}`;
+    };
     function renderSources(page = state.sourcePage) {
         state.sourcePage = page;
         const q = $('ca-source-search').value.trim().toLowerCase();
@@ -273,8 +279,8 @@
         const shown = rows.slice((page - 1) * 25, page * 25);
         $('ca-source-table').innerHTML = shown.length ? `<div class="hd-table-wrap"><table class="hd-table"><thead><tr><th>Source</th><th>Category</th><th class="hd-num">Articles</th><th>Last Collected</th><th>Status</th><th></th></tr></thead><tbody>${shown.map(s => `<tr>
             <td><strong class="hd-clip">${esc(s.label)}</strong><span class="hd-clip" title="${esc(s.feed_url || '')}">${esc(s.domain || '')}</span></td><td>${esc(s.display_category || '–')}</td><td class="hd-num">${number(s.article_count)}</td>
-            <td>${esc(formatDate(s.last_success) || 'Never')}</td><td>${badge(STATUS(s), s.status.split(' · ')[0], s.status === 'Duplicate feed' ? 'Repeats another feed of the same site and is not polled' : s.status)}</td>
-            <td><div class="sgm-row-actions"><button type="button" class="sigma-btn-secondary hd-small" data-ca="edit" data-id="${esc(s.id)}">Edit</button>${menuHtml(`<button type="button" data-ca="toggle" data-id="${esc(s.id)}">${icon(s.enabled ? 'pause' : 'play_arrow')} ${s.enabled ? 'Disable' : 'Enable'}</button><button type="button" class="danger" data-ca="delete" data-id="${esc(s.id)}">${icon('delete')} Delete source and articles</button>`)}</div></td></tr>`).join('')}</tbody></table></div>`
+            <td>${esc(formatDate(s.last_success) || 'Never')}</td><td>${statusHtml(s)}</td>
+            <td><div class="sgm-row-actions" data-admin-only><button type="button" class="sigma-btn-secondary hd-small" data-ca="edit" data-id="${esc(s.id)}">Edit</button>${menuHtml(`<button type="button" data-ca="toggle" data-id="${esc(s.id)}">${icon(s.enabled ? 'pause' : 'play_arrow')} ${s.enabled ? 'Disable' : 'Enable'}</button><button type="button" class="danger" data-ca="delete" data-id="${esc(s.id)}">${icon('delete')} Delete source and articles</button>`)}</div></td></tr>`).join('')}</tbody></table></div>`
             : stateHtml('search', 'No matching sources', 'Try another search.');
         window.renderPager($('ca-source-pager'), { page, pageSize: 25, total: rows.length, noun: 'sources', onGo: renderSources });
     }
@@ -315,7 +321,7 @@
         clearTimeout(state.syncTimer);
         const run = await getJson('/api/cti/sync-status').catch(() => ({}));
         $('ca-sync').disabled = Boolean(run.running);
-        $('ca-progress').hidden = !run.running;
+        $('ca-progress').hidden = !run.running || state.view === 'ktip';
         if (run.running) {
             state.syncing = true;
             showProgress($('ca-progress'), { percent: run.total ? run.done / run.total * 100 : null, label: 'Collecting articles', detail: run.source || 'Preparing the feeds', meta: run.total ? `${run.done} of ${run.total} feeds, ${plural(run.new || 0, 'new article')}` : '' });
@@ -333,7 +339,14 @@
         const articles = view === 'articles' || view === 'malware';
         $('ca-view-articles').hidden = !articles;
         $('ca-view-sources').hidden = view !== 'sources';
-        $('ktip-report-search').hidden = view !== 'ktip';
+        // The Kaspersky library loads on its own and never starts or waits for an article collection.
+        const library = view === 'ktip';
+        $('ktip-report-search').hidden = $('kr-refresh').hidden = !library;
+        const enterprise = view === 'enterprise';
+        $('enterprise-reports').hidden = !enterprise;
+        $('ca-sync').hidden = library || enterprise;
+        if (enterprise) { $('ca-progress').hidden = true; window.EnterpriseIntel.openReports(); }
+        if (library) { $('ca-progress').hidden = true; window.KtipReports.open(); }
         $('ca-sources').hidden = $('ca-category').hidden = view === 'malware';
         if (view === 'malware') $('ca-list').replaceChildren();
         if (articles) load(1); else if (view === 'sources') openSources();
@@ -367,9 +380,16 @@
         bind();
         $('cti-pane').style.display = 'block';
         pollSync();
+        if (state.view === 'ktip') return setView('ktip');
         try { await loadSources(); } catch { /* the article list reports the problem */ }
         setView(state.view);
     };
     window.ctiSetView = view => setView(view === 'recent' ? 'articles' : view);
     window.ctiOpenArticle = openArticle;
+    /** Opens the article list with a search, from any other module. */
+    window.openCtiArticlesSearch = query => {
+        if ($('ca-search')) $('ca-search').value = query || '';
+        state.view = 'articles';
+        document.querySelector('.nav-item[data-tab="cti"]')?.click();
+    };
 })();

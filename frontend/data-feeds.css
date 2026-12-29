@@ -21,10 +21,6 @@
 }
 
 /* Compact operational summary strip */
-.df-header {
-    margin-bottom: 14px;
-}
-
 .df-metrics {
     display: flex;
     flex-wrap: wrap;
@@ -110,11 +106,10 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    flex: 1 1 170px;
+    flex: 1 1 300px;
     min-width: 150px;
-    max-width: 240px;
     padding: 0 10px;
-    height: 34px;
+    height: var(--control-height);
     background: var(--df-surface-input);
     border: 1px solid var(--df-border);
     border-radius: 7px;
@@ -152,7 +147,7 @@
 }
 
 .df-select {
-    height: 34px;
+    height: var(--control-height);
     padding: 0 22px 0 8px;
     background: var(--df-surface-input);
     border: 1px solid var(--df-border);
@@ -176,7 +171,7 @@
 }
 
 .df-tool-btn {
-    height: 34px;
+    height: var(--control-height);
     padding: 0 10px;
     font-size: .78rem;
     display: inline-flex;
@@ -189,39 +184,6 @@
 }
 
 /* Segmented view toggle (Grouped / Flat) */
-.df-segmented {
-    display: inline-flex;
-    align-items: center;
-    background: var(--df-surface-input);
-    border: 1px solid var(--df-border);
-    border-radius: 7px;
-    padding: 2px;
-    gap: 2px;
-}
-
-.df-seg-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 28px;
-    padding: var(--tab-padding);
-    border: 0;
-    border-radius: var(--control-radius);
-    background: transparent;
-    color: var(--df-muted);
-    font: 500 .75rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
-    cursor: pointer;
-}
-
-.df-seg-btn .material-symbols-outlined {
-    font-size: 15px;
-}
-
-.df-seg-btn:hover {
-    color: var(--df-text);
-}
-
-.df-seg-btn.active { color: var(--accent); background: var(--accent-tint); }
 
 .df-group-actions {
     display: inline-flex;
@@ -985,33 +947,6 @@
 .df-drawer-quick-actions .material-symbols-outlined {
     font-size: 15px;
 }
-
-.df-drawer-tabs {
-    display: flex;
-    gap: 2px;
-    padding: 0 18px;
-    border-bottom: 1px solid var(--df-border);
-    background: #0d1420;
-    overflow-x: auto;
-}
-
-.df-drawer-tab {
-    background: transparent;
-    border: 0;
-    color: var(--df-muted);
-    padding: var(--tab-padding);
-    font: 600 .78rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
-    cursor: pointer;
-    white-space: nowrap;
-
-    border-radius: var(--control-radius);
-}
-
-.df-drawer-tab:hover {
-    color: var(--df-text);
-}
-
-.df-drawer-tab.active { color: var(--accent); background: var(--accent-tint); }
 
 .df-drawer-body {
     flex: 1;

@@ -211,6 +211,15 @@ def _extract_openapi_details(openapi: Dict[str, Any], path: str, method: str) ->
     }
 
 
+def every_route(router: Any):
+    """All routes, also those of included routers. Older versions of FastAPI copy them into the application, newer ones keep them in the router."""
+    for route in router.routes:
+        if inner := getattr(route, "original_router", None):
+            yield from every_route(inner)
+        else:
+            yield route
+
+
 def build_router(app_ref: FastAPI) -> APIRouter:
     router = APIRouter(tags=["API Catalog"])
 
@@ -222,7 +231,7 @@ def build_router(app_ref: FastAPI) -> APIRouter:
         category_counts: Dict[str, int] = {}
         method_counts: Dict[str, int] = {}
 
-        for route in app_ref.routes:
+        for route in every_route(app_ref):
             if not isinstance(route, APIRoute):
                 continue
             path = route.path or ""

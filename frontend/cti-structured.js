@@ -75,7 +75,7 @@
             const key = keyOf(row), open = state.open.has(key), relation = Boolean(row.relation_type);
             const [claim, meaning] = CLAIMS[row.claim_type] || [title(row.claim_type), ''];
             const main = relation ? `<strong>${esc(row.subject_label)}</strong> <span class="cte-verb">${esc(row.relation_label)}</span> <strong>${esc(row.object_label)}</strong>`
-                : `<strong class="${row.entity_type === 'indicator' ? 'hd-mono' : ''}">${esc(row.label)}</strong> <span class="hd-muted">${esc(TYPES[row.entity_type])}${row.role && row.entity_type !== 'indicator' ? `, ${esc(row.role)}` : ''}</span>`;
+                : `<strong class="${row.entity_type === 'indicator' ? 'hd-mono' : ''}">${row.entity_type === 'country' ? window.MantisUtils.country(row.label) : esc(row.label)}</strong> <span class="hd-muted">${esc(TYPES[row.entity_type])}${row.role && row.entity_type !== 'indicator' ? `, ${esc(row.role)}` : ''}</span>`;
             const facts = [`<span title="${esc(meaning)}">${esc(claim)}</span>`, row.activity_date && `<span>Activity ${esc(row.activity_date)}</span>`,
                 !relation && LINKABLE.includes(row.entity_type) && `<span class="${row.kb_match_status === 'ambiguous' ? 'cte-warn' : ''}">${esc(KB[row.kb_match_status] || '')}</span>`,
                 Object.keys(row.corrected || {}).length && '<span>Corrected</span>', row.problem_text && `<span class="cte-warn">${icon('warning')} ${esc(row.problem === 'not_permitted' ? 'Not permitted' : 'Not valid any more')}</span>`].filter(Boolean).join('');
@@ -153,7 +153,7 @@
             const open = chosen.filter(r => r.review_status !== 'approved'), approved = chosen.filter(r => r.review_status === 'approved');
             const why = open.length ? '' : chosen.length ? 'The selection has no record to approve.' : 'Select records first.';
             const problem = open.map(row => blocked(row)).find(text => text && !/Approve it first/.test(text)) || '';
-            return `<div class="cte-toolbar"><div class="ti-switch" role="group" aria-label="Filter by review status">${FILTERS.map(([key, label]) => {
+            return `<div class="cte-toolbar"><div class="mantis-tabs ti-switch" role="group" aria-label="Filter by review status">${FILTERS.map(([key, label]) => {
                 const n = key === 'all' ? rows.length : key === 'closed' ? rows.filter(r => ['rejected', 'revoked'].includes(r.review_status)).length : rows.filter(r => r.review_status === key).length;
                 return `<button type="button" class="${state.filter === key ? 'active' : ''}" aria-pressed="${state.filter === key}" data-cte-filter="${key}">${label} <small>${n}</small></button>`;
             }).join('')}</div>

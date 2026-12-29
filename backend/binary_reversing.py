@@ -104,6 +104,20 @@ def function_code(job_id, sample_index, address):
     return {"function": fn, "source": load(source), "assembly": load(assembly)}
 
 
+def managed_sources(job_id, sample_index=0):
+    """C# files that ILSpy wrote for a .NET sample: [(relative path, text)]. Generated project files are left out."""
+    _, _, path = _workspace(job_id, sample_index)
+    root, out = path / "src", []
+    for file in sorted(root.rglob("*.cs")) if root.is_dir() else ():
+        resolved = file.resolve()
+        if path not in resolved.parents or not resolved.is_file() or resolved.stat().st_size > _MAX_CODE or file.name in ("AssemblyInfo.cs", "GlobalUsings.cs"):
+            continue
+        out.append((file.relative_to(root).as_posix(), resolved.read_text(encoding="utf-8-sig", errors="replace")))
+        if len(out) >= 2000:
+            break
+    return out
+
+
 def save_note(job_id, sample_index, address, content, author):
     _, _, path = _workspace(job_id, sample_index)
     if not re.fullmatch(r"(?:0x)?[a-fA-F0-9]{1,20}", address):

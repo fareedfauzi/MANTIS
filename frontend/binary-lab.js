@@ -1,4229 +1,1158 @@
+/**
+ * Malware Analysis: New Analysis, Jobs and Engine Settings.
+ *
+ * The three views stay in the page, so selected files, unsaved settings and scroll positions survive a change of view.
+ * paint() writes HTML only when it changed: a running job is read every few seconds and must not move what somebody reads.
+ */
 (function () {
+    'use strict';
 
-    const state = {
+    const { icon, stateHtml, showProgress, menuHtml, markdown, formatDate, copyText, formatBytes, openModal } = window.MantisUtils;
+    const $ = id => document.getElementById(id);
+    const esc = value => escapeHtml(value == null ? '' : String(value));
+    const count = (n, word) => `${Number(n).toLocaleString()} ${word}${Number(n) === 1 ? '' : 's'}`;
+    const toast = (text, tone) => showNotification(text, tone);
 
-        loaded: false, status: {}, settings: {}, jobs: [], selectedJob: '', view: 'new',
+    const TABS = { overview: 'Overview', report: 'Analysis Report', technical: 'Technical Details', external: 'External Intelligence', agentic: 'Agentic Analysis', deliverables: 'Deliverables', logs: 'Execution Logs' };
+    const TECH = { functions: 'Functions', variables: 'Variables', strings: 'Strings', imports: 'Imports' };
+    const PAGE = 100;
 
-        jobTab: 'queue', // 'queue' | 'analysis' | 'functions' | 'variables' | 'ida-log' | 'reports' | 'events'
-
-        activeSampleIndex: 0, catalogs: {}, idaLogs: {},
-
-        analysisMode: 'html', analysisMarkdownCache: {},
-
-        fnFilter: '', fnScoreFilter: 'all',
-
-        varFilter: '', varKindFilter: 'all',
-
-        idaLogFilter: '', idaAutoScroll: true, idaFilterNoise: true,
-
-        poller: null, showArtifacts: false,
-
-        aiControllers: {}
-
-    };
-
-
+    const fresh = () => ({
+        loaded: false, status: {}, settings: {}, jobs: [], view: 'new',
+        starting: '',
+        job: '', sample: 0, tab: 'overview', tech: 'functions', open: false, back: null, jobFilter: '',
+        report: 'reader', text: '', kind: '', limit: PAGE, groups: new Set(), log: 'engine', follow: true, noise: true,
+        busy: '', engine: '', dirty: false, touched: false, pendingPath: '',
+    });
+    const state = fresh();
+    const cache = new Map();
+    const controllers = {};
+    let poller = null, polling = false, listRequest = 0;
 
     async function request(path, options = {}) {
-
         const response = await fetch(`${API_BASE}${path}`, options);
-
         const text = await response.text();
-
         let data = {};
-
         try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { detail: text }; }
-
-        if (!response.ok) throw new Error(data.detail || `Request failed (${response.status})`);
-
+        if (!response.ok) throw new Error(typeof data.detail === 'string' && data.detail ? data.detail : `Request failed (${response.status})`);
         return data;
+    }
+    const post = (path, body) => request(path, { method: 'POST', ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
+    const jobUrl = (id, rest = '') => `/api/binary-lab/jobs/${encodeURIComponent(id)}${rest}`;
+    const fileUrl = (id, path, download = false) => `${API_BASE}${jobUrl(id, `/artifacts/${path.split('/').map(encodeURIComponent).join('/')}`)}${download ? '?download=1' : ''}`;
 
+    function paint(el, html) {
+        if (!el || el.blHtml === html) return false;
+        el.innerHTML = html;
+        el.blHtml = html;
+        return true;
     }
 
+    const button = (label, glyph, act, { primary = false, data = '', off = '', small = true } = {}) =>
+        `<button type="button" class="${primary ? 'sigma-btn-primary' : 'sigma-btn-secondary'} ${small ? 'hd-small' : ''}" data-bl-act="${act}" ${data} ${off ? `disabled title="${esc(off)}"` : ''}>${glyph ? icon(glyph) : ''} ${esc(label)}</button>`;
+    const copyButton = (value, what) => `<button type="button" class="bl-icon-btn" data-bl-act="copy" data-value="${esc(value)}" data-what="${esc(what)}" title="Copy ${esc(what)}" aria-label="Copy ${esc(what)}">${icon('content_copy')}</button>`;
+    /** One word with a dot. Used for engines, samples, steps and sources. */
+    const stateWord = (tone, text) => `<span class="bl-state ${tone}">${esc(text)}</span>`;
+    const alertHtml = (tone, html, actions = '') => `<div class="hd-alert ${tone}">${icon(tone === 'error' ? 'error' : tone === 'ok' ? 'check_circle' : 'info')}<div>${html}${actions ? `<div class="bl-alert-actions">${actions}</div>` : ''}</div></div>`;
 
+    const sandboxKey = source => (localStorage.getItem(`ioc_${source}_key`) || '').trim();
+    /** The settings already say which engines exist. A separate status request would look for all tools a second time. */
+    function useSettings(settings) { state.settings = settings; state.status = { available: settings.engine_available, ida_available: settings.ida_available, ghidra_available: settings.ghidra_available }; }
+    /** The server checks both again. */
+    const isAdmin = () => { const user = window.MantisAuth?.getUser?.(); return !user || window.MantisAuth.isAdmin(); };
 
-    const esc = (value) => escapeHtml(value == null ? '' : String(value));
-
-    const fmtBytes = (value) => {
-
-        let size = Number(value || 0);
-
-        for (const unit of ['B', 'KB', 'MB', 'GB']) {
-
-            if (size < 1024 || unit === 'GB') return `${size.toFixed(unit === 'B' ? 0 : 1)} ${unit}`;
-
-            size /= 1024;
-
-        }
-
-        return `${size.toFixed(1)} GB`;
-
-    };
-
-    const checked = (value) => value ? 'checked' : '';
-
-    const field = (id, label, value, type = 'text', extra = '') => `
-
-        <label class="bl-field"><span>${esc(label)}</span><input id="${id}" type="${type}" value="${esc(value)}" ${extra}></label>`;
-
-    const toggle = (id, label, value, hint = '', disabled = false) => `
-
-        <label class="bl-toggle${disabled ? ' disabled' : ''}"><input id="${id}" type="checkbox" ${checked(value)} ${disabled ? 'disabled' : ''}><span class="bl-switch" aria-hidden="true"><i></i></span><span class="bl-toggle-copy"><strong>${esc(label)}</strong>${hint ? `<small>${esc(hint)}</small>` : ''}</span></label>`;
-
-    const ACTIVE = ['queued', 'running', 'cancelling'];
-    const isActive = job => ACTIVE.includes(job?.status);
-    /** The server checks this again. */
-    const canDelete = () => { const user = window.MantisAuth?.getUser?.(); return !user || window.MantisAuth.isAdmin(); };
-    /** Loaded functions and logs belong to one sample of one job. */
-    const slot = (jobId, index = state.activeSampleIndex || 0) => `${jobId}:${index}`;
-    const ofSample = (reports, sample, job) => {
-        const samples = job.samples || [];
-        const index = samples.indexOf(sample);
-        return reports.filter(report => report.sample_index === index
-            ? report.sample_sha256 === sample.sha256
-            : report.sample_index == null && samples.length === 1);
-    };
-    /** Chooses the sample that a tab shows. */
-    const samplePicker = job => (job.samples || []).length < 2 ? '' : `<label class="bl-field bl-sample-picker"><span>Sample</span><select id="bl-sample-picker">${job.samples.map((x, i) => `<option value="${i}" ${i === (state.activeSampleIndex || 0) ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>`;
-
-    const sandboxKey = (source) => (localStorage.getItem(`ioc_${source}_key`) || '').trim();
-
-
-
+    // ---- Page ----
     function shell() {
-
-        const pane = document.getElementById('binary-lab-pane');
-
+        const pane = $('binary-lab-pane');
         if (!pane) return;
-
-        pane.innerHTML = `
-
-            <div class="bl-shell">
-
-                <header class="page-header">
-                    <div class="page-header-main">
-                        <div class="page-header-title-row">
-                            <span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="binary-lab" aria-hidden="true">memory</span>
-                            <h1 class="page-header-title">Malware Analysis</h1>
-                        </div>
-                        <p class="page-header-description">Analyze a binary and produce an evidence-backed malware analysis report.</p>
-                    </div>
-                    <div class="page-header-actions"></div>
-
-                    <div class="bl-status" id="bl-engine-status"></div></div>
-                </header>
-
-                <nav class="bl-tabs">
-
-                    <button data-bl-view="new"><span class="material-symbols-outlined" aria-hidden="true">add</span> New Analysis</button>
-
-                    <button data-bl-view="jobs"><span class="material-symbols-outlined" aria-hidden="true">checklist</span> Jobs <span id="bl-job-count"></span></button>
-
-                    <button data-bl-view="settings"><span class="material-symbols-outlined" aria-hidden="true">tune</span> Engine Settings</button>
-
-                </nav>
-
-                <main id="bl-content"></main>
-
-            </div>`;
-
-        pane.querySelectorAll('[data-bl-view]').forEach(button => button.addEventListener('click', () => {
-
-            state.view = button.dataset.blView;
-
-            state.showArtifacts = false;
-
-            render();
-
-            if (state.view === 'jobs') {
-
-                refreshJobs();
-
-            }
-
-        }));
-
-    }
-
-
-
-    function renderStatus() {
-
-        const target = document.getElementById('bl-engine-status');
-
-        if (!target) return;
-
-        const disasm = (state.settings.disassembler || 'ida').toLowerCase();
-
-        target.innerHTML = `
-
-            <div class="bl-status-strip">
-
-                <span class="bl-diag-badge ${state.status.available ? 'diag-ok' : 'diag-bad'}" title="Binary Analysis Engine status">
-
-                    <span class="bl-live-dot"></span>
-
-                    <span>Engine ${state.status.available ? 'Ready' : 'Offline'}</span>
-
-                </span>
-
-                <button type="button" class="bl-diag-engine ${state.status.ida_available ? 'engine-ready' : 'engine-cfg'}" data-bl-status-settings title="IDA Pro Headless Decompiler">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">deployed_code</span>
-
-                    <span>IDA Pro ${state.status.ida_available ? 'Ready' : 'Configure'}</span>
-
-                </button>
-
-                <button type="button" class="bl-diag-engine ${state.status.ghidra_available ? 'engine-ready' : 'engine-cfg'}" data-bl-status-settings title="Ghidra Headless Decompiler">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">shield</span>
-
-                    <span>Ghidra ${state.status.ghidra_available ? 'Ready' : 'Configure'}</span>
-
-                </button>
-
-                <span class="bl-diag-meta" title="Active Backend">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">bolt</span> Disasm: <strong>${esc(disasm.toUpperCase())}</strong>
-
-                </span>
-
-                <span class="bl-diag-meta" title="Supported Architectures">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">memory</span> Native + .NET
-
-                </span>
-
-            </div>`;
-
-        target.querySelectorAll('[data-bl-status-settings]').forEach(button => button.addEventListener('click', () => {
-
-            state.view = 'settings';
-
-            state.showArtifacts = false;
-
-            render();
-
-        }));
-
-    }
-
-
-
-    function optionGrid(prefix = 'bl-run') {
-
-        const s = state.settings;
-
-        return `<div class="bl-option-grid">
-
-            ${toggle(`${prefix}-rename-functions`, 'Rename functions', s.rename_functions, 'LLM-assisted function naming')}
-
-            ${toggle(`${prefix}-rename-address`, 'Include addresses', s.rename_functions_with_address, 'Append original address to names')}
-
-            ${toggle(`${prefix}-rename-variables`, 'Rename variables', s.rename_variables, 'Recover meaningful local names')}
-
-            ${toggle(`${prefix}-workspace`, 'Export AI workspace', s.generate_workspace, 'Code, disassembly, catalogs, AGENTS.md')}
-
-            ${toggle(`${prefix}-analyze`, 'Analyze workspace', s.analyze_workspace, 'Generate autonomous technical report')}
-
-            ${toggle(`${prefix}-autonomous`, 'In-database investigation', s.autonomous_investigation, 'Agent-guided IDA investigation')}
-
-            ${toggle(`${prefix}-attribution`, 'Threat attribution lookup (external OSINT)', s.threat_attribution_lookup, 'Queries local CTI/MISP/YARA plus live external OSINT (ORKL, Abuse.ch, SANS, RIPE). Outbound hashes/IOCs leave this host.')}
-
-            ${toggle(`${prefix}-recursive`, 'Recursive discovery', s.recursive, 'Scan supported files below directories')}
-
-            ${toggle(`${prefix}-cache`, 'Rename cache', s.use_rename_cache, 'Reuse cross-sample naming consensus')}
-
-        </div>
-        <div id="${prefix}-api-workspace-warn" class="bl-api-workspace-warning">
-            <span class="material-symbols-outlined" aria-hidden="true">warning</span>
-            <div>
-                <strong>Workspace Analysis with API Provider:</strong> You have selected an API provider. API models analyze aggregated decompilation catalogs and code context up to token limits, but <em>cannot</em> autonomously roam local directories or execute terminal commands like a CLI agent (e.g. Antigravity CLI or Claude Code). For full interactive agentic file inspection, select a CLI provider or run your CLI agent directly inside the generated <code>AI Workspace/</code> directory.
-            </div>
-        </div>`;
-
-    }
-
-
-
-    function runOverrides(prefix = 'bl-run') {
-
-        const triageKey = sandboxKey('triage');
-        const vtKey = sandboxKey('vt');
-        const triageEnabled = !!triageKey && !!document.getElementById('bl-sandbox-triage')?.checked;
-        const vtEnabled = !!vtKey && !!document.getElementById('bl-sandbox-vt')?.checked;
-        const tipKey = sandboxKey('tip');
-        const tipSandboxEnabled = !!tipKey && !!document.getElementById('bl-sandbox-ktip')?.checked;
-        const tipSimilarityEnabled = !!tipKey && !!document.getElementById('bl-similarity-ktip')?.checked;
-
-        return {
-
-            sandbox: {
-                triage_enabled: triageEnabled,
-                vt_enabled: vtEnabled,
-                vt_mode: document.getElementById('bl-sandbox-vt-mode')?.value || 'lookup',
-                triage_key: triageEnabled ? triageKey : '',
-                vt_key: vtEnabled ? vtKey : '',
-                ktip_sandbox_enabled: tipSandboxEnabled,
-                ktip_sandbox_key: tipSandboxEnabled ? tipKey : '',
-                ktip_similarity_enabled: tipSimilarityEnabled,
-                ktip_similarity_key: tipSimilarityEnabled ? tipKey : ''
-            },
-            disassembler: document.getElementById(`${prefix}-disassembler`)?.value || state.settings.disassembler || 'ida',
-
-            rename_functions: !!document.getElementById(`${prefix}-rename-functions`)?.checked,
-
-            rename_functions_with_address: !!document.getElementById(`${prefix}-rename-address`)?.checked,
-
-            rename_variables: !!document.getElementById(`${prefix}-rename-variables`)?.checked,
-
-            generate_workspace: !!document.getElementById(`${prefix}-workspace`)?.checked,
-
-            analyze_workspace: !!document.getElementById(`${prefix}-analyze`)?.checked,
-
-            autonomous_investigation: !!document.getElementById(`${prefix}-autonomous`)?.checked,
-
-            threat_attribution_lookup: !!document.getElementById(`${prefix}-attribution`)?.checked,
-
-            recursive: !!document.getElementById(`${prefix}-recursive`)?.checked,
-
-            use_rename_cache: !!document.getElementById(`${prefix}-cache`)?.checked,
-
-            dotnet_mode: document.getElementById(`${prefix}-dotnet`)?.value || document.getElementById('bl-run-dotnet')?.value || state.settings.dotnet_mode || 'decompile',
-
-            ...(state.aiControllers[prefix] ? state.aiControllers[prefix].getPayload() : { use_mantis_ai: Boolean(state.settings.use_mantis_ai) }),
-
-        };
-
-    }
-
-
-
-    function renderAiProviderSection(prefix, isSettingsView = false) {
-        const isRun = (prefix === 'bl-run');
-        const cardHead = isRun ? `
-            <div class="bl-card-head">
-                <div class="bl-card-title">
-                    <span class="bl-step">05</span>
-                    <div>
-                        <h2>AI Provider Override</h2>
-                        <p>Uses MANTIS AI Settings by default. Expand only to override for this run.</p>
-                    </div>
-                </div>
-                <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
-            </div>
-        ` : `
-            <div class="bl-card-head">
-                <div>
-                    <h2>AI Provider &amp; Intelligence</h2>
-                    <p>Inherit MANTIS AI settings or manage an independent encrypted Binary Lab provider profile.</p>
-                </div>
-                <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
-            </div>
-        `;
-
-        return `
-            <section class="bl-card bl-card-wide bl-ai-card">
-                ${cardHead}
-                <div id="${prefix}-ai-provider-mount"></div>
-            </section>
-        `;
-    }
-
-
-
-    function renderNew() {
-
-        const triageAvailable = !!sandboxKey('triage');
-        const vtAvailable = !!sandboxKey('vt');
-        const tipAvailable = !!sandboxKey('tip');
-        const missingKey = source => window.MantisApiKeysUI.keyState(source, { browserOnly: true }).text;
-        const idaOk = !!state.status.ida_available;
-        const ghidraOk = !!state.status.ghidra_available;
-        let activeDisasm = state.settings.disassembler || 'ida';
-
-        if (idaOk && ghidraOk) {
-            // Both configured: allow user to choose, default is IDA Pro
-            if (activeDisasm !== 'ghidra') activeDisasm = 'ida';
-        } else if (idaOk && !ghidraOk) {
-            activeDisasm = 'ida';
-        } else if (!idaOk && ghidraOk) {
-            activeDisasm = 'ghidra';
-        } else {
-            activeDisasm = '';
-        }
-
-        const disasmReady = (idaOk || ghidraOk);
-        const idaActive = (activeDisasm === 'ida');
-        const ghidraActive = (activeDisasm === 'ghidra');
-
-        const idaCardHtml = `
-            <div class="bl-disasm-card ${idaActive ? 'active' : ''} ${idaOk ? '' : 'disabled'}" data-disasm="ida" role="button" tabindex="${idaOk ? '0' : '-1'}" title="${idaOk ? 'Select IDA Pro as disassembler' : 'IDA Pro is not configured in Settings'}">
-                <div class="bl-disasm-radio">
-                    <span class="material-symbols-outlined" aria-hidden="true">${idaActive ? 'radio_button_checked' : 'fiber_manual_record'}</span>
-                </div>
-                <div class="bl-disasm-icon bl-disasm-icon-ida">
-                    <span class="material-symbols-outlined" aria-hidden="true">deployed_code</span>
-                </div>
-                <div class="bl-disasm-info">
-                    <div class="bl-disasm-title-row">
-                        <strong>IDA Pro (Headless)</strong>
-                        <span class="bl-status-pill ${idaOk ? 'ready' : 'warn'}">
-                            <span class="material-symbols-outlined" aria-hidden="true">${idaOk ? 'check_circle' : 'error'}</span> ${idaOk ? 'Ready' : 'Not configured'}
-                        </span>
-                    </div>
-                    <p class="bl-disasm-desc">Hex-Rays decompilation, in-database LLM function/variable renaming, and interactive multi-turn agent investigation.</p>
-                    <div class="bl-disasm-features">
-                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> In-Database Renaming</span>
-                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> Variable Recovery</span>
-                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> Live Agent Turns</span>
-                    </div>
-                </div>
-            </div>
-        `;
-
-        const ghidraCardHtml = `
-            <div class="bl-disasm-card ${ghidraActive ? 'active' : ''} ${ghidraOk ? '' : 'disabled'}" data-disasm="ghidra" role="button" tabindex="${ghidraOk ? '0' : '-1'}" title="${ghidraOk ? 'Select Ghidra as disassembler' : 'Ghidra is not configured in Settings'}">
-                <div class="bl-disasm-radio">
-                    <span class="material-symbols-outlined" aria-hidden="true">${ghidraActive ? 'radio_button_checked' : 'fiber_manual_record'}</span>
-                </div>
-                <div class="bl-disasm-icon bl-disasm-icon-ghidra">
-                    <span class="material-symbols-outlined" aria-hidden="true">shield</span>
-                </div>
-                <div class="bl-disasm-info">
-                    <div class="bl-disasm-title-row">
-                        <strong>Ghidra (Headless)</strong>
-                        <span class="bl-status-pill ${ghidraOk ? 'ready' : 'warn'}">
-                            <span class="material-symbols-outlined" aria-hidden="true">${ghidraOk ? 'check_circle' : 'error'}</span> ${ghidraOk ? 'Ready' : 'Not configured'}
-                        </span>
-                    </div>
-                    <p class="bl-disasm-desc">Automated headless analysis, DecompInterface C decompilation, and native Ghidra Project export (.gpr/.rep).</p>
-                    <div class="bl-disasm-features">
-                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> Headless Auto-Analysis</span>
-                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> C Source Decompile</span>
-                        <span><span class="material-symbols-outlined" aria-hidden="true">check</span> Ghidra Project (.gpr)</span>
-                    </div>
-                </div>
-            </div>
-        `;
-
-        return `<div class="bl-grid">
-
-            <section class="bl-card bl-card-wide">
-
-                <div class="bl-card-head"><div class="bl-card-title"><span class="bl-step">01</span><div><h2>Choose input</h2><p>Upload samples or point MANTIS at a host-accessible path.</p></div></div><span class="material-symbols-outlined" aria-hidden="true">verified_user</span></div>
-
-                <div class="bl-source-grid">
-
-                    <label class="bl-drop" id="bl-drop-zone"><input id="bl-files" type="file" multiple><span class="bl-source-icon"><span class="material-symbols-outlined" aria-hidden="true">cloud_upload</span></span><strong>Drop binaries here</strong><span>PE, ELF, Mach-O, IDB/I64, Ghidra GZF/GPR, or managed .NET</span><span class="bl-file-action">Browse files</span><small id="bl-file-summary">No files selected</small></label>
-
-                    <label class="bl-field bl-archive-password"><span>ZIP password (optional)</span><input id="bl-archive-password" type="text" autocomplete="off" spellcheck="false" placeholder="infected and other common passwords are tried"></label>
-
-                    <div class="bl-path">
-
-                        <div class="bl-path-header">
-
-                            <span class="bl-source-icon"><span class="material-symbols-outlined" aria-hidden="true">rule_folder</span></span>
-
-                            <div class="bl-path-copy">
-
-                                <strong>Analyze a local path</strong>
-
-                                <span>File or directory accessible from the MANTIS host</span>
-
-                            </div>
-
-                        </div>
-
-                        <div class="bl-path-field">
-
-                            <span>Host path</span>
-
-                            <div class="bl-input-browse">
-
-                                <input id="bl-path" placeholder="C:\\Samples or /opt/samples">
-
-                                <button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-path" title="Browse for directory"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Browse</button>
-
-                            </div>
-
-                        </div>
-
-                    </div>
-
-                </div>
-
-            </section>
-
-            <section class="bl-card bl-card-wide">
-
-                <div class="bl-card-head"><div class="bl-card-title"><span class="bl-step">02</span><div><h2>Disassembler Backend</h2><p>Select the reverse engineering engine to disassemble and decompile native binaries.</p></div></div><span class="material-symbols-outlined" aria-hidden="true">memory</span></div>
-
-                <input type="hidden" id="bl-run-disassembler" value="${activeDisasm}">
-
-                <div class="bl-disasm-grid">
-                    ${idaCardHtml}
-                    ${ghidraCardHtml}
-                </div>
-
-                ${!disasmReady ? '<div class="bl-field-warn-text" style="margin-top: 10px;"><span class="material-symbols-outlined" aria-hidden="true">info</span> Neither IDA Pro nor Ghidra is configured — native PE/ELF/Mach-O disassembly requires configuring an engine in Settings. Managed <strong>.NET assemblies</strong> remain supported via the built-in .NET pipeline.</div>' : ''}
-
-            </section>
-
-            <section class="bl-card bl-card-wide">
-
-                <div class="bl-card-head"><div class="bl-card-title"><span class="bl-step">03</span><div><h2>Analysis Configuration</h2><p>Standardized workflow: disassemble/decompile, export workspace, and generate an evidence-backed malware analysis report.</p></div></div><span class="material-symbols-outlined" aria-hidden="true">schema</span></div>
-
-                <div class="bl-config-summary">
-                    <span class="bl-cfg-pill"><span class="material-symbols-outlined" aria-hidden="true">check_circle</span> Local disassembly &amp; workspace</span>
-                    <span class="bl-cfg-pill"><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> AI: ${state.settings.use_mantis_ai !== false ? 'MANTIS AI Settings' : esc(state.settings.provider || 'Custom')}</span>
-                    <span class="bl-cfg-pill"><span class="material-symbols-outlined" aria-hidden="true">lock</span> External sandboxes: Opt-in only</span>
-                </div>
-
-                <details class="bl-disclosure">
-                    <summary><span class="material-symbols-outlined" aria-hidden="true">tune</span> Advanced Pipeline Options <small>(engine-specific renaming, attribution OSINT, recursive scan)</small></summary>
-                    <div class="bl-disclosure-body">${optionGrid()}</div>
-                </details>
-
-                <details class="bl-disclosure">
-                    <summary><span class="material-symbols-outlined" aria-hidden="true">science</span> External Intelligence &amp; Sandboxes <small>(opt-in · hash lookup or sample upload)</small></summary>
-                    <div class="bl-disclosure-body">
-                        <div class="bl-form-grid">
-                            ${toggle('bl-sandbox-triage', 'Submit to Triage (Sample upload)', false, triageAvailable ? 'Uploads each sample to the Triage public cloud using your configured API key.' : missingKey('triage'), !triageAvailable)}
-                            ${toggle('bl-sandbox-vt', 'VirusTotal (Hash lookup or upload)', false, vtAvailable ? 'Default: SHA-256 hash-only lookup. File upload is explicitly opt-in below.' : missingKey('vt'), !vtAvailable)}
-                            ${toggle('bl-sandbox-ktip', 'Kaspersky Sandbox (Sample upload · AI-withheld)', false, tipAvailable ? 'Uploads sample to Kaspersky Sandbox. Output is excluded from AI reports.' : missingKey('tip'), !tipAvailable)}
-                            ${toggle('bl-similarity-ktip', 'Kaspersky Similarity (Sample upload · AI-withheld)', false, tipAvailable ? 'Uploads sample to Kaspersky Similarity. Output is excluded from AI reports.' : missingKey('tip'), !tipAvailable)}
-                        </div>
-                        <label class="bl-field" style="margin-top:10px"><span>VirusTotal mode</span><select id="bl-sandbox-vt-mode" disabled><option value="lookup">Hash-only lookup (SHA-256 — sample does not leave host)</option><option value="submit">Upload sample file for analysis (shared with VT community)</option></select></label>
-                        <p class="bl-field-warn-text bl-sandbox-notice">Data boundary: local disassembly stays on this host. Enabling Triage, Kaspersky, or VirusTotal Submit uploads the sample file externally. Confirm authorization before enabling.</p>
-                    </div>
-                </details>
-
-                <details class="bl-disclosure">
-                    <summary><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> AI Provider Override <small>(default: inherits MANTIS AI Settings)</small></summary>
-                    <div class="bl-disclosure-body">${renderAiProviderSection('bl-run')}</div>
-                </details>
-
-            </section>
-
-            <section class="bl-card bl-card-wide bl-actions"><div class="bl-ready"><span class="bl-ready-dot"></span><div><strong>${disasmReady ? 'Ready to analyze' : 'Ready for .NET analysis'}</strong><span id="bl-start-note">${disasmReady ? 'Choose a binary upload or local path to start a persistent analysis job.' : 'Managed .NET assemblies can run now. Configure IDA Pro or Ghidra in Settings for native binaries.'}</span></div></div><button id="bl-start" class="btn-primary bl-start"><span class="material-symbols-outlined" aria-hidden="true">play_arrow</span> Start Analysis</button></section>
-
-        </div>`;
-
-    }
-
-
-
-    function statusClass(status) {
-
-        return ['complete', 'success'].includes(status) ? 'ok' : status === 'skipped' ? 'warn' : ['failed', 'error'].includes(status) ? 'bad' : ['cancelled', 'cancelling', 'interrupted'].includes(status) ? 'warn' : 'run';
-
-    }
-
-
-
-
-
-    function normalizeStageId(stage) {
-
-        const s = String(stage || '').toLowerCase().trim();
-
-        if (!s) return '';
-
-        if (s.includes('complete') || s.includes('success')) return 'complete';
-
-        if (s.includes('fail') || s.includes('error')) return 'failed';
-
-        if (s.includes('cancel')) return 'cancelled';
-
-        if (s.includes('interrupt')) return 'interrupted';
-
-        if (s.includes('queue')) return 'queued';
-
-        if (s.includes('disasm') || s.includes('opening in ida') || s.includes('scanning') || s.includes('ghidra') || s.includes('decompil') || s.includes('init')) return 'disasm';
-
-        if (s.includes('exporting') || s.includes('workspace written') || (s.includes('workspace') && !s.includes('analyz'))) return 'workspace';
-
-        if (s.includes('renam') || s.includes('functions') || s.includes('variables')) return 'renaming';
-
-        if (s.includes('investigat') || s.includes('analyz')) return 'investigation';
-
-        if (s.includes('attribut')) return 'attribution';
-
-        if (s.includes('report') || s.includes('deliverable') || s.includes('save') || s.includes('saving')) return 'reports';
-
-        return s;
-
-    }
-
-
-
-    function stageMeta(stage) {
-
-        const norm = normalizeStageId(stage);
-
-        const map = {
-
-            init: { label: 'Initializing Engine', icon: 'settings', color: '#60a5fa', desc: 'Preparing runtime environment' },
-
-            disasm: { label: 'Disassembling & Decompiling', icon: 'memory', color: '#38bdf8', desc: 'Running headless IDA Pro / Ghidra analysis' },
-
-            dotnet: { label: 'Decompiling .NET Assemblies', icon: 'deployed_code', color: '#818cf8', desc: 'Running ILSpy export & CIL decompilation' },
-
-            workspace: { label: 'Exporting AI Workspace', icon: 'archive', color: '#fbbf24', desc: 'Building context catalogs, source trees & AGENTS.md' },
-
-            renaming: { label: 'AI Semantic Renaming', icon: 'auto_awesome', color: '#a78bfa', desc: 'LLM recovery of sub_* and local variable names' },
-
-            investigation: { label: 'Autonomous In-Database AI Investigation', icon: 'smart_toy', color: '#f59e0b', desc: 'Multi-turn agent navigating IDA disassembly' },
-
-            attribution: { label: 'Threat Attribution OSINT', icon: 'security', color: '#ec4899', desc: 'Querying threat framework and IOC intelligence' },
-
-            reports: { label: 'Compiling Reports & Deliverables', icon: 'verified_user', color: '#34d399', desc: 'Building publication-grade HTML & PDF reports' },
-
-            complete: { label: 'Analysis Complete', icon: 'check_circle', color: '#4ade80', desc: 'All analysis stages finished successfully' },
-
-            failed: { label: 'Analysis Failed', icon: 'cancel', color: '#f87171', desc: 'Pipeline encountered an error' },
-
-            cancelled: { label: 'Cancelled', icon: 'block', color: '#94a3b8', desc: 'Job execution stopped by user' },
-
-            interrupted: { label: 'Interrupted', icon: 'warning', color: '#fb923c', desc: 'Job was interrupted; resume is available' },
-
-            running: { label: 'Running Pipeline', icon: 'progress_activity', color: '#fbbf24', desc: 'Executing analysis pipeline' },
-
-            queued: { label: 'Queued', icon: 'schedule', color: '#94a3b8', desc: 'Waiting in engine queue' }
-
-        };
-
-        return map[norm] || map[String(stage || '').toLowerCase()] || { label: stage || 'Running', icon: 'play_arrow', color: '#fbbf24', desc: stage || 'Processing' };
-
-    }
-
-
-
-    function renderStageStepper(job) {
-
-        const stages = [
-
-            { id: 'disasm', label: 'Disassembly' },
-
-            { id: 'workspace', label: 'AI Workspace' },
-
-            { id: 'renaming', label: 'AI Renaming' },
-
-            { id: 'investigation', label: 'AI Analysis' },
-
-            { id: 'attribution', label: 'Attribution' },
-
-            { id: 'reports', label: 'Deliverables' }
-
-        ];
-
-        const isComplete = ['complete', 'success'].includes(job.status);
-
-        const stageOrder = ['disasm', 'workspace', 'renaming', 'investigation', 'attribution', 'reports', 'complete'];
-
-        const curStageId = normalizeStageId(job.current_stage || job.status);
-
-        const curIdx = isComplete ? 99 : stageOrder.indexOf(curStageId);
-
-
-
-        return stages.map((st, i) => {
-
-            const thisIdx = stageOrder.indexOf(st.id);
-
-            const isDone = isComplete || (curIdx > thisIdx);
-
-            const isActive = !isComplete && (curStageId === st.id || (curIdx === -1 && i === 0 && job.status === 'running'));
-
-            const cls = isDone ? 'done' : (isActive ? 'active' : '');
-
-            return `<div class="bl-step-item ${cls}">
-
-                <span class="bl-step-num">${isDone ? '<span class="material-symbols-outlined" aria-hidden="true">check</span>' : (i + 1)}</span>
-
-                <span>${st.label}</span>
-
-                ${i < stages.length - 1 ? '<span class="material-symbols-outlined bl-step-arrow" aria-hidden="true">chevron_right</span>' : ''}
-
-            </div>`;
-
-        }).join('');
-
-    }
-
-    function jobCard(job) {
-
-        const summary = job.summary || {};
-
-        const sm = stageMeta(job.current_stage || job.status);
-
-        const pills = [];
-
-        pills.push(`<span class="bl-stage-pill ${statusClass(job.status)}"><span class="material-symbols-outlined${sm.icon === 'progress_activity' ? ' ms-spin' : ''}" aria-hidden="true">${sm.icon}</span> ${esc(sm.label)}</span>`);
-
-        if (job.has_html_report) {
-
-            pills.push('<span class="bl-pill-report"><span class="material-symbols-outlined" aria-hidden="true">code</span> HTML</span>');
-
-        }
-
-        if (job.has_attribution_report) {
-
-            pills.push('<span class="bl-pill-attr"><span class="material-symbols-outlined" aria-hidden="true">security</span> Attrib</span>');
-
-        }
-
-        return `<article class="bl-job ${state.selectedJob === job.job_id ? 'selected' : ''}" data-job-id="${esc(job.job_id)}">
-
-            <div><span class="bl-state ${statusClass(job.status)}">${esc(job.status)}</span><strong>${esc(job.job_id)}</strong><small>${esc(job.created_at)}</small></div>
-
-            <div class="bl-job-meta">
-
-                <span>${job.samples?.length || 0} sample${job.samples?.length === 1 ? '' : 's'}</span>
-
-                <span>${summary.succeeded || 0} complete</span>
-
-            </div>
-
-            <div class="bl-job-meta" style="margin-top: 5px; flex-wrap: wrap; gap: 4px;">
-
-                ${pills.join(' ')}
-
-            </div>
-
-        </article>`;
-
-    }
-
-
-
-    function renderJobs() {
-
-        const selected = state.jobs.find(job => job.job_id === state.selectedJob);
-
-        const emptyListHtml = `
-            <div class="bl-jobs-empty-list">
-                <div class="bl-empty-list-icon"><span class="material-symbols-outlined" aria-hidden="true">history</span></div>
-                <div class="bl-empty-list-title">No Analysis Jobs in Queue</div>
-                <div class="bl-empty-list-desc">Run persistent reverse engineering jobs on PE, ELF, DLL, or .NET binaries.</div>
-                <button type="button" class="btn-primary bl-empty-start-btn" data-bl-switch="new">
-                    <span class="material-symbols-outlined" aria-hidden="true">add</span> Submit First Binary
-                </button>
-            </div>
-        `;
-
-        const zeroStateDetailHtml = `
-            <div class="bl-zero-state">
-                <div class="bl-zero-header">
-                    <div class="bl-zero-icon"><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span></div>
-                    <div class="bl-zero-title-wrap">
-                        <h2>AI-Augmented Binary Reverse Engineering</h2>
-                        <p>MANTIS integrates headless binary disassemblers with LLM intelligence to de-obfuscate unknown binaries, recover meaningful function symbols, and generate automated CTI investigation briefs.</p>
-                    </div>
-                </div>
-
-                <div class="bl-zero-pillars">
-                    <div class="bl-pillar-card">
-                        <div class="bl-pillar-icon"><span class="material-symbols-outlined" aria-hidden="true">code</span></div>
-                        <h3>Headless Decompilation</h3>
-                        <p>Automated static analysis using <strong>IDA Pro</strong> (Hex-Rays) or <strong>Ghidra</strong> (DecompInterface) to produce high-level C pseudocode.</p>
-                        <ul class="bl-pillar-list">
-                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Hex-Rays / Ghidra C decompilation</li>
-                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> .NET ILSpy C# reconstruction</li>
-                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Exportable IDB / Ghidra project (.gpr)</li>
-                        </ul>
-                    </div>
-
-                    <div class="bl-pillar-card">
-                        <div class="bl-pillar-icon"><span class="material-symbols-outlined" aria-hidden="true">psychology</span></div>
-                        <h3>Semantic De-Obfuscation</h3>
-                        <p>Leverages LLMs to infer the semantic role of cryptic subroutines and local stack variables.</p>
-                        <ul class="bl-pillar-list">
-                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> In-Database symbol renaming</li>
-                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Meaningful variable recovery</li>
-                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Cross-sample naming consensus</li>
-                        </ul>
-                    </div>
-
-                    <div class="bl-pillar-card">
-                        <div class="bl-pillar-icon"><span class="material-symbols-outlined" aria-hidden="true">security</span></div>
-                        <h3>Autonomous CTI Briefs</h3>
-                        <p>Generates self-contained <code>AI Workspace/</code> folders with structured catalogs and full attribution intelligence.</p>
-                        <ul class="bl-pillar-list">
-                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Malware family &amp; actor attribution</li>
-                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Interactive HTML &amp; Markdown reports</li>
-                            <li><span class="material-symbols-outlined" aria-hidden="true">check</span> AGENTS.md for autonomous agents</li>
-                        </ul>
-                    </div>
-                </div>
-
-                <div class="bl-zero-actions">
-                    <button type="button" class="btn-primary bl-cta-btn" data-bl-switch="new">
-                        <span class="material-symbols-outlined" aria-hidden="true">add</span> Submit Binary for Analysis
-                    </button>
-                    <button type="button" class="btn-secondary bl-settings-btn" data-bl-switch="settings">
-                        <span class="material-symbols-outlined" aria-hidden="true">tune</span> Engine &amp; Disassembler Settings
-                    </button>
-                </div>
-            </div>
-        `;
-
-        const jobCardsHtml = state.jobs.length > 0
-            ? state.jobs.map(jobCard).join('')
-            : emptyListHtml;
-
-        const detailHtml = selected
-            ? renderJobDetail(selected)
-            : zeroStateDetailHtml;
-
-        return `
-            <div class="bl-jobs-layout">
-                <section class="bl-card bl-job-list">
-                    <div class="bl-card-head">
-                        <div>
-                            <h2>Analysis Jobs</h2>
-                            <p>Persistent queue &amp; run history (${state.jobs.length})</p>
-                        </div>
-                        <button id="bl-refresh" class="btn-secondary" title="Refresh jobs">
-                            <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
-                        </button>
-                    </div>
-                    <div class="bl-job-cards-container">${jobCardsHtml}</div>
-                </section>
-                <section class="bl-card bl-job-detail">${detailHtml}</section>
-            </div>
-        `;
-
-    }
-
-
-
-    function renderJobDetail(job) {
-
-        const events = (job.events || []).slice(-100).reverse();
-
-        const reports = job.reports || [];
-
-        const sm = stageMeta(job.current_stage || job.status);
-
-        const progress = job.progress || null;
-
-        const selectedSample = (job.samples || [])[state.activeSampleIndex || 0];
-        const catalog = state.catalogs[slot(job.job_id)];
-        const counts = {
-            ...selectedSample?.counts,
-            ...(catalog && { functions: catalog.functions?.length, function_variables: catalog.variables?.length }),
-        };
-
-
-
-        // Progress bar HTML
-
-        let progressHtml = '';
-
-        if (progress && progress.total) {
-
-            progressHtml = `<div class="bl-progress-wrap">${MantisUtils.progressHtml({
-                percent: Number(progress.percent) || 100 * (progress.current || 0) / progress.total,
-                state: ({ complete: 'completed', completed: 'completed', failed: 'failed', cancelled: 'cancelled' })[job.status],
-                label: progress.message || job.stage_message || sm.desc, detail: `${progress.current || 0} of ${progress.total}`,
-            })}</div>`;
-        } else if (['running', 'queued'].includes(job.status)) {
-            progressHtml = `<div class="bl-progress-wrap">${MantisUtils.progressHtml({ label: job.stage_message || sm.desc })}</div>`;
-
-        }
-
-
-
-        // Active tab content
-
-        let tabContent = '';
-
-        if (state.jobTab === 'queue') {
-
-            tabContent = renderTabQueue(job, reports);
-
-        } else if (state.jobTab === 'sandbox') {
-            tabContent = renderSandbox(job);
-        } else if (state.jobTab === 'analysis') {
-
-            tabContent = renderTabAnalysis(job, reports);
-
-        } else if (state.jobTab === 'functions') {
-
-            tabContent = renderTabFunctions(job);
-
-        } else if (state.jobTab === 'variables') {
-
-            tabContent = renderTabVariables(job);
-
-        } else if (state.jobTab === 'ida-log') {
-
-            tabContent = renderTabIdaLog(job);
-
-        } else if (state.jobTab === 'reports') {
-
-            tabContent = renderTabReports(job, reports);
-
-        } else {
-
-            tabContent = renderTabEvents(events);
-
-        }
-
-
-
-        const primarySample = (job.samples || [])[0] || {};
-
-        const primarySampleName = primarySample.name || job.job_id;
-
-        const createdDate = job.created_at ? new Date(job.created_at).toLocaleString() : '';
-
-
-
-        return `<div class="bl-job-header-card">
-
-                <div class="bl-job-header-main">
-
-                    <div class="bl-job-title-stack">
-
-                        <div class="bl-job-eyebrow">
-
-                            <span class="bl-job-badge-tag"><span class="material-symbols-outlined" aria-hidden="true">science</span> ANALYSIS JOB</span>
-
-                            <span class="bl-job-id-mono">${esc(job.job_id)}</span>
-
-                            <button type="button" class="bl-btn-icon-copy" title="Copy Job ID" onclick="navigator.clipboard.writeText('${esc(job.job_id)}'); showNotification('Copied Job ID');">
-
-                                <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
-
-                            </button>
-
-                        </div>
-
-                        <h2 class="bl-job-headline">${esc(primarySampleName)}</h2>
-
-                        <div class="bl-job-meta-row">
-
-                            ${createdDate ? `<span><span class="material-symbols-outlined" aria-hidden="true">schedule</span> ${esc(createdDate)}</span><span class="bl-dot-sep">·</span>` : ''}
-
-                            <span><span class="material-symbols-outlined" aria-hidden="true">memory</span> ${esc((job.settings?.disassembler || 'IDA').toUpperCase())} Decompiler</span>
-
-                            <span class="bl-dot-sep">·</span>
-
-                            <span><span class="material-symbols-outlined" aria-hidden="true">layers</span> ${job.samples?.length || 1} Target Sample${(job.samples?.length || 1) > 1 ? 's' : ''}</span>
-
-                            <span class="bl-dot-sep">·</span>
-
-                            <span title="${esc(job.output_root)}"><span class="material-symbols-outlined" aria-hidden="true">folder</span> <code>output/${esc(job.job_id)}</code></span>
-
-                        </div>
-
-                    </div>
-
-                    <div class="bl-job-status-group">
-
-                        <span class="bl-state ${statusClass(job.status)}">${esc(job.status.toUpperCase())}</span>
-
-                    </div>
-
-                </div>
-
-            </div>
-
-
-
-            <!-- Stage Card & Stepper Banner -->
-
-            <section class="bl-stage-card">
-
-                <div class="bl-stage-main">
-
-                    <div class="bl-stage-indicator">
-
-                        <span class="bl-stage-icon" style="background: ${sm.color}22; color: ${sm.color}; border: 1px solid ${sm.color}55;">
-
-                            <span class="material-symbols-outlined${sm.icon === 'progress_activity' ? ' ms-spin' : ''}" aria-hidden="true">${sm.icon}</span>
-
-                        </span>
-
-                        <div class="bl-stage-copy">
-
-                            <div class="bl-stage-title-row">
-
-                                <span class="bl-stage-kicker">CURRENT STAGE</span>
-
-                                <span class="bl-stage-badge" style="background: ${sm.color}22; color: ${sm.color}; border: 1px solid ${sm.color}44;">${esc(sm.label)}</span>
-
-                            </div>
-
-                            <strong class="bl-stage-text">${esc(job.stage_message || sm.desc)}</strong>
-
-                        </div>
-
-                    </div>
-
-                    ${progressHtml}
-
-                </div>
-
-                <div class="bl-stepper">
-
-                    ${renderStageStepper(job)}
-
-                </div>
-
-            </section>
-
-
-
-            <div class="bl-toolbar">
-
-                ${isActive(job) ? `<button id="bl-cancel" class="btn-secondary" ${job.status === 'cancelling' ? 'disabled' : ''}><span class="material-symbols-outlined" aria-hidden="true">stop</span> ${job.status === 'cancelling' ? 'Stopping' : 'Stop'}</button>` : ''}
-
-                ${['failed', 'cancelled', 'interrupted'].includes(job.status) ? '<button id="bl-resume" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">fast_forward</span> Resume</button>' : ''}
-
-                <button id="bl-artifacts" class="btn-secondary ${state.showArtifacts ? 'active' : ''}"><span class="material-symbols-outlined" aria-hidden="true">${state.showArtifacts ? 'folder_off' : 'folder_open'}</span> ${state.showArtifacts ? 'Hide Files' : 'All Files'}</button>
-
-                ${!['queued', 'running', 'cancelling'].includes(job.status) ? `<a class="btn-secondary" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/download" target="_blank" rel="noopener"><span class="material-symbols-outlined" aria-hidden="true">folder_zip</span> Download ZIP</a>` : ''}
-
-                ${!isActive(job) && canDelete() ? '<button id="bl-delete" class="btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete</button>' : ''}
-
-            </div>
-
-
-
-            <!-- Navigation Tabs -->
-
-            <nav class="bl-detail-tabs">
-
-                <button type="button" class="bl-job-tab-btn ${state.jobTab === 'queue' ? 'active' : ''}" data-bl-job-tab="queue">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">layers</span> Overview <span class="bl-tab-pill">${job.samples?.length || 0}</span>
-
-                </button>
-
-                <button type="button" class="bl-job-tab-btn ${state.jobTab === 'analysis' ? 'active' : ''}" data-bl-job-tab="analysis">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">psychology</span> Analysis Report ${reports.some(r => r.is_html) ? '<span class="bl-tab-pill bl-tab-pill-ok">Ready</span>' : (['running', 'queued'].includes(job.status) && ['investigation', 'workspace'].includes(normalizeStageId(job.current_stage)) ? '<span class="bl-tab-pill bl-tab-pill-run"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Active</span>' : '')}
-
-                </button>
-
-                <button type="button" class="bl-job-tab-btn ${state.jobTab === 'functions' ? 'active' : ''}" data-bl-job-tab="functions">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">code</span> Technical Details <span class="bl-tab-pill" id="bl-tab-fn-pill">${counts.functions || ''}</span>
-
-                </button>
-
-                ${counts.function_variables ? `<button type="button" class="bl-job-tab-btn ${state.jobTab === 'variables' ? 'active' : ''}" data-bl-job-tab="variables">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">deployed_code</span> Variables <span class="bl-tab-pill" id="bl-tab-var-pill">${counts.function_variables}</span>
-
-                </button>` : ''}
-
-                <button type="button" class="bl-job-tab-btn ${state.jobTab === 'sandbox' ? 'active' : ''}" data-bl-job-tab="sandbox"><span class="material-symbols-outlined" aria-hidden="true">science</span> External Intel</button>
-
-                <button type="button" class="bl-job-tab-btn ${state.jobTab === 'reports' ? 'active' : ''}" data-bl-job-tab="reports">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">verified_user</span> Deliverables <span class="bl-tab-pill">${reports.length}</span>
-
-                </button>
-
-                <button type="button" class="bl-job-tab-btn ${['ida-log', 'events'].includes(state.jobTab) ? 'active' : ''}" data-bl-job-tab="ida-log">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">terminal</span> Execution Logs <span class="bl-tab-pill">${events.length}</span>
-
-                </button>
-
+        pane.innerHTML = `<div class="bl-shell">
+            <header class="page-header"><div class="page-header-main">
+                <div class="page-header-title-row"><span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="binary-lab" aria-hidden="true">memory</span><h1 class="page-header-title">Malware Analysis</h1></div>
+                <p class="page-header-description">Reverse engineer a sample and get its code, findings and report in one place.</p>
+            </div></header>
+            <nav class="mantis-tabs bl-tabs" role="tablist" aria-label="Malware Analysis">
+                <button type="button" role="tab" data-bl-view="new">New Analysis</button>
+                <button type="button" role="tab" data-bl-view="jobs">Jobs <small id="bl-job-count"></small></button>
+                <button type="button" role="tab" data-bl-view="settings">Engine Settings</button>
             </nav>
-
-
-
-            ${renderRejected(job)}
-
-            <div class="bl-tab-content">
-
-                ${['analysis', 'functions', 'variables', 'ida-log'].includes(state.jobTab) ? samplePicker(job) : ''}
-
-                ${tabContent}
-
-            </div>
-
-
-
-            <div id="bl-artifact-list"></div>`;
-
+            <div id="bl-notice"></div>
+            <main id="bl-content">${stateHtml('loading', 'Loading Malware Analysis')}</main></div>`;
     }
 
+    function build() {
+        $('bl-content').innerHTML = `<div data-bl-pane="new"></div><div data-bl-pane="jobs"></div><div data-bl-pane="settings"></div>`;
+        buildNew();
+        buildSettings();
+        paneOf('jobs').innerHTML = `<div class="bl-jobs"><aside class="bl-job-pane" aria-label="Analysis jobs">
+            <div class="bl-job-tools"><input type="search" class="hd-input" id="bl-job-filter" placeholder="Filter by file, status or job ID" aria-label="Filter jobs" autocomplete="off"><button type="button" class="bl-icon-btn" data-bl-act="refresh" title="Refresh jobs" aria-label="Refresh jobs">${icon('refresh')}</button></div>
+            <div id="bl-job-list" class="dark-scroll"></div></aside>
+            <section class="bl-detail" id="bl-detail"><div id="bl-head"></div><div id="bl-progress"></div><div id="bl-detail-nav"></div><div id="bl-body"></div></section></div>`;
+        show(state.view);
+    }
+    const paneOf = view => $('binary-lab-pane')?.querySelector(`[data-bl-pane="${view}"]`);
 
-
-    /** Files of the upload that are not part of the analysis, with the reason. */
-    function renderRejected(job) {
-        const rows = job.rejected || [];
-        if (!rows.length) return '';
-        const nameOf = path => String(path || '').split(/[\\/]/).pop();
-        return `<details class="bl-rejected"><summary>${rows.length} ${rows.length === 1 ? 'file was' : 'files were'} not analyzed</summary><ul>${rows.slice(0, 100).map(row => `<li><strong>${esc(nameOf(row.path))}</strong> ${esc(row.reason)}</li>`).join('')}</ul>${rows.length > 100 ? `<p>The first 100 are listed.</p>` : ''}</details>`;
+    function show(view) {
+        state.view = view in { new: 1, jobs: 1, settings: 1 } ? view : 'new';
+        document.querySelectorAll('#binary-lab-pane [data-bl-view]').forEach(el => { const on = el.dataset.blView === state.view; el.classList.toggle('active', on); el.setAttribute('aria-selected', String(on)); });
+        document.querySelectorAll('#binary-lab-pane [data-bl-pane]').forEach(el => { el.hidden = el.dataset.blPane !== state.view; });
+        paint($('bl-notice'), state.status.available === false ? alertHtml('error', 'The analysis engine of MANTIS is not installed completely, so jobs cannot run. Reinstall MANTIS or restore <code>backend/omni_runtime</code>.') : '');
+        if (state.view === 'jobs') renderJobs(); else renderCount();
+        if (state.view === 'new') syncNew();
     }
 
-    function renderSandbox(job) {
-        const rows = (job.samples || []).map(sample => {
-            const sources = sample.sandbox || {};
-            const items = ['triage', 'vt', 'ktip_sandbox', 'ktip_similarity', 'combined'].filter(name => sources[name]).map(name => {
-                const item = sources[name];
-                const title = {triage: 'Triage', vt: 'VirusTotal', ktip_sandbox: 'Kaspersky Sandbox',
-                    ktip_similarity: 'Kaspersky Similarity', combined: 'AI Combined Report'}[name];
-                const link = item.report_path ? `<a class="btn-secondary bl-sm-btn" target="_blank" rel="noopener" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${item.report_path.split('/').map(encodeURIComponent).join('/')}">Open ${name === 'combined' ? 'report' : 'raw JSON'}</a>` : '';
-                const related = (item.related_hashes || []).map(hash =>
-                    `<div><a href="?type=hash&amp;lookup=${encodeURIComponent(hash)}" target="_blank" rel="noopener">${esc(hash)}</a></div>`
-                ).join('');
-                const archiveForm = name === 'ktip_sandbox' && item.status === 'complete' && item.task_id && sandboxKey('tip') ? `
-                    <form data-bl-ktip-archive="${esc(item.task_id)}" class="bl-form-grid" style="margin-top:12px">
-                        <label class="bl-field"><span>Sample type</span><select name="kind"><option value="drop_file">Dropped file</option><option value="transferred_file">Transferred file</option></select></label>
-                        <label class="bl-field"><span>Sample MD5 from report</span><input name="md5" required pattern="[A-Fa-f0-9]{32}" maxlength="32"></label>
-                        <button class="btn-secondary" type="submit">Download password-protected ZIP</button>
-                    </form>` : '';
-                return `<div class="bl-card"${name.startsWith('ktip_') ? ' data-ai-withheld' : ''} style="margin:10px 0"><strong>${title}</strong> <span class="bl-status-pill ${statusClass(item.status)}">${esc(item.status)}</span><p>${esc(item.message || '')}</p>${link}${related}${archiveForm}</div>`;
-            }).join('');
-            return `<section class="bl-card" style="margin-bottom:12px"><h3>${esc(sample.name)}</h3><small>${esc(sample.sha256)}</small>${items || '<p>No external sandbox selected for this job.</p>'}</section>`;
-        }).join('');
-        return rows || '<p>No samples available.</p>';
-    }
-
-    function renderTabAnalysis(job, reports) {
-
-        const sampleIdx = state.activeSampleIndex || 0;
-
-        const sample = (job.samples || [])[sampleIdx] || (job.samples || [])[0] || {};
-
-        const sampleName = sample.name || '';
-
-        const sampleHash = (sample.sha256 || '').substring(0, 12);
-
-
-
-        // Find primary report for active sample (or first HTML report in job)
-
-        const own = ofSample(reports, sample, job);
-        let sRep = own.find(r => r.is_html);
-
-        if (!sRep) sRep = own[0];
-
-
-
-        const isRunning = ['running', 'queued'].includes(job.status);
-
-        const curStageId = normalizeStageId(job.current_stage);
-
-        const isAnalyzing = isRunning && (curStageId === 'investigation' || curStageId === 'renaming' || curStageId === 'workspace');
-
-
-
-        if (!sRep && isAnalyzing) {
-
-            return `<div class="bl-analysis-wrap">
-
-                <div class="bl-analysis-running">
-
-                    <div class="bl-analysis-spinner"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">smart_toy</span></div>
-
-                    <div class="bl-analysis-running-copy">
-
-                        <h3>Autonomous In-Database AI Investigation In Progress</h3>
-
-                        <p>${esc(job.stage_message || 'The AI agent is actively reverse engineering functions, inspecting decompiled control flow, and discovering capabilities in IDA Pro...')}</p>
-
-                        <div class="bl-analysis-steps">
-
-                            <div class="bl-step-point active"><span class="material-symbols-outlined" aria-hidden="true">check</span> Binary Disassembly & Context Catalogs Extracted</div>
-
-                            <div class="bl-step-point active"><span class="material-symbols-outlined" aria-hidden="true">check</span> Semantic Function & Variable Recovery Completed</div>
-
-                            <div class="bl-step-point active"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Autonomous In-Database Deep Reverse Engineering & Threat Attribution</div>
-
-                            <div class="bl-step-point"><span class="material-symbols-outlined" aria-hidden="true">fiber_manual_record</span> Compiling Publication-Grade Technical Research Report</div>
-
-                        </div>
-
-                    </div>
-
-                </div>
-
-            </div>`;
-
-        }
-
-
-
-        if (!sRep) {
-
-            return `<div class="bl-empty" style="padding: 40px 20px;">
-
-                <span class="material-symbols-outlined" style="font-size: 2.5rem; margin-bottom: 12px; color: var(--accent); opacity: 0.8;" aria-hidden="true">psychology</span>
-
-                <h3>No AI Analysis Report Available Yet</h3>
-
-                <p>${esc(sample.result?.workspace_analysis?.message || 'Generate a report from the existing workspace using the configured AI provider.')}</p>
-                ${!isRunning && sample.result?.workspace_path ? '<button type="button" class="btn-primary" id="bl-retry-report">Generate report from workspace</button>' : ''}
-
-            </div>`;
-
-        }
-
-
-
-        const htmlUrl = `${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${sRep.path.split('/').map(encodeURIComponent).join('/')}`;
-
-        const pdfUrl = sRep.pdf_path ? `${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${sRep.pdf_path.split('/').map(encodeURIComponent).join('/')}` : null;
-
-        const mdPath = sRep.md_path || (sRep.path.replace(/\.html?$/i, '.md'));
-
-        const mode = state.analysisMode || 'html';
-
-
-
-        return `<div class="bl-analysis-wrap">
-
-            <div class="bl-analysis-toolbar">
-
-                <div class="bl-analysis-header-info">
-
-                    <h3><span class="material-symbols-outlined" style="color: var(--accent);" aria-hidden="true">psychology</span> AI Malware Analysis & Technical Report</h3>
-
-                    <div class="bl-analysis-pills">
-
-                        <span>Sample: <strong>${esc(sample.name || sRep.title || 'Analyzed Binary')}</strong></span>
-
-                        ${sample.file_type ? `<span>${esc(sample.file_type)}</span>` : ''}
-
-                        ${sRep.has_attribution && sRep.attribution_hypothesis ? `<span class="bl-badge bl-badge-attr" title="Structured Threat Attribution Verified"><span class="material-symbols-outlined" aria-hidden="true">security</span> Threat Attribution: <strong>${esc(sRep.attribution_hypothesis)}</strong> (${esc(sRep.attribution_confidence || 'Moderate')})</span>` : ''}
-
-                    </div>
-
-                </div>
-
-                <div class="bl-analysis-actions">
-
-                    <div class="bl-view-switch">
-
-                        <button type="button" class="bl-switch-btn ${mode === 'html' ? 'active' : ''}" id="bl-switch-html" title="View formatted interactive HTML report"><span class="material-symbols-outlined" aria-hidden="true">language</span> Interactive Report</button>
-
-                        <button type="button" class="bl-switch-btn ${mode === 'md' ? 'active' : ''}" id="bl-switch-md" title="View Markdown technical text"><span class="material-symbols-outlined" aria-hidden="true">article</span> Technical Notes (MD)</button>
-
-                    </div>
-
-                    <a class="btn-primary bl-sm-btn" href="${htmlUrl}" target="_blank" title="Open report directly in a new browser tab without downloading"><span class="material-symbols-outlined" aria-hidden="true">open_in_new</span> View in Tab</a>
-
-                    <a class="btn-secondary bl-sm-btn" href="${htmlUrl}?download=1" download title="Download HTML report file"><span class="material-symbols-outlined" aria-hidden="true">download</span> Download HTML</a>
-
-                    ${pdfUrl ? `<a class="btn-secondary bl-sm-btn" href="${pdfUrl}" target="_blank" title="View PDF directly in browser"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span> View PDF</a>` : ''}
-
-                    ${pdfUrl ? `<a class="btn-secondary bl-sm-btn" href="${pdfUrl}?download=1" download title="Download PDF file"><span class="material-symbols-outlined" aria-hidden="true">download</span> Download PDF</a>` : ''}
-
-                </div>
-
-            </div>
-
-
-
-            ${mode === 'html' ? `
-
-            <div class="bl-analysis-iframe-container">
-
-                <iframe class="bl-analysis-iframe" src="${htmlUrl}" title="AI Analysis Report" sandbox></iframe>
-
-            </div>` : `
-
-            <div class="bl-analysis-md-container" id="bl-analysis-md-view">
-
-                <div class="bl-empty"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading technical markdown...</div>
-
-            </div>`}
-
-        </div>`;
-
-    }
-
-
-
-    function renderTabQueue(job, reports) {
-
-        if (!job.samples?.length) {
-
-            return '<div class="bl-empty"><span class="material-symbols-outlined" aria-hidden="true">layers</span> No samples in this job queue.</div>';
-
-        }
-
-
-
-        return `<div class="bl-queue-container">${job.samples.map((sample, index) => {
-
-            const sampleName = sample.name || '';
-
-            const sampleHash = (sample.sha256 || '').substring(0, 12);
-
-            const isSingleSample = (job.samples || []).length === 1;
-
-            const own = ofSample(reports, sample, job);
-            const sHtmlRep = own.find(r => r.is_html);
-
-            const sAttrRep = own.find(r => r.attribution_report_path);
-
-            const sampleStage = (sample.status === 'running' && job.current_stage) ? job.current_stage : (sample.stage || sample.status);
-
-            const sampleSm = stageMeta(sampleStage);
-
-            const cnt = sample.counts || (isSingleSample ? job.counts : null) || {};
-
-            const hasTriageFlags = (cnt.triage_flagged || 0) > 0 || Boolean(sample.suspicious);
-
-
-
-            const attrHyp = sample.attribution_hypothesis || own.find(r => r.attribution_hypothesis)?.attribution_hypothesis;
-
-            const attrConf = sample.attribution_confidence || own.find(r => r.attribution_confidence)?.attribution_confidence || 'Not stated';
-
-
-
-            return `
-
-            <div class="bl-queue-card">
-
-                <!-- Top Row: File Identity & Badges -->
-
-                <div class="bl-qc-top">
-
-                    <div class="bl-qc-identity">
-
-                        <div class="bl-qc-icon-wrap ${hasTriageFlags ? 'bl-qc-icon-mal' : ''}">
-
-                            <span class="material-symbols-outlined" aria-hidden="true">${hasTriageFlags ? 'warning' : 'description'}</span>
-
-                        </div>
-
-                        <div class="bl-qc-title-box">
-
-                            <div class="bl-qc-name-row">
-
-                                <h3 class="bl-qc-name">${esc(sample.name)}</h3>
-
-                                <span class="bl-qc-tag">${esc(sample.file_type || sample.kind || 'PE Executable')}</span>
-
-                                <span class="bl-qc-size">${fmtBytes(sample.size)}</span>
-
-                            </div>
-
-                            <div class="bl-qc-hashes">
-
-                                ${sample.sha256 ? `
-
-                                <span class="bl-qc-hash-pill" title="Click to copy full SHA-256" onclick="navigator.clipboard.writeText('${esc(sample.sha256)}'); showNotification('Copied SHA-256');">
-
-                                    <span class="bl-hash-label">SHA-256</span>
-
-                                    <code>${esc(sample.sha256.substring(0, 20))}...${esc(sample.sha256.substring(sample.sha256.length - 8))}</code>
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
-
-                                </span>` : ''}
-
-                                ${sample.md5 ? `
-
-                                <span class="bl-qc-hash-pill" title="Click to copy full MD5" onclick="navigator.clipboard.writeText('${esc(sample.md5)}'); showNotification('Copied MD5');">
-
-                                    <span class="bl-hash-label">MD5</span>
-
-                                    <code>${esc(sample.md5)}</code>
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
-
-                                </span>` : ''}
-
-                            </div>
-
-                        </div>
-
-                    </div>
-
-
-
-                    <div class="bl-qc-status-badges">
-
-                        <span class="bl-state ${statusClass(sample.status)}">${esc(sample.status.toUpperCase())}</span>
-
-                        <span class="bl-stage-pill ${statusClass(sample.status)}">
-
-                            <span class="material-symbols-outlined" aria-hidden="true">${sampleSm.icon}</span> ${esc(sampleSm.label)}
-
-                        </span>
-
-                    </div>
-
-                </div>
-
-
-
-                <!-- 5 Metrics Tiles Grid -->
-
-                <div class="bl-qc-metrics-grid">
-
-                    <div class="bl-qc-metric-tile bl-qc-quick-tab" data-tab="functions" data-sample-idx="${index}" role="button" tabindex="0" style="cursor: pointer;" title="Click to inspect functions catalog">
-
-                        <div class="bl-qc-metric-icon"><span class="material-symbols-outlined" aria-hidden="true">code</span></div>
-
-                        <div class="bl-qc-metric-data">
-
-                            <span class="bl-qc-metric-val">${cnt.functions || 0}</span>
-
-                            <span class="bl-qc-metric-lbl">Functions</span>
-
-                        </div>
-
-                    </div>
-
-                    <div class="bl-qc-metric-tile bl-qc-quick-tab" data-tab="variables" data-sample-idx="${index}" role="button" tabindex="0" style="cursor: pointer;" title="Click to inspect variables catalog">
-
-                        <div class="bl-qc-metric-icon"><span class="material-symbols-outlined" aria-hidden="true">deployed_code</span></div>
-
-                        <div class="bl-qc-metric-data">
-
-                            <span class="bl-qc-metric-val">${cnt.function_variables || 0}</span>
-
-                            <span class="bl-qc-metric-lbl">Variables</span>
-
-                        </div>
-
-                    </div>
-
-                    <div class="bl-qc-metric-tile">
-
-                        <div class="bl-qc-metric-icon"><span class="material-symbols-outlined" aria-hidden="true">format_quote</span></div>
-
-                        <div class="bl-qc-metric-data">
-
-                            <span class="bl-qc-metric-val">${cnt.strings || 0}</span>
-
-                            <span class="bl-qc-metric-lbl">Strings</span>
-
-                        </div>
-
-                    </div>
-
-                    <div class="bl-qc-metric-tile">
-
-                        <div class="bl-qc-metric-icon"><span class="material-symbols-outlined" aria-hidden="true">login</span></div>
-
-                        <div class="bl-qc-metric-data">
-
-                            <span class="bl-qc-metric-val">${cnt.imports || 0}</span>
-
-                            <span class="bl-qc-metric-lbl">Imports</span>
-
-                        </div>
-
-                    </div>
-
-                    <div class="bl-qc-metric-tile ${(cnt.triage_flagged || 0) > 0 ? 'bl-qc-metric-alert' : ''}">
-
-                        <div class="bl-qc-metric-icon"><span class="material-symbols-outlined" aria-hidden="true">warning</span></div>
-
-                        <div class="bl-qc-metric-data">
-
-                            <span class="bl-qc-metric-val">${cnt.triage_flagged || 0}</span>
-
-                            <span class="bl-qc-metric-lbl">Suspicious</span>
-
-                        </div>
-
-                    </div>
-
-                </div>
-
-
-
-                <!-- Threat Attribution Callout (if available) -->
-
-                ${(sAttrRep || attrHyp) ? `
-
-                <div class="bl-qc-attrib-callout">
-
-                    <div class="bl-qc-attrib-badge">
-
-                        <span class="material-symbols-outlined" aria-hidden="true">security</span> Threat Attribution Assessment
-
-                    </div>
-
-                    <div class="bl-qc-attrib-body">
-
-                        <div>
-
-                            <span class="bl-qc-attrib-label">Attributed Actor / Malware Cluster</span>
-
-                            <strong class="bl-qc-attrib-hyp">${esc(attrHyp || 'No hypothesis stated')}</strong>
-
-                        </div>
-
-                        <div>
-
-                            <span class="bl-qc-attrib-label">Confidence</span>
-
-                            <span class="bl-conf-pill ${esc(attrConf.toLowerCase())}">${esc(attrConf)}</span>
-
-                        </div>
-
-                    </div>
-
-                </div>` : ''}
-
-
-
-                <!-- Bottom Actions Bar -->
-
-                <div class="bl-qc-actions">
-
-                    <div class="bl-qc-actions-left">
-
-                        <button type="button" class="btn-secondary bl-sm-btn" data-triage-index="${index}" title="Sections, imports, addresses and other facts. Needs no disassembler and no AI.">
-                            <span class="material-symbols-outlined" aria-hidden="true">troubleshoot</span> Static Triage
-                        </button>
-
-                        <button type="button" class="btn-secondary bl-sm-btn bl-qc-quick-tab" data-tab="functions" data-sample-idx="${index}">
-
-                            <span class="material-symbols-outlined" aria-hidden="true">code</span> Inspect Functions (${cnt.functions || 0})
-
-                        </button>
-
-                        <button type="button" class="btn-secondary bl-sm-btn bl-qc-quick-tab" data-tab="variables" data-sample-idx="${index}">
-
-                            <span class="material-symbols-outlined" aria-hidden="true">deployed_code</span> Variables (${cnt.function_variables || 0})
-
-                        </button>
-
-                    </div>
-
-                    <div class="bl-qc-actions-right">
-
-                        ${sHtmlRep ? `
-
-                        <button type="button" class="btn-primary bl-sm-btn bl-view-analysis-btn" data-sample-idx="${index}">
-
-                            <span class="material-symbols-outlined" aria-hidden="true">psychology</span> AI Analysis
-
-                        </button>
-
-                        <a class="btn-secondary bl-sm-btn" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${sHtmlRep.path.split('/').map(encodeURIComponent).join('/')}" target="_blank">
-
-                            <span class="material-symbols-outlined" aria-hidden="true">code</span> HTML Report
-
-                        </a>` : ''}
-
-                        ${sAttrRep ? `
-
-                        <a class="btn-secondary bl-sm-btn bl-btn-attr" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${sAttrRep.attribution_report_path.split('/').map(encodeURIComponent).join('/')}" target="_blank">
-
-                            <span class="material-symbols-outlined" aria-hidden="true">security</span> Attribution
-
-                        </a>` : ''}
-
-                        ${sample.status === 'complete' ? `
-                        <button type="button" class="btn-secondary bl-sm-btn" data-case-index="${index}" title="Select and promote sample evidence to Case Manager.">
-                            <span class="material-symbols-outlined" aria-hidden="true">add_circle</span> Promote Evidence
-                        </button>
-                        <button type="button" class="btn-secondary bl-sm-btn" data-investigation-index="${index}" title="Link this analysis to a case in Case Manager">
-                            <span class="material-symbols-outlined" aria-hidden="true">add</span> Add to Case
-                        </button>` : ''}
-
-                    </div>
-
-                </div>
-
-            </div>`;
-
-        }).join('')}</div>`;
-
-    }
-
-
-
-        function renderTabFunctions(job) {
-
-        const cat = state.catalogs[slot(job.job_id)];
-
-        if (!cat) {
-
-            loadCatalogs(job.job_id);
-
-            return '<div class="bl-empty"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading function catalog...</div>';
-
-        }
-
-        let funcs = cat.functions || [];
-
-        if (!funcs.length) return '<div class="bl-empty">No analyzed functions available for this job yet.</div>';
-
-
-
-        const filterText = (state.fnFilter || '').toLowerCase().trim();
-
-        const scoreFilter = state.fnScoreFilter || 'all';
-
-
-
-        const filtered = funcs.filter(f => {
-
-            if (scoreFilter === 'suspicious' && !(f.triage_score > 0)) return false;
-
-            if (scoreFilter === 'renamed' && !f.original_name) return false;
-
-            if (filterText) {
-
-                const combined = `${f.address} ${f.name} ${f.original_name || ''} ${(f.capabilities || []).join(' ')} ${(f.imports_called || []).join(' ')}`.toLowerCase();
-
-                return combined.includes(filterText);
-
+    // ---- Samples of a new analysis ----
+    const MACHINES = { 0x14c: 'x86', 0x8664: 'x64', 0xaa64: 'ARM64', 0x1c0: 'ARM', 0x1c4: 'ARM' };
+    /** Reads the first bytes, so the page can say which engine a file needs. The server decides what it accepts. */
+    async function inspect(file) {
+        const name = file.name.toLowerCase();
+        if (name.endsWith('.gpr')) return { kind: 'ghidra', text: 'Ghidra project', warn: 'A project also needs its .rep folder. Use a host path instead.' };
+        if (name.endsWith('.gzf')) return { kind: 'ghidra', text: 'Ghidra archive' };
+        if (!file.size) return { kind: 'unknown', text: 'Empty file', warn: 'This file is empty.' };
+        const read = async (from, length) => new DataView(await file.slice(from, from + length).arrayBuffer());
+        try {
+            const head = await read(0, 64), magic = head.byteLength >= 4 ? head.getUint32(0) : 0;
+            if (magic === 0x504b0304) return { kind: 'archive', text: 'ZIP archive' };
+            if (magic >>> 8 === 0x494441) return { kind: 'ida', text: 'IDA database' };
+            if (magic === 0x7f454c46) return { kind: 'native', text: head.getUint8(4) === 2 ? 'ELF, 64-bit' : 'ELF, 32-bit' };
+            if ([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe].includes(magic)) return { kind: 'native', text: 'Mach-O' };
+            if (magic >>> 16 === 0x4d5a && head.byteLength === 64) {
+                const pe = await read(head.getUint32(60, true), 256);
+                if (pe.byteLength < 26 || pe.getUint32(0) !== 0x50450000) return { kind: 'unknown', text: 'Damaged PE or DOS file' };
+                const table = 24 + (pe.getUint16(24, true) === 0x20b ? 112 : 96) + 14 * 8;
+                const managed = pe.byteLength >= table + 4 && pe.getUint32(table, true) !== 0;
+                const machine = MACHINES[pe.getUint16(4, true)];
+                const what = pe.getUint16(22, true) & 0x2000 ? 'DLL' : 'EXE';
+                return managed ? { kind: 'dotnet', text: `.NET ${what}` } : { kind: 'native', text: `Windows ${what}${machine ? `, ${machine}` : ''}` };
             }
-
-            return true;
-
-        });
-
-
-
-        return `<div>
-
-            <div class="bl-tab-search-bar">
-
-                <div class="bl-search-input-wrap">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">search</span>
-
-                    <input type="text" id="bl-fn-search" value="${esc(state.fnFilter)}" placeholder="Filter functions by name, address, capability, or imports...">
-
-                </div>
-
-                <select id="bl-fn-score-filter" class="bl-filter-select">
-
-                    <option value="all" ${scoreFilter === 'all' ? 'selected' : ''}>All Functions (${funcs.length})</option>
-
-                    <option value="suspicious" ${scoreFilter === 'suspicious' ? 'selected' : ''}>Suspicious Only (Score > 0)</option>
-
-                    <option value="renamed" ${scoreFilter === 'renamed' ? 'selected' : ''}>AI Renamed Only</option>
-
-                </select>
-
-                <small style="color: var(--text-muted); font-size: .72rem;">Showing ${filtered.length} of ${funcs.length}</small>
-
-            </div>
-
-            <div class="bl-table-wrap">
-
-                <table class="bl-data-table">
-
-                    <thead>
-
-                        <tr>
-
-                            <th>Address</th>
-
-                            <th>Function Name</th>
-
-                            <th>Original Name</th>
-
-                            <th>Size</th>
-
-                            <th>Triage Score</th>
-
-                            <th>Capabilities</th>
-
-                            <th>Imports Called</th>
-
-                            <th>Callers / Callees</th>
-
-                        </tr>
-
-                    </thead>
-
-                    <tbody>
-
-                        ${filtered.slice(0, 300).map(f => {
-
-                            const scoreClass = f.triage_score >= 10 ? 'bl-score-high' : (f.triage_score > 0 ? 'bl-score-med' : 'bl-score-low');
-
-                            return `<tr>
-
-                                <td class="bl-mono bl-nowrap">${esc(f.address)}</td>
-
-                                <td>
-
-                                    <strong>${esc(f.name)}</strong>
-
-                                    ${f.original_name ? '<span class="bl-renamed-tag"><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> Renamed</span>' : ''}
-
-                                </td>
-
-                                <td class="bl-nowrap"><span class="bl-mono" style="color: var(--text-muted);">${f.original_name ? esc(f.original_name) : '—'}</span></td>
-
-                                <td class="bl-nowrap">${f.size} B</td>
-
-                                <td class="bl-nowrap"><span class="bl-score-pill ${scoreClass}">${f.triage_score || 0}</span></td>
-
-                                <td>${(f.capabilities || []).map(c => `<span class="bl-cap-tag">${esc(c)}</span>`).join('') || '—'}</td>
-
-                                <td style="max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${esc((f.imports_called || []).join(', '))}">
-
-                                    ${esc((f.imports_called || []).join(', ')) || '—'}
-
-                                </td>
-
-                                <td class="bl-mono bl-nowrap">${(f.callers || []).length} / ${(f.callees || []).length}</td>
-
-                            </tr>`;
-
-                        }).join('')}
-
-                    </tbody>
-
-                </table>
-
-            </div>
-
-        </div>`;
-
+        } catch (_) { return { kind: 'unknown', text: 'Could not be read' }; }
+        return { kind: 'unknown', text: 'Unknown type', warn: 'MANTIS may reject this file. It is not a known program, database or ZIP archive.' };
     }
 
-
-
-    function renderTabVariables(job) {
-
-        const cat = state.catalogs[slot(job.job_id)];
-
-        if (!cat) {
-
-            loadCatalogs(job.job_id);
-
-            return '<div class="bl-empty"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading variables catalog...</div>';
-
-        }
-
-        let vars = cat.variables || [];
-
-        if (!vars.length) return '<div class="bl-empty">No function variable records available for this job yet.</div>';
-
-
-
-        const filterText = (state.varFilter || '').toLowerCase().trim();
-
-        const kindFilter = state.varKindFilter || 'all';
-
-
-
-        const filtered = vars.filter(v => {
-
-            if (kindFilter === 'arg' && !v.argument) return false;
-
-            if (kindFilter === 'local' && v.argument) return false;
-
-            if (kindFilter === 'renamed' && !v.user_name) return false;
-
-            if (filterText) {
-
-                const combined = `${v.name || ''} ${v.function_name || ''} ${v.function_address || ''} ${v.type || ''} ${v.location || ''}`.toLowerCase();
-
-                return combined.includes(filterText);
-
-            }
-
-            return true;
-
-        });
-
-
-
-        return `<div>
-
-            <div class="bl-tab-search-bar">
-
-                <div class="bl-search-input-wrap">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">search</span>
-
-                    <input type="text" id="bl-var-search" value="${esc(state.varFilter)}" placeholder="Filter variables by name, function, type, or stack offset...">
-
-                </div>
-
-                <select id="bl-var-kind-filter" class="bl-filter-select">
-
-                    <option value="all" ${kindFilter === 'all' ? 'selected' : ''}>All Variables (${vars.length})</option>
-
-                    <option value="arg" ${kindFilter === 'arg' ? 'selected' : ''}>Parameters / Arguments</option>
-
-                    <option value="local" ${kindFilter === 'local' ? 'selected' : ''}>Local Variables</option>
-
-                    <option value="renamed" ${kindFilter === 'renamed' ? 'selected' : ''}>AI Renamed Only</option>
-
-                </select>
-
-                <small style="color: var(--text-muted); font-size: .72rem;">Showing ${filtered.length} of ${vars.length}</small>
-
-            </div>
-
-            <div class="bl-table-wrap">
-
-                <table class="bl-data-table">
-
-                    <thead>
-
-                        <tr>
-
-                            <th>Function</th>
-
-                            <th>Variable Name</th>
-
-                            <th>Type</th>
-
-                            <th>Location / Offset</th>
-
-                            <th>Kind</th>
-
-                            <th>AI Renamed</th>
-
-                        </tr>
-
-                    </thead>
-
-                    <tbody>
-
-                        ${filtered.slice(0, 300).map(v => {
-
-                            return `<tr>
-
-                                <td>
-
-                                    <strong>${esc(v.function_name || '')}</strong>
-
-                                    <small class="bl-mono" style="display: block; color: var(--text-muted);">${esc(v.function_address || '')}</small>
-
-                                </td>
-
-                                <td><strong>${esc(v.name || '')}</strong></td>
-
-                                <td class="bl-mono" style="color: #cbd5e1;">${esc(v.type || 'unknown')}</td>
-
-                                <td class="bl-mono">${esc(v.location || '—')}</td>
-
-                                <td><span class="bl-badge" style="background: rgba(255,255,255,.07);">${v.argument ? 'Argument' : 'Local'}</span></td>
-
-                                <td>${v.user_name ? '<span class="bl-renamed-tag"><span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span> Yes</span>' : '<span style="color: var(--text-muted);">Default</span>'}</td>
-
-                            </tr>`;
-
-                        }).join('')}
-
-                    </tbody>
-
-                </table>
-
-            </div>
-
-        </div>`;
-
-    }
-
-
-
-    function renderTabIdaLog(job) {
-
-        const logData = state.idaLogs[slot(job.job_id)];
-
-        if (!logData) {
-
-            loadIdaLog(job.job_id);
-
-            return '<div class="bl-empty"><span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading IDA / Engine log...</div>';
-
-        }
-
-        const text = logData.content || '';
-
-        const filter = (state.idaLogFilter || '').toLowerCase();
-
-        let lines = text.split('\n');
-
-
-
-        // Optional filter for headless Qt plugin import noise
-
-        if (state.idaFilterNoise) {
-
-            lines = lines.filter(l => {
-
-                const low = l.toLowerCase();
-
-                return !(
-
-                    low.includes('pyside6 can only be used from the gui version of ida') ||
-
-                    low.includes('name \'qtwidgets\' is not defined') ||
-
-                    low.includes('_verify_prerequisites()') ||
-
-                    low.includes('from pyqt5 import') ||
-
-                    low.includes('import pyqt5') ||
-
-                    low.includes('import pyside6') ||
-
-                    low.includes('rikugan_plugin.py') ||
-
-                    low.includes('apply_callee_type_ex.py') ||
-
-                    low.includes('comida.py') ||
-
-                    low.includes('auto_re.py') ||
-
-                    low.includes('findfuncmain.py') ||
-
-                    low.includes('idafind.py') ||
-
-                    low.includes('showcomments.py') ||
-
-                    low.includes('cvutils-') ||
-
-                    low.includes('dereferencing')
-
-                );
-
-            });
-
-        }
-
-
-
-        const filtered = filter ? lines.filter(l => l.toLowerCase().includes(filter)) : lines;
-
-
-
-        const highlighted = filtered.map((line, idx) => {
-
-            let cls = '';
-
-            const low = line.toLowerCase();
-
-            if (low.includes('error') || low.includes('traceback') || low.includes('exception')) cls = 'bl-log-err';
-
-            else if (low.includes('warning')) cls = 'bl-log-warn';
-
-            else if (line.includes('OMNI_EVENT')) cls = 'bl-log-omni';
-
-            return `<div class="${cls}"><span class="bl-log-time" style="user-select: none; margin-right: 8px;">${idx + 1}</span>${esc(line)}</div>`;
-
-        }).join('');
-
-
-
-        return `<div>
-
-            <div class="bl-ida-banner">
-
-                <span class="material-symbols-outlined" aria-hidden="true">info</span>
-
-                <span><strong>Headless Mode Execution:</strong> IDA Pro runs batch analysis via <code>idat.exe</code> (console mode). Interactive GUI plugins requiring a desktop Qt window (PySide6 / PyQt5) are skipped by IDA and do not affect analysis or Hex-Rays decompilation.</span>
-
-            </div>
-
-            <div class="bl-tab-search-bar">
-
-                <div class="bl-search-input-wrap">
-
-                    <span class="material-symbols-outlined" aria-hidden="true">search</span>
-
-                    <input type="text" id="bl-ida-filter" value="${esc(state.idaLogFilter)}" placeholder="Filter IDA / engine log lines...">
-
-                </div>
-
-                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-
-                    <label style="display: flex; align-items: center; gap: 5px; font-size: .75rem; color: #bae6fd; cursor: pointer;" title="Hide non-critical Qt GUI plugin startup errors caused by running headlessly">
-
-                        <input type="checkbox" id="bl-ida-filter-noise" ${state.idaFilterNoise ? 'checked' : ''}> Hide GUI Plugin Noise
-
-                    </label>
-
-                    <label style="display: flex; align-items: center; gap: 5px; font-size: .75rem; color: var(--text-muted); cursor: pointer;">
-
-                        <input type="checkbox" id="bl-ida-autoscroll" ${state.idaAutoScroll ? 'checked' : ''}> Auto-scroll
-
-                    </label>
-
-                    <button type="button" class="btn-secondary bl-sm-btn" id="bl-ida-refresh"><span class="material-symbols-outlined" aria-hidden="true">refresh</span> Refresh</button>
-
-                    <button type="button" class="btn-secondary bl-sm-btn" id="bl-ida-copy"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Copy Log</button>
-
-                </div>
-
-            </div>
-
-            <div class="bl-console dark-scroll" id="bl-ida-log-view">${highlighted || '<span style="color: var(--text-muted);">No log output recorded yet.</span>'}</div>
-
-        </div>`;
-
-    }
-
-
-
-    function renderTabReports(job, reports) {
-
-        if (!reports.length) {
-
-            return `<div class="bl-empty" style="padding: 40px 20px;">
-
-                <span class="material-symbols-outlined" style="font-size: 2.5rem; margin-bottom: 12px; color: var(--accent); opacity: 0.8;" aria-hidden="true">inventory_2</span>
-
-                <h3>No Deliverables Available Yet</h3>
-
-                <p>Run analysis with <strong>Analyze AI Workspace</strong> enabled to generate interactive reports, PDFs, and enriched IDB databases.</p>
-
-            </div>`;
-
-        }
-
-
-
-        // Collect unique companion files across reports
-
-        const companionsMap = new Map();
-
-        reports.forEach(r => {
-
-            (r.companion_files || []).forEach(comp => {
-
-                if (!companionsMap.has(comp.name)) companionsMap.set(comp.name, comp);
-
-            });
-
-        });
-
-        const allCompanions = Array.from(companionsMap.values());
-
-        const totalCompanions = allCompanions.length;
-
-        const hasAnyAttr = reports.some(r => r.has_attribution);
-
-        const primaryAttr = reports.find(r => r.has_attribution && r.attribution_hypothesis);
-
-
-
-        return `<div class="bl-deliverables-portal">
-
-            <!-- Header & Deliverable Stats Banner -->
-
-            <div class="bl-deliv-header">
-
-                <div class="bl-deliv-title-group">
-
-                    <div class="bl-deliv-icon-badge">
-
-                        <span class="material-symbols-outlined" aria-hidden="true">archive</span>
-
-                    </div>
-
-                    <div>
-
-                        <h2>Intelligence Deliverables & Reports</h2>
-
-                        <p>Publication-grade research dossiers, annotated reverse engineering databases, and threat attribution assessments.</p>
-
-                    </div>
-
-                </div>
-
-                <div class="bl-deliv-stats">
-
-                    <div class="bl-deliv-stat-chip">
-
-                        <span class="bl-deliv-stat-val">${reports.length}</span>
-
-                        <span class="bl-deliv-stat-lbl">Reports</span>
-
-                    </div>
-
-                    <div class="bl-deliv-stat-chip">
-
-                        <span class="bl-deliv-stat-val">${totalCompanions}</span>
-
-                        <span class="bl-deliv-stat-lbl">Databases</span>
-
-                    </div>
-
-                    <div class="bl-deliv-stat-chip bl-stat-accent">
-
-                        <span class="bl-deliv-stat-val"><span class="material-symbols-outlined" aria-hidden="true">security</span></span>
-
-                        <span class="bl-deliv-stat-lbl">${hasAnyAttr ? 'Attributed' : 'Verified'}</span>
-
-                    </div>
-
-                </div>
-
-            </div>
-
-
-
-            <!-- Deliverable Dossier Cards (one per sample/report) -->
-
-            ${reports.map((rep, repIdx) => {
-
-                const sampleName = rep.sample_name || rep.name || '';
-
-                const sample = (job.samples || [])[rep.sample_index] || {};
-
-                const htmlUrl = `${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${rep.path.split('/').map(encodeURIComponent).join('/')}`;
-
-                const pdfUrl = rep.pdf_path ? `${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${rep.pdf_path.split('/').map(encodeURIComponent).join('/')}` : null;
-
-                const mdUrl = rep.md_path ? `${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${rep.md_path.split('/').map(encodeURIComponent).join('/')}` : null;
-
-                const attrUrl = rep.attribution_report_path ? `${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${rep.attribution_report_path.split('/').map(encodeURIComponent).join('/')}` : null;
-
-                const confLower = (rep.attribution_confidence || '').toLowerCase();
-
-
-
-                return `<div class="bl-deliv-hero-card">
-
-                    <!-- Hero Top Header -->
-
-                    <div class="bl-deliv-hero-top">
-
-                        <div class="bl-deliv-hero-meta">
-
-                            <div class="bl-deliv-tag-row">
-
-                                <span class="bl-badge-deliv-target"><span class="material-symbols-outlined" aria-hidden="true">track_changes</span> Target Binary</span>
-
-                                <span class="bl-badge-deliv-fmt">${esc(sample.file_type || sample.kind || 'PE Executable')}</span>
-
-                                ${sample.size ? `<span class="bl-badge-deliv-size">${fmtBytes(sample.size)}</span>` : ''}
-
-                            </div>
-
-                            <h3 class="bl-deliv-hero-title">${esc(rep.title || `${sample.name || 'Binary'} Malware Analysis & Intelligence Report`)}</h3>
-
-                            <div class="bl-deliv-hashes">
-
-                                ${sample.sha256 ? `<span class="bl-hash-tag" title="Click to copy SHA-256" onclick="navigator.clipboard.writeText('${esc(sample.sha256)}'); showNotification('Copied SHA256');"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> SHA256: <code>${esc(sample.sha256.substring(0, 24))}...</code></span>` : ''}
-
-                                ${sample.md5 ? `<span class="bl-hash-tag" title="Click to copy MD5" onclick="navigator.clipboard.writeText('${esc(sample.md5)}'); showNotification('Copied MD5');"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> MD5: <code>${esc(sample.md5)}</code></span>` : ''}
-
-                            </div>
-
-                        </div>
-
-                        <div class="bl-deliv-hero-actions">
-
-                            <a class="btn-primary bl-deliv-main-btn" href="${htmlUrl}" target="_blank" title="Open report directly in a new browser tab without downloading">
-
-                                <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span> Open in Browser
-
-                            </a>
-
-                            <a class="btn-secondary bl-deliv-dl-btn" href="${htmlUrl}?download=1" download title="Download HTML report to disk">
-
-                                <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
-
-                            </a>
-
-                            <button type="button" class="btn-secondary bl-deliv-preview-btn" data-preview-idx="${repIdx}" data-preview-url="${htmlUrl}" title="Toggle interactive preview right below">
-
-                                <span class="material-symbols-outlined" aria-hidden="true">visibility</span> Quick Preview
-
-                            </button>
-
-                        </div>
-
-                    </div>
-
-
-
-                    <!-- Threat Attribution Callout Box -->
-
-                    ${rep.has_attribution ? `
-
-                    <div class="bl-deliv-attrib-box">
-
-                        <div class="bl-deliv-attrib-badge">
-
-                            <span class="material-symbols-outlined" aria-hidden="true">security</span>
-
-                            <span>6-Category Threat Attribution Assessment</span>
-
-                        </div>
-
-                        <div class="bl-deliv-attrib-content">
-
-                            <div class="bl-deliv-attrib-actor">
-
-                                <label>Attributed Threat Actor / Tooling Hypothesis</label>
-
-                                <strong>${esc(rep.attribution_hypothesis || 'No hypothesis stated')}</strong>
-
-                            </div>
-
-                            <div class="bl-deliv-attrib-confidence">
-
-                                <label>Assessment Confidence</label>
-
-                                <span class="bl-conf-pill ${esc(confLower)}">
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">${confLower === 'high' ? 'check_circle' : (confLower === 'moderate' ? 'error' : 'help')}</span>
-
-                                    ${esc(rep.attribution_confidence || 'NOT STATED')}
-
-                                </span>
-
-                            </div>
-
-                        </div>
-
-                    </div>` : ''}
-
-
-
-                    <!-- Deliverable Document Formats Grid -->
-
-                    <div class="bl-deliv-formats-grid">
-
-                        ${rep.has_report !== false ? `<!-- Format 1: Interactive HTML -->
-
-                        <div class="bl-deliv-format-card">
-
-                            <div class="bl-dfc-head">
-
-                                <div class="bl-format-icon html"><span class="material-symbols-outlined" aria-hidden="true">code</span></div>
-
-                                <span class="bl-dfc-badge-pill html">Interactive HTML</span>
-
-                            </div>
-
-                            <div class="bl-dfc-body">
-
-                                <h4 class="bl-dfc-title">Interactive Omni Report</h4>
-
-                                <p class="bl-dfc-desc">Dynamic web intelligence dossier with call graphs, decompiled syntax, string xrefs, and MITRE ATT&CK.</p>
-
-                            </div>
-
-                            <div class="bl-dfc-meta">
-
-                                <span><span class="material-symbols-outlined" aria-hidden="true">draft</span> <code>report.html</code></span>
-
-                                <span>·</span>
-
-                                <span>${fmtBytes(rep.size)}</span>
-
-                            </div>
-
-                            <div class="bl-dfc-actions">
-
-                                <a class="btn-primary bl-sm-btn" href="${htmlUrl}" target="_blank" title="View interactive report in browser">
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span> Open in Browser
-
-                                </a>
-
-                                <a class="btn-secondary bl-sm-btn" href="${htmlUrl}?download=1" download title="Download HTML file">
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
-
-                                </a>
-
-                            </div>
-
-                        </div>` : `<div class="bl-deliv-format-card">
-                            <div class="bl-dfc-head">
-                                <div class="bl-format-icon html"><span class="material-symbols-outlined" aria-hidden="true">deployed_code</span></div>
-                                <span class="bl-dfc-badge-pill html">Database &amp; Workspace</span>
-                            </div>
-                            <div class="bl-dfc-body">
-                                <h4 class="bl-dfc-title">Non-Report Deliverables</h4>
-                                <p class="bl-dfc-desc">No HTML/Markdown report was generated for this run. Download preserved databases (${esc((rep.companion_files || []).map(f => f.name).join(', ') || 'none')}) or browse the exported workspace below.</p>
-                            </div>
-                        </div>`}
-
-
-
-                        <!-- Format 2: Vector PDF -->
-
-                        ${pdfUrl ? `
-
-                        <div class="bl-deliv-format-card">
-
-                            <div class="bl-dfc-head">
-
-                                <div class="bl-format-icon pdf"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span></div>
-
-                                <span class="bl-dfc-badge-pill pdf">Vector PDF</span>
-
-                            </div>
-
-                            <div class="bl-dfc-body">
-
-                                <h4 class="bl-dfc-title">Printable Executive Dossier</h4>
-
-                                <p class="bl-dfc-desc">Vector-rendered executive intelligence brief ready for legal forensic records and stakeholder briefings.</p>
-
-                            </div>
-
-                            <div class="bl-dfc-meta">
-
-                                <span><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span> <code>report.pdf</code></span>
-
-                                <span>·</span>
-
-                                <span>Publication Grade</span>
-
-                            </div>
-
-                            <div class="bl-dfc-actions">
-
-                                <a class="btn-primary bl-sm-btn" href="${pdfUrl}" target="_blank" title="View PDF directly in browser">
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span> Open in Browser
-
-                                </a>
-
-                                <a class="btn-secondary bl-sm-btn" href="${pdfUrl}?download=1" download title="Download PDF file">
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
-
-                                </a>
-
-                            </div>
-
-                        </div>` : ''}
-
-
-
-                        <!-- Format 3: Raw Markdown -->
-
-                        ${mdUrl ? `
-
-                        <div class="bl-deliv-format-card">
-
-                            <div class="bl-dfc-head">
-
-                                <div class="bl-format-icon md"><span class="material-symbols-outlined" aria-hidden="true">article</span></div>
-
-                                <span class="bl-dfc-badge-pill md">Markdown</span>
-
-                            </div>
-
-                            <div class="bl-dfc-body">
-
-                                <h4 class="bl-dfc-title">Technical Markdown Notes</h4>
-
-                                <p class="bl-dfc-desc">Structured analyst markdown report with function triage tables and observable IOC indicators.</p>
-
-                            </div>
-
-                            <div class="bl-dfc-meta">
-
-                                <span><span class="material-symbols-outlined" aria-hidden="true">article</span> <code>report.md</code></span>
-
-                                <span>·</span>
-
-                                <span>Technical Notes</span>
-
-                            </div>
-
-                            <div class="bl-dfc-actions">
-
-                                <a class="btn-primary bl-sm-btn" href="${mdUrl}" target="_blank" title="View markdown in new browser tab">
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span> Open in Browser
-
-                                </a>
-
-                                <a class="btn-secondary bl-sm-btn" href="${mdUrl}?download=1" download title="Download markdown file">
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
-
-                                </a>
-
-                            </div>
-
-                        </div>` : ''}
-
-
-
-                        <!-- Format 4: Threat Attribution Raw Report (if available) -->
-
-                        ${attrUrl ? `
-
-                        <div class="bl-deliv-format-card">
-
-                            <div class="bl-dfc-head">
-
-                                <div class="bl-format-icon attr"><span class="material-symbols-outlined" aria-hidden="true">security</span></div>
-
-                                <span class="bl-dfc-badge-pill attr">Attribution</span>
-
-                            </div>
-
-                            <div class="bl-dfc-body">
-
-                                <h4 class="bl-dfc-title">Attribution Dossier</h4>
-
-                                <p class="bl-dfc-desc">Raw 6-category threat attribution synthesis, IOC lookup records, and diamond model pivots.</p>
-
-                            </div>
-
-                            <div class="bl-dfc-meta">
-
-                                <span><span class="material-symbols-outlined" aria-hidden="true">security</span> <code>threat_attribution_result.md</code></span>
-
-                                <span>·</span>
-
-                                <span>OSINT Synthesis</span>
-
-                            </div>
-
-                            <div class="bl-dfc-actions">
-
-                                <a class="btn-primary bl-sm-btn" href="${attrUrl}" target="_blank" title="View attribution dossier in new browser tab">
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span> Open in Browser
-
-                                </a>
-
-                                <a class="btn-secondary bl-sm-btn" href="${attrUrl}?download=1" download title="Download dossier file">
-
-                                    <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
-
-                                </a>
-
-                            </div>
-
-                        </div>` : ''}
-
-                    </div>
-
-
-
-                    <!-- Inline Interactive Preview Container -->
-
-                    <div class="bl-deliv-inline-preview" id="bl-deliv-preview-${repIdx}" style="display: none;">
-
-                        <div class="bl-preview-bar">
-
-                            <span><span class="material-symbols-outlined" aria-hidden="true">visibility</span> Inline Interactive Preview: ${esc(rep.title || rep.name)}</span>
-
-                            <button type="button" class="bl-preview-close-btn" data-close-preview="${repIdx}"><span class="material-symbols-outlined" aria-hidden="true">close</span> Close Preview</button>
-
-                        </div>
-
-                        <iframe class="bl-deliv-iframe" id="bl-deliv-iframe-${repIdx}" src="about:blank" sandbox></iframe>
-
-                    </div>
-
-                </div>`;
-
-            }).join('')}
-
-
-
-            <!-- Enriched IDBs & Reverse Engineering Databases Section -->
-
-            <div class="bl-deliv-companions-section">
-
-                <div class="bl-section-heading">
-
-                    <div class="bl-heading-icon"><span class="material-symbols-outlined" aria-hidden="true">database</span></div>
-
-                    <div>
-
-                        <h3>Enriched IDBs & Reverse Engineering Databases</h3>
-
-                        <p>Ready-to-inspect disassembler databases with AI-recovered subroutine names, variables, and type annotations.</p>
-
-                    </div>
-
-                </div>
-
-
-
-                <div class="bl-companions-grid">
-
-                    ${allCompanions.map(comp => {
-
-                        const compUrl = `${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${comp.path.split('/').map(encodeURIComponent).join('/')}`;
-
-                        const nameLower = comp.name.toLowerCase();
-
-                        const isYara = nameLower.endsWith('.yar') || nameLower.endsWith('.yara');
-
-                        const isAnalyzed = nameLower.startsWith('analyzed');
-
-                        const isOriginal = nameLower.startsWith('original');
-
-                        const isZip = nameLower.endsWith('.zip');
-
-                        const badgeText = isYara ? 'YARA Rule' : (isAnalyzed ? 'Enriched Database' : (isOriginal ? 'Baseline IDB' : (isZip ? 'Archive' : 'Database')));
-
-                        const descText = isYara 
-                            ? 'Production-ready YARA detection rule targeting distinctive indicators, strings, and binary structures.'
-                            : (isAnalyzed 
-                                ? 'Annotated IDA database with LLM recovered function prototypes, variable names, and triage scores.'
-                                : (isOriginal 
-                                    ? 'Pristine baseline IDA disassembly database before automated AI enrichment.' 
-                                    : 'Reverse engineering database file produced during headless analysis.'));
-
-                        const metaText = isYara 
-                            ? `${fmtBytes(comp.size)} · Detection Engineering Signature`
-                            : `${fmtBytes(comp.size)} · ${isAnalyzed ? 'IDA Pro Enriched Database' : (isOriginal ? 'Baseline Disassembly Database' : 'Database Archive')}`;
-
-                        const iconClass = isYara ? 'verified_user' : (isZip ? 'folder_zip' : 'database');
-
-                        return `<div class="bl-companion-card ${isZip ? 'is-zip' : (isYara ? 'is-yara' : '')}">
-
-                            <div class="bl-comp-icon">
-
-                                <span class="material-symbols-outlined" aria-hidden="true">${iconClass}</span>
-
-                            </div>
-
-                            <div class="bl-comp-info">
-
-                                <h4><span>${esc(comp.name)}</span> <span class="bl-comp-badge">${badgeText}</span></h4>
-
-                                <p>${descText}</p>
-
-                                <div class="bl-comp-meta">${metaText}</div>
-
-                            </div>
-
-                            <a class="btn-secondary bl-sm-btn" href="${compUrl}" download>
-
-                                <span class="material-symbols-outlined" aria-hidden="true">download</span> Download
-
-                            </a>
-
-                        </div>`;
-
-                    }).join('')}
-
-
-
-                    <!-- Full Workspace Archive ZIP -->
-
-                    <div class="bl-companion-card is-zip">
-
-                        <div class="bl-comp-icon"><span class="material-symbols-outlined" aria-hidden="true">folder_zip</span></div>
-
-                        <div class="bl-comp-info">
-
-                            <h4><span>Full AI Workspace (.ZIP)</span> <span class="bl-comp-badge" style="background: rgba(251, 191, 36, 0.15); color: #fbbf24; border-color: rgba(251, 191, 36, 0.3);">Full Bundle</span></h4>
-
-                            <p>Complete workspace directory with all JSON catalogs, source trees, CFGs, and runbooks.</p>
-
-                            <div class="bl-comp-meta">Direct Engine Export Package</div>
-
-                        </div>
-
-                        <a class="btn-secondary bl-sm-btn" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/download" target="_blank">
-
-                            <span class="material-symbols-outlined" aria-hidden="true">download</span> Download ZIP
-
-                        </a>
-
-                    </div>
-
-                </div>
-
-            </div>
-
-        </div>`;
-
-    }
-
-
-
-    function renderTabEvents(events) {
-
-        return `<div class="bl-events" style="max-height: 480px;">${events.map(event => {
-
-            const d = event.data || {};
-
-            let msg = event.message || d.message || event.status || event.stage || '';
-
-            if (event.kind === 'ida_log_line' && d.line && d.line.includes('OMNI_EVENT')) {
-
-                try {
-
-                    const parsed = JSON.parse(d.line.split('OMNI_EVENT')[1]);
-
-                    msg = `[${parsed.stage || 'step'}] ${parsed.message || ''} ${parsed.current ? `(${parsed.current}/${parsed.total})` : ''}`;
-
-                } catch (_) {}
-
-            }
-
-            return `<div>
-
-                <time>${esc(event.time)}</time>
-
-                <b>${esc(event.kind)}</b>
-
-                <span>${esc(msg)}</span>
-
-            </div>`;
-
-        }).join('') || '<span>No events recorded yet.</span>'}</div>`;
-
-    }
-
-
-
-    async function loadMarkdownReport() {
-
-        if (!state.selectedJob) return;
-
-        const job = state.jobs.find(j => j.job_id === state.selectedJob);
-
-        if (!job) return;
-
-        const reports = job.reports || [];
-
-        const sampleIdx = state.activeSampleIndex || 0;
-
-        const sample = (job.samples || [])[sampleIdx] || (job.samples || [])[0] || {};
-
-        const sampleName = sample.name || '';
-
-        const sampleHash = (sample.sha256 || '').substring(0, 12);
-
-
-
-        const own = ofSample(reports, sample, job);
-        let sRep = own.find(r => r.is_html);
-
-        if (!sRep) sRep = own[0];
-
-        if (!sRep) return;
-
-
-
-        const mdRel = sRep.md_path || sRep.path.replace(/\.html?$/i, '.md');
-
-        const container = document.getElementById('bl-analysis-md-view');
-
-        if (!container) return;
-        const cacheKey = JSON.stringify([job.job_id, sampleIdx, sample.sha256, mdRel]);
-        const stillSelected = () => state.selectedJob === job.job_id
-            && state.activeSampleIndex === sampleIdx
-            && container.isConnected
-            && state.jobTab === 'analysis' && state.analysisMode === 'md';
-        const show = async text => {
-            const pre = document.createElement('pre');
-            pre.style.whiteSpace = 'pre-wrap';
-            pre.textContent = text;
-            container.replaceChildren(pre);
-            const matches = [...new Set(text.match(/\b0x[0-9a-f]+\b/gi) || [])].slice(0, 50);
-            if (!matches.length) return;
-            const data = await request(`/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/catalogs?sample_index=${sampleIdx}`);
-            if (!stillSelected()) return;
-            const cited = new Set(matches.map(address => address.toLowerCase()));
-            const navigation = document.createElement('div');
-            for (const fn of (data.functions || [])) {
-                const address = String(fn.address || '');
-                if (!cited.delete(address.toLowerCase())) continue;
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.className = 'btn-secondary bl-sm-btn';
-                button.textContent = `Open ${fn.name || 'function'} at ${address}`;
-                button.addEventListener('click', () => {
-                    window.openBinaryReversingEvidence({ jobId: job.job_id, sampleIndex: sampleIdx, address });
+    /** Files or a path on the host. New Analysis and the Reverse Engineering Utilities use it. */
+    function samplePicker(prefix, { hint = 'PE, ELF, Mach-O, .NET, IDA databases, Ghidra archives, or a ZIP of them', onChange }) {
+        const at = name => $(`${prefix}-${name}`);
+        const picker = {
+            files: [], source: 'upload',
+            get path() { return at('path')?.value.trim() || ''; },
+            get upload() { return picker.source === 'upload'; },
+            get chosen() { return picker.upload ? picker.files.length > 0 : !!picker.path; },
+            get kinds() { return picker.upload ? picker.files.map(row => row.info.kind) : []; },
+            html: () => `<div id="${prefix}-samples"><div class="mantis-tabs bl-source-tabs" role="group" aria-label="Where the samples are"><button type="button" data-pick="source" data-source="upload">Upload files</button><button type="button" data-pick="source" data-source="path"><span class="on-workstation">Host path</span><span class="on-server">Shared storage</span></button></div>
+                <div data-bl-source="upload"><label class="bl-drop" id="${prefix}-drop-zone"><input id="${prefix}-files" type="file" multiple>${icon('upload_file')}<span><strong id="${prefix}-drop-title">Drop files here or browse</strong><small>${esc(hint)}</small></span></label>
+                    <div id="${prefix}-file-list"></div>
+                    <label class="bl-inline bl-archive-row" id="${prefix}-archive-row" hidden>ZIP password <input class="hd-input" id="${prefix}-archive-password" type="text" autocomplete="off" spellcheck="false" placeholder="Common ones such as infected are tried"></label></div>
+                <div data-bl-source="path"><div class="bl-path-row"><input class="hd-input hd-mono bl-path-input" id="${prefix}-path" type="text" autocomplete="off" spellcheck="false" aria-label="File or folder on the host" placeholder="${state.settings.host_platform === 'win32' || /Win/.test(navigator.platform) ? 'C:\\Samples' : '/opt/samples'}"><button type="button" class="sigma-btn-secondary hd-small bl-browse-btn" data-pick="browse">${icon('folder_open')} Browse</button></div>
+                    <p class="hd-muted bl-path-note"><span class="on-workstation">A file or a folder that the computer running MANTIS can read.</span><span class="on-server">Files that your team uploaded in Settings, Deployment &amp; Storage.</span></p></div></div>`,
+            mount() {
+                const zone = at('drop-zone'), root = at('samples');
+                ['dragenter', 'dragover'].forEach(type => zone.addEventListener(type, event => { event.preventDefault(); zone.classList.add('dragover'); }));
+                ['dragleave', 'drop'].forEach(type => zone.addEventListener(type, event => { event.preventDefault(); zone.classList.remove('dragover'); }));
+                zone.addEventListener('drop', event => {
+                    const folders = [...event.dataTransfer.items || []].map(item => item.webkitGetAsEntry?.()).filter(entry => entry?.isDirectory).map(entry => entry.name);
+                    if (folders.length) toast(window.isServerMode?.() ? 'Folders cannot be uploaded. Drop the files in them.' : 'Folders cannot be uploaded. Use Host path, or drop the files.', 'warning');
+                    picker.add([...event.dataTransfer.files].filter(file => !folders.includes(file.name)));
                 });
-                navigation.append(button);
-            }
-            if (navigation.childNodes.length) container.prepend(navigation);
+                at('files').addEventListener('change', event => { picker.add(event.target.files); event.target.value = ''; });
+                at('path').addEventListener('input', () => { picker.source = 'path'; picker.sync(); onChange(); });
+                root.addEventListener('click', event => {
+                    const el = event.target.closest('[data-pick]'), what = el?.dataset.pick;
+                    if (what === 'browse') return whileBusy(el, () => pick(at('path'), '/api/binary-lab/select-folder'));
+                    if (what === 'source') { picker.source = el.dataset.source; picker.sync(); onChange(); }
+                    if (what === 'remove') { picker.files.splice(Number(el.dataset.index), 1); picker.render(); at('files').focus(); }
+                    if (what === 'clear') { picker.files = []; picker.render(); at('files').focus(); }
+                });
+                picker.render();
+            },
+            async add(list) {
+                const added = [...list].filter(file => !picker.files.some(row => row.file.name === file.name && row.file.size === file.size && row.file.lastModified === file.lastModified)).map(file => ({ file, info: { kind: '', text: 'Reading' } }));
+                if (!added.length) return;
+                picker.files.push(...added);
+                picker.source = 'upload';
+                picker.render();
+                await Promise.all(added.map(async row => { row.info = await inspect(row.file); }));
+                picker.render();
+            },
+            render() {
+                if (!at('samples')) return;
+                const rows = picker.files.map((row, i) => `<tr><td><span class="bl-file-name" title="${esc(row.file.name)}">${esc(row.file.name)}</span>${row.info.warn ? `<small class="bl-warn-text">${esc(row.info.warn)}</small>` : ''}</td><td class="bl-nowrap">${esc(row.info.text)}</td><td class="bl-num">${formatBytes(row.file.size)}</td>
+                    <td><button type="button" class="bl-icon-btn" data-pick="remove" data-index="${i}" title="Remove" aria-label="Remove ${esc(row.file.name)}">${icon('close')}</button></td></tr>`).join('');
+                paint(at('file-list'), rows ? `<div class="hd-table-wrap bl-files dark-scroll" tabindex="0" role="region" aria-label="Selected samples"><table class="hd-table"><thead><tr><th>File</th><th>Type</th><th class="bl-num">Size</th><th><button type="button" class="bl-link" data-pick="clear">Clear</button></th></tr></thead><tbody>${rows}</tbody></table></div>` : '');
+                at('drop-title').textContent = picker.files.length ? 'Drop more files or browse' : 'Drop files here or browse';
+                at('archive-row').hidden = !picker.files.some(row => row.info.kind === 'archive');
+                picker.sync();
+                onChange();
+            },
+            sync() {
+                at('samples').querySelectorAll('[data-bl-source]').forEach(el => { el.hidden = el.dataset.blSource !== picker.source; });
+                at('samples').querySelectorAll('[data-source]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.source === picker.source)));
+            },
+            usePath(path) { picker.source = 'path'; at('path').value = path; picker.sync(); onChange(); },
+            clear() { picker.files = []; if (at('path')) { at('path').value = ''; at('archive-password').value = ''; } picker.render(); },
+            /** What was chosen, for the summary next to the form. */
+            summary: () => `<p class="bl-plan-what">${!picker.chosen ? `<span class="hd-muted">${picker.upload ? 'Add a sample to start.' : window.isServerMode?.() ? 'Choose a shared file to start.' : 'Enter a host path to start.'}</span>` : picker.upload ? `<strong>${count(picker.files.length, 'file')}</strong>, ${formatBytes(picker.files.reduce((sum, row) => sum + row.file.size, 0))}` : `<span class="hd-mono">${esc(picker.path.replace(/^staging:samples\//, ''))}</span>`}</p>`,
+            /** Starts a job with these samples. The selection is cleared only if the server accepted it. */
+            async start(settings) {
+                let job;
+                if (picker.upload) {
+                    const form = new FormData();
+                    picker.files.forEach(row => form.append('files', row.file));
+                    form.append('config', JSON.stringify({ ...settings, archive_password: at('archive-password').value }));
+                    job = await request('/api/binary-lab/jobs/upload', { method: 'POST', body: form });
+                } else job = await post('/api/binary-lab/jobs/path', { path: picker.path, settings });
+                picker.clear();
+                return job;
+            },
         };
-
-
-
-        if (state.analysisMarkdownCache[cacheKey]) {
-
-            show(state.analysisMarkdownCache[cacheKey]).catch(() => {});
-
-            return;
-
-        }
-
-
-
-        try {
-
-            const res = await fetch(`${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(job.job_id)}/artifacts/${mdRel.split('/').map(encodeURIComponent).join('/')}`);
-
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-            const text = await res.text();
-
-            state.analysisMarkdownCache[cacheKey] = text;
-
-            if (stillSelected()) {
-
-                show(text).catch(() => {});
-
-            }
-
-        } catch (err) {
-
-            if (stillSelected()) container.innerHTML = `<div class="bl-empty" style="color: #f87171;">Failed to load markdown: ${esc(err.message)}</div>`;
-
-        }
-
+        return picker;
     }
+    const picker = samplePicker('bl', { onChange: () => syncNew() });
 
+    // ---- Analysis options, the same component for one run and for the saved defaults ----
+    const option = (id, label, hint, on, tag = '') => `<label class="bl-toggle"><input id="${id}" type="checkbox" ${on ? 'checked' : ''}><span class="bl-switch" aria-hidden="true"><i></i></span><span class="bl-toggle-copy"><strong>${esc(label)}${tag ? ` <em>${esc(tag)}</em>` : ''}</strong><small>${esc(hint)}</small></span></label>`;
+    const section = (title, text, body, cls = '') => `<section class="bl-section ${cls}"><div class="bl-section-head"><h2>${title}</h2>${text ? `<p>${text}</p>` : ''}</div><div class="bl-section-body">${body}</div></section>`;
+    const fold = (id, title, body) => `<details class="bl-fold" id="${id}"><summary><strong>${title}</strong><span data-summary></span></summary><div class="bl-fold-body">${body}</div></details>`;
 
-
-    async function loadCatalogs(jobId, sampleIndex = (state.activeSampleIndex || 0)) {
-
-        try {
-
-            const data = await request(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}/catalogs?sample_index=${encodeURIComponent(sampleIndex)}`);
-
-            state.catalogs[slot(jobId, sampleIndex)] = data;
-            if (jobId !== state.selectedJob || sampleIndex !== (state.activeSampleIndex || 0)) return;
-
-            const fnPill = document.getElementById('bl-tab-fn-pill');
-
-            if (fnPill && data.functions) fnPill.textContent = data.functions.length;
-
-            const varPill = document.getElementById('bl-tab-var-pill');
-
-            if (varPill && data.variables) varPill.textContent = data.variables.length;
-
-            if (['functions', 'variables'].includes(state.jobTab)) render();
-
-        } catch (error) {
-            if (state.catalogs[slot(jobId, sampleIndex)]) return;
-            state.catalogs[slot(jobId, sampleIndex)] = { functions: [], variables: [] };
-            showNotification(`The function catalog could not be loaded: ${error.message}`);
-            render();
-        }
-
-    }
-
-
-
-    async function loadIdaLog(jobId, sampleIndex = (state.activeSampleIndex || 0)) {
-
-        try {
-
-            const data = await request(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}/ida-log?sample_index=${encodeURIComponent(sampleIndex)}`);
-
-            state.idaLogs[slot(jobId, sampleIndex)] = data;
-            if (jobId !== state.selectedJob || sampleIndex !== (state.activeSampleIndex || 0)) return;
-
-            if (state.jobTab === 'ida-log') {
-
-                render();
-
-                if (state.idaAutoScroll) {
-
-                    const el = document.getElementById('bl-ida-log-view');
-
-                    if (el) el.scrollTop = el.scrollHeight;
-
-                }
-
-            }
-
-        } catch (error) {
-            if (state.idaLogs[slot(jobId, sampleIndex)]) return;
-            state.idaLogs[slot(jobId, sampleIndex)] = { content: `The log could not be loaded: ${error.message}` };
-            render();
-        }
-
-    }
-
-
-
-    function providerOptions(selected = null) {
-
-        const sel = selected || state.settings.provider || 'OpenAI';
-
-        return (state.settings.providers || []).map(item => {
-
-            const isCli = ['AntigravityCLI', 'ChatGPTAccount', 'ClaudeCode', 'CopilotCLI', 'OpenCode'].includes(item.id);
-
-            const badge = isCli ? ' (CLI / Account)' : '';
-
-            return `<option value="${esc(item.id)}" ${item.id === sel ? 'selected' : ''}>${esc(item.id)}${badge}</option>`;
-
-        }).join('');
-
-    }
-
-
-
-    // ---- Reverse-engineering tools installer (progress bars) ----
-    window.addEventListener('analysis-tools-changed', (e) => {
-        if (state.settings && e.detail) state.settings.ida_path = e.detail.ida_path || state.settings.ida_path;
-    });
-
-    function renderSettings() {
-
-        const s = state.settings;
-        const windows = s.host_platform === 'win32';
-        const macOS = s.host_platform === 'darwin';
-        const host = windows ? 'Windows' : macOS ? 'macOS' : 'Linux';
-        const examples = windows ? {
-            ida: 'C:\\Program Files\\IDA Professional 9.3\\idat.exe',
-            ghidra: 'C:\\Tools\\ghidra\\support\\analyzeHeadless.bat',
-            goresym: 'C:\\Tools\\GoReSym.exe',
-            ilspy: 'C:\\Users\\analyst\\.dotnet\\tools\\ilspycmd.exe',
-        } : {
-            ida: macOS ? '/Applications/IDA Professional 9.3/idat.app/Contents/MacOS/idat' : '/opt/idapro-9.3/idat',
-            ghidra: '/opt/ghidra/support/analyzeHeadless',
-            goresym: '/usr/local/bin/GoReSym',
-            ilspy: macOS ? '/Users/analyst/.dotnet/tools/ilspycmd' : '/home/analyst/.dotnet/tools/ilspycmd',
+    function optionSections(prefix) {
+        const s = state.settings, run = prefix === 'bl-run';
+        const keyText = source => window.MantisApiKeysUI.keyState(source, { browserOnly: true }).text;
+        const service = (id, label, tag, hint, source) => {
+            const key = !!sandboxKey(source);
+            return option(id, label, key ? hint : keyText(source), false, tag).replace('<input ', key ? '<input ' : '<input disabled ').replace('bl-toggle"', key ? 'bl-toggle"' : 'bl-toggle disabled"');
         };
-        const ilspyInstall = 'dotnet tool install --global ilspycmd --version ' + s.ilspycmd_version;
-
-        return `<form id="bl-settings" class="bl-grid">
-            <section class="bl-card bl-card-wide"><div class="bl-card-head"><div><h2>Analysis Tools</h2><p>Ghidra, GoReSym, ILSpyCmd, IDA Pro and their runtimes are installed in Analysis Tools settings (admin only).</p></div><span class="material-symbols-outlined" aria-hidden="true">download</span></div><button type="button" class="btn-secondary" id="bl-open-tools"><span class="material-symbols-outlined" aria-hidden="true">settings</span> Open Analysis Tools</button></section>
-
-            <section class="bl-card bl-card-wide"><div class="bl-card-head"><div><h2>Engine and Disassemblers</h2><p>Runtime paths and execution controls for IDA Pro and Ghidra.</p></div><span class="material-symbols-outlined" aria-hidden="true">memory</span></div>
-
-                <div class="bl-form-grid">
-
-                    <label class="bl-field"><span>Default Disassembler</span><select id="bl-set-disassembler">
-
-                        <option value="ida" ${(s.disassembler || 'ida') === 'ida' ? 'selected' : ''}>IDA Pro (Headless)</option>
-
-                        <option value="ghidra" ${s.disassembler === 'ghidra' ? 'selected' : ''}>Ghidra (Headless)</option>
-
-                        <option value="auto" ${s.disassembler === 'auto' ? 'selected' : ''}>Auto-detect (IDA or Ghidra)</option>
-
-                    </select></label>
-
-                    <label class="bl-field">
-
-                        <span>IDA Pro headless executable</span>
-
-                        <div class="bl-input-browse">
-
-                            <input id="bl-set-ida" type="text" value="${esc(s.ida_path)}" placeholder="${esc(examples.ida)}">
-
-                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ida" title="Browse for IDA Pro executable"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Browse</button>` : ''}
-
-                        </div>
-
-                    </label>
-
-                    <label class="bl-field">
-
-                        <span>Ghidra headless launcher or install folder</span>
-
-                        <div class="bl-input-browse">
-
-                            <input id="bl-set-ghidra" type="text" value="${esc(s.ghidra_path)}" placeholder="${esc(examples.ghidra)}">
-
-                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ghidra-folder" title="Browse for Ghidra installation root folder"><span class="material-symbols-outlined" aria-hidden="true">folder</span> Folder</button>
-                            <button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ghidra" title="Browse for the Ghidra headless launcher"><span class="material-symbols-outlined" aria-hidden="true">draft</span> File</button>` : ''}
-
-                        </div>
-
-                    </label>
-
-                    <label class="bl-field">
-
-                        <span>GoReSym executable</span>
-
-                        <div class="bl-input-browse">
-
-                            <input id="bl-set-goresym" type="text" value="${esc(s.goresym_path)}" placeholder="${esc(examples.goresym)}">
-
-                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-goresym" title="Browse for GoReSym executable"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Browse</button>` : ''}
-
-                        </div>
-
-                    </label>
-
-                    <label class="bl-field">
-
-                        <span>ILSpyCmd executable or DLL</span>
-
-                        <div class="bl-input-browse">
-
-                            <input id="bl-set-ilspycmd" type="text" value="${esc(s.ilspycmd_path)}" placeholder="${esc(examples.ilspy)}">
-
-                            ${windows ? `<button type="button" class="btn-secondary bl-browse-btn" id="bl-browse-ilspycmd" title="Browse for ILSpyCmd binary"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Browse</button>` : ''}
-
-                        </div>
-
-                    </label>
-
-                    ${field('bl-set-workers', 'Workers', s.workers, 'number', 'min="1" max="16"')}
-
-                    ${field('bl-set-budget', 'Token budget', s.token_budget, 'number', 'min="0"')}
-
-                </div>
-
-                <p class="bl-engine-path-note">Enter paths on the machine running the MANTIS backend (${host}).${windows ? '' : ' Paste the full paths into the fields above.'}</p>
-                <details class="bl-engine-guide">
-                    <summary>Install analysis tools on ${host}</summary>
-                    <p>Install IDA Pro or Ghidra for native binaries. Add GoReSym for Go symbol recovery in IDA and ILSpyCmd for .NET decompilation.</p>
-                    <dl>
-                        <div>
-                            <dt>IDA Pro</dt>
-                            <dd>Install the licensed ${host} build and configure IDAPython. Enter the path to <code>${windows ? 'idat.exe' : 'idat'}</code> or the <code>${windows ? 'idat64.exe' : 'idat64'}</code> binary if your version ships it. <a href="https://docs.hex-rays.com/getting-started/install-ida" target="_blank" rel="noopener noreferrer">IDA installation guide</a></dd>
-                        </div>
-                        <div>
-                            <dt>Ghidra</dt>
-                            <dd>Extract the release archive and install the JDK required by that release. Enter the install folder or <code>support/${windows ? 'analyzeHeadless.bat' : 'analyzeHeadless'}</code>. <a href="https://github.com/NationalSecurityAgency/ghidra/releases" target="_blank" rel="noopener noreferrer">Ghidra releases</a></dd>
-                        </div>
-                        <div>
-                            <dt>GoReSym</dt>
-                            <dd>Extract the ${host} release and enter the executable path.${windows ? '' : ' If needed, run <code>chmod +x ./GoReSym</code> from the extracted directory.'} <a href="https://github.com/mandiant/GoReSym/releases" target="_blank" rel="noopener noreferrer">GoReSym releases</a></dd>
-                        </div>
-                        <div>
-                            <dt>ILSpyCmd</dt>
-                            <dd>Install the <a href="https://dotnet.microsoft.com/en-us/download/dotnet/8.0" target="_blank" rel="noopener noreferrer">.NET 8 SDK</a>. Run this command under the account running MANTIS.
-                                <code class="bl-engine-command">${esc(ilspyInstall)}</code>
-                                Leave the path blank for auto-detection or enter the full path to the installed tool.
-                            </dd>
-                        </div>
-                    </dl>
-                </details>
-
-            </section>
-
-            ${renderAiProviderSection('bl-set', true)}
-
-            <section class="bl-card bl-card-wide"><div class="bl-card-head"><div><h2>Default Pipeline</h2><p>Applied to each new job and still adjustable before launch.</p></div></div>${optionGrid('bl-set')}<div class="bl-inline-fields"><label class="bl-field"><span>.NET assemblies</span><select id="bl-set-dotnet"><option value="decompile" ${s.dotnet_mode === 'decompile' ? 'selected' : ''}>Decompile and export</option><option value="skip" ${s.dotnet_mode === 'skip' ? 'selected' : ''}>Skip</option></select></label></div></section>
-
-            <section class="bl-card bl-card-wide bl-actions"><span id="bl-settings-note"></span><button class="btn-primary" type="submit"><span class="material-symbols-outlined" aria-hidden="true">save</span> Save Settings</button></section>
-
-        </form>`;
-
+        const services = !run ? '' : `
+            ${service('bl-sandbox-vt', 'VirusTotal', '', 'Looks up the SHA-256. The file stays here unless you choose an upload.', 'vt')}
+            <div class="bl-child" id="bl-vt-mode-row" hidden><label class="bl-inline">Send <select class="hd-input" id="bl-sandbox-vt-mode"><option value="lookup">SHA-256 only</option><option value="submit">The sample file, visible to VirusTotal customers</option></select></label></div>
+            ${service('bl-sandbox-triage', 'Triage', 'Uploads the sample', 'Runs the sample in the public Triage cloud.', 'triage')}
+            ${service('bl-sandbox-ktip', 'Kaspersky Sandbox', 'Uploads the sample', 'Results are never given to AI.', 'tip')}
+            ${service('bl-similarity-ktip', 'Kaspersky Similarity', 'Uploads the sample', 'Results are never given to AI.', 'tip')}`;
+        const provider = `<div class="bl-ai-line" id="${prefix}-ai-line"></div><div id="${prefix}-ai-provider-mount" class="bl-ai-mount" hidden></div>`;
+        const report = option(`${prefix}-analyze`, 'Write an analysis report', 'Sends excerpts of the decompiled code to the AI provider.', s.analyze_workspace);
+        return (run ? '' : `${section('AI provider', '', provider)}<div class="bl-section bl-defaults"><div class="bl-section-head"><h2>Defaults for new analyses</h2></div><p class="hd-muted">You can change these for each analysis. Sandboxes are always chosen for one analysis and are never on by default.</p></div>`)
+            + section('Core analysis', '', option(`${prefix}-workspace`, 'Export the workspace', 'Saves code, functions, strings and imports as files. Technical Details and the AI report need them.', s.generate_workspace))
+            + section('AI assistance', '', run ? provider + report : report)
+            + section('More options', '', fold(`${prefix}-advanced`, 'Advanced reverse engineering', `
+                ${option(`${prefix}-rename-functions`, 'Name functions with AI', 'Replaces names such as sub_401000 in the IDA database.', s.rename_functions)}
+                <div class="bl-child">${option(`${prefix}-rename-address`, 'Keep the address in the name', 'For example parse_config_401000.', s.rename_functions_with_address)}</div>
+                ${option(`${prefix}-rename-variables`, 'Name variables with AI', 'Replaces names such as v4 in the decompiled code.', s.rename_variables)}
+                <div class="bl-child">${option(`${prefix}-cache`, 'Reuse names from earlier samples', 'Saves AI requests for functions that MANTIS already named.', s.use_rename_cache)}</div>
+                ${option(`${prefix}-autonomous`, 'Investigate inside the IDA database', 'AI follows calls and references step by step. Slower, and uses more tokens.', s.autonomous_investigation)}
+                ${option(`${prefix}-recursive`, 'Include subfolders', 'Applies to a folder on the host.', s.recursive)}
+                <label class="bl-inline">.NET assemblies <select class="hd-input" id="${prefix}-dotnet"><option value="decompile">Decompile with ILSpy</option><option value="skip" ${s.dotnet_mode === 'skip' ? 'selected' : ''}>Skip</option></select></label>`)
+                + fold(`${prefix}-external`, 'External intelligence and sandboxes', `
+                ${option(`${prefix}-attribution`, 'Threat attribution lookup', 'Compares hashes and indicators with local intelligence and with ORKL, abuse.ch, SANS and RIPE.', s.threat_attribution_lookup, 'Sends hashes and indicators')}${services}`));
     }
 
+    /** Turns an option off for a reason and says why. The own value of the option is kept. */
+    function lock(prefix, name, reason, forced = false) {
+        const input = $(`${prefix}-${name}`), row = input?.closest('.bl-toggle');
+        if (!row) return;
+        const hint = row.querySelector('small');
+        hint.dataset.hint ??= hint.textContent;
+        hint.textContent = reason || hint.dataset.hint;
+        if (reason && !input.disabled) { input.dataset.own = input.checked ? '1' : ''; if (forced) input.checked = true; }
+        if (!reason && input.disabled) { input.checked = !!input.dataset.own; delete input.dataset.own; }
+        input.disabled = !!reason;
+        row.classList.toggle('disabled', !!reason);
+    }
+    const own = id => { const el = $(id); return !!el && (el.disabled && el.dataset.own !== undefined ? el.dataset.own === '1' : el.checked); };
+    const active = id => { const el = $(id); return !!el && !el.disabled && el.checked && !el.closest('[hidden].bl-child'); };
 
+    function syncOptions(prefix) {
+        if (!$(`${prefix}-workspace`)) return;
+        const ghidra = (prefix === 'bl-run' ? runEngine() : $('bl-set-disassembler').value) === 'ghidra';
+        const ida = ghidra ? 'Needs IDA Pro.' : '';
+        lock(prefix, 'workspace', ghidra ? 'Always part of an analysis with Ghidra.' : '', true);
+        lock(prefix, 'rename-functions', ida);
+        lock(prefix, 'rename-variables', ida);
+        lock(prefix, 'autonomous', ida);
+        lock(prefix, 'analyze', ghidra || $(`${prefix}-workspace`).checked ? '' : 'Needs the exported workspace.');
+        const names = active(`${prefix}-rename-functions`), variables = active(`${prefix}-rename-variables`);
+        $(`${prefix}-rename-address`).closest('.bl-child').hidden = !names;
+        $(`${prefix}-cache`).closest('.bl-child').hidden = !names && !variables;
+        if (prefix === 'bl-run') $('bl-vt-mode-row').hidden = !active('bl-sandbox-vt');
+        const on = (...ids) => ids.filter(id => active(id)).length;
+        const say = (id, n, none) => { $(id).querySelector('[data-summary]').textContent = n ? `${n} on` : none; };
+        say(`${prefix}-advanced`, on(...['rename-functions', 'rename-variables', 'autonomous'].map(n => `${prefix}-${n}`)), 'Off');
+        say(`${prefix}-external`, on(`${prefix}-attribution`, ...(prefix === 'bl-run' ? ['bl-sandbox-vt', 'bl-sandbox-triage', 'bl-sandbox-ktip', 'bl-similarity-ktip'] : [])), 'Off');
+        const ai = aiState(prefix), openNow = !$(`${prefix}-ai-provider-mount`).hidden;
+        paint($(`${prefix}-ai-line`), `<span class="bl-ai-name">${ai.label ? `<strong>${esc(ai.label)}</strong>${ai.model ? ` <code>${esc(ai.model)}</code>` : ''}` : '<strong>No AI provider</strong>'}</span>${stateWord(ai.ok ? 'ok' : 'warn', ai.note)}
+            <span class="hd-muted">${ai.inherited ? 'From MANTIS AI Settings' : prefix === 'bl-run' ? 'Only for this run' : 'Only for Malware Analysis'}</span>
+            <button type="button" class="bl-link" data-bl-act="ai-change" data-prefix="${prefix}" data-bl-ai-change="${prefix}" aria-expanded="${openNow}">${openNow ? 'Close' : 'Change'}</button>`);
+    }
 
-    function render() {
+    function aiState(prefix) {
+        const payload = controllers[prefix]?.getPayload() || { use_mantis_ai: state.settings.use_mantis_ai !== false, provider: state.settings.provider, model: state.settings.model };
+        if (payload.use_mantis_ai) {
+            const saved = state.settings.mantis_ai_summary || {}, gate = window.MantisAIGate?.status;
+            const known = gate && gate.state !== 'unknown', ok = known ? gate.available : !!saved.available;
+            const why = { not_configured: 'Not set up', disconnected: 'Not connected', disabled: 'Turned off' }[known ? gate.state : ''] || 'Not set up';
+            return { inherited: true, ok, label: saved.provider_label || saved.provider || '', model: saved.model, local: saved.category === 'local', note: ok ? (saved.verification?.status === 'verified' ? 'Connection tested' : 'Ready, not tested') : why };
+        }
+        const meta = (state.settings.providers || []).find(p => p.id === payload.provider), saved = state.settings.provider_configs?.[payload.provider] || {};
+        const missing = meta?.api_key_required && !payload.api_key && !saved.api_key_set ? 'API key missing' : ['api_key', 'local'].includes(meta?.category) && !payload.model ? 'Model missing' : meta?.requires_oauth && !meta.account_status?.connected ? 'Not signed in' : '';
+        return { inherited: false, ok: !missing, label: meta?.label || payload.provider || '', model: payload.model, local: meta?.category === 'local', note: missing || (saved.verification?.status === 'verified' ? 'Connection tested' : 'Ready, not tested') };
+    }
 
-        document.querySelectorAll('[data-bl-view]').forEach(button => button.classList.toggle('active', button.dataset.blView === state.view));
+    function mountAi(prefix) {
+        const mount = $(`${prefix}-ai-provider-mount`);
+        if (!mount || !window.MantisAIProviderUI) return;
+        controllers[prefix] = window.MantisAIProviderUI.createController({
+            profile: 'binary_lab', prefix, showSaveButton: false, showInheritToggle: true, showAdvancedLimits: true,
+            onChange: updated => { state.settings = updated; syncOptions(prefix); if (prefix === 'bl-run') syncNew(); },
+        });
+        controllers[prefix].mount(mount, state.settings);
+        mount.hidden = prefix === 'bl-run' || state.settings.use_mantis_ai !== false;
+    }
 
-        const count = document.getElementById('bl-job-count');
+    // ---- New Analysis ----
+    function buildNew() {
+        paneOf('new').innerHTML = `<div class="bl-new"><div class="bl-panel">
+            ${section('Samples', '', picker.html())}
+            ${section('Engine', '', '<div id="bl-engines"></div>')}
+            <div id="bl-run-options"></div></div>
+            <aside class="bl-plan" aria-label="What will run"><h2>What will run</h2><div id="bl-plan"></div><button type="button" id="bl-start" class="sigma-btn-primary bl-start" data-bl-act="start">${icon('play_arrow')} <span>Start Analysis</span></button></aside></div>`;
+        picker.mount();
+        buildRunOptions();
+        window.DeploymentMode?.enhanceFeatureViews?.();
+    }
 
-        if (count) count.textContent = state.jobs.length ? `(${state.jobs.length})` : '';
-
-        renderStatus();
-
-        const content = document.getElementById('bl-content');
-
-        if (!content) return;
-
-        content.innerHTML = state.view === 'jobs' ? renderJobs() : state.view === 'settings' ? renderSettings() : renderNew();
-
-        bind();
+    function buildRunOptions() {
+        const box = $('bl-run-options');
+        if (!box) return;
+        const open = [...box.querySelectorAll('details[open]')].map(el => el.id);
+        box.innerHTML = optionSections('bl-run');
+        open.forEach(id => { $(id).open = true; });
+        state.touched = false;
+        mountAi('bl-run');
+        syncNew();
         window.MantisAIGate?.apply();
-
     }
 
+    const engineReady = id => !!state.status[`${id}_available`];
+    /** Found is not the same as working. Only a check in Analysis Tools shows that an engine runs. */
+    const readiness = id => { const found = (state.settings.engines || []).find(row => row.id === id)?.state; return found === 'verified' ? stateWord('ok', 'Verified') : found === 'failed' ? stateWord('bad', 'Check failed') : stateWord('idle', 'Not verified'); };
+    /** The engine for native code: the choice of the analyst, else the saved default, else the one that is there. */
+    function runEngine(saved = false) {
+        const wanted = (!saved && state.engine) || (state.settings.disassembler === 'ghidra' ? 'ghidra' : 'ida');
+        return engineReady(wanted) ? wanted : ['ida', 'ghidra'].find(engineReady) || '';
+    }
 
+    function enginesHtml(group, chosen, idaText = 'Decompiler and AI naming') {
+        const row = (id, name, text) => {
+            const ready = engineReady(id);
+            return `<div class="bl-engine ${chosen === id ? 'is-on' : ''} ${ready ? '' : 'is-off'}"><label><input type="radio" name="${group}" value="${id}" ${chosen === id ? 'checked' : ''} ${ready ? '' : 'disabled'}><span><strong>${name}</strong><small>${ready ? text : 'Not set up'}</small></span></label>${ready ? readiness(id) : isAdmin() ? `<button type="button" class="bl-link" data-bl-act="setup" data-engine="${id}">Set up</button>` : ''}</div>`;
+        };
+        return `<div class="bl-engines" role="radiogroup" aria-label="Engine for native code">${row('ida', 'IDA Pro', idaText)}${row('ghidra', 'Ghidra', 'Decompiler and project file')}</div>`;
+    }
+
+    function readOptions(prefix, forSaving = false) {
+        const read = name => (forSaving ? own : active)(`${prefix}-${name}`);
+        const ghidra = !forSaving && runEngine() === 'ghidra';
+        return {
+            rename_functions: read('rename-functions'), rename_functions_with_address: read('rename-address'), rename_variables: read('rename-variables'),
+            generate_workspace: ghidra || read('workspace'), analyze_workspace: read('analyze'), autonomous_investigation: read('autonomous'),
+            threat_attribution_lookup: read('attribution'), recursive: read('recursive'), use_rename_cache: own(`${prefix}-cache`),
+            dotnet_mode: $(`${prefix}-dotnet`)?.value || 'decompile',
+            ...(controllers[prefix]?.getPayload() || { use_mantis_ai: state.settings.use_mantis_ai !== false }),
+        };
+    }
+
+    function runOverrides() {
+        const service = (id, source) => active(id) ? sandboxKey(source) : '';
+        const triage = service('bl-sandbox-triage', 'triage'), vt = service('bl-sandbox-vt', 'vt'), sandbox = service('bl-sandbox-ktip', 'tip'), similar = service('bl-similarity-ktip', 'tip');
+        return {
+            sandbox: { triage_enabled: !!triage, triage_key: triage, vt_enabled: !!vt, vt_key: vt, vt_mode: $('bl-sandbox-vt-mode')?.value || 'lookup',
+                ktip_sandbox_enabled: !!sandbox, ktip_sandbox_key: sandbox, ktip_similarity_enabled: !!similar, ktip_similarity_key: similar },
+            disassembler: runEngine() || state.settings.disassembler || 'ida',
+            ...readOptions('bl-run'),
+        };
+    }
+
+    /** What the current choices mean: steps, data that leaves this computer, and what is missing. */
+    function plan() {
+        const run = runOverrides(), engine = runEngine(), { path, upload, kinds, chosen } = picker;
+        const managed = kinds.filter(kind => kind === 'dotnet').length, onlyManaged = managed > 0 && managed === kinds.length;
+        const native = kinds.some(kind => ['native', 'ida', 'ghidra'].includes(kind)), unsure = !upload || kinds.some(kind => ['archive', 'unknown', ''].includes(kind));
+        const name = { ida: 'IDA Pro', ghidra: 'Ghidra' }[engine], ai = aiState('bl-run');
+        const nativeAi = !onlyManaged && (run.rename_functions || run.rename_variables || run.autonomous_investigation);
+        const report = run.analyze_workspace || (managed && run.autonomous_investigation);
+        const usesAi = nativeAi || report, uploads = [];
+        const steps = [], leaves = [], problems = [];
+        if (!onlyManaged && name) steps.push(`Disassemble and decompile with ${name}`);
+        if (managed || (!chosen && !name)) steps.push(run.dotnet_mode === 'skip' && !run.autonomous_investigation ? 'Skip .NET assemblies' : 'Decompile .NET with ILSpy');
+        if (!onlyManaged && run.rename_functions) steps.push('Name functions with AI');
+        if (!onlyManaged && run.rename_variables) steps.push('Name variables with AI');
+        if (!onlyManaged && run.autonomous_investigation) steps.push('Investigate the database with AI');
+        if (run.generate_workspace || onlyManaged) steps.push('Export the workspace');
+        if (run.threat_attribution_lookup) { steps.push('Look up threat attribution'); leaves.push('Hashes and indicators, to ORKL, abuse.ch, SANS and RIPE'); }
+        if (report) steps.push('Write the analysis report with AI');
+        if (usesAi) leaves.push(ai.local ? `Decompiled code, to your own AI server (${ai.label})` : `Decompiled code, to ${ai.label || 'the AI provider'}`);
+        const box = run.sandbox;
+        if (box.vt_enabled) { steps.push('Check VirusTotal'); if (box.vt_mode === 'submit') uploads.push('VirusTotal'); else leaves.push('SHA-256, to VirusTotal'); }
+        if (box.triage_enabled) { steps.push('Run in Triage'); uploads.push('Triage'); }
+        if (box.ktip_sandbox_enabled) { steps.push('Run in Kaspersky Sandbox'); uploads.push('Kaspersky Sandbox'); }
+        if (box.ktip_similarity_enabled) { steps.push('Compare with Kaspersky Similarity'); uploads.push('Kaspersky Similarity'); }
+        if (uploads.length) leaves.unshift(`The sample file, to ${uploads.join(', ')}`);
+
+        const setup = '<button type="button" class="bl-link" data-bl-act="setup">Set up an engine</button>';
+        if (native && !managed && !name) problems.push(['error', 'These samples need IDA Pro or Ghidra. Neither is set up.', setup]);
+        else if (native && !name) problems.push(['warn', 'Only the .NET files can be analyzed. The others need IDA Pro or Ghidra.', setup]);
+        else if (!name && (unsure || !chosen)) problems.push(['warn', 'Without IDA Pro or Ghidra, only .NET files can be analyzed.', setup]);
+        if (kinds.includes('ida') && engine === 'ghidra') problems.push(['warn', 'An IDA database needs IDA Pro.', '']);
+        if (kinds.includes('ghidra') && !engineReady('ghidra')) problems.push(['warn', 'A Ghidra archive needs Ghidra.', setup]);
+        if (managed && run.dotnet_mode === 'skip' && !run.autonomous_investigation) problems.push([onlyManaged ? 'error' : 'warn', onlyManaged ? 'All samples are .NET files, and .NET is set to Skip.' : `${count(managed, '.NET file')} will be skipped.`, '<button type="button" class="bl-link" data-bl-act="dotnet-on">Decompile them</button>']);
+        if (usesAi && !ai.ok) problems.push(['error', `AI steps are on, but the AI provider cannot be used: ${ai.note.toLowerCase()}.`, `<button type="button" class="bl-link" data-bl-act="ai-off">Run without AI</button> <button type="button" class="bl-link" data-bl-act="ai-setup">Set up AI</button>`]);
+        if (!upload && /\.zip$/i.test(path)) problems.push(['warn', 'A ZIP archive must be uploaded. It is not opened from a path or the shared storage.', '']);
+        if (state.status.available === false) problems.push(['error', 'The analysis engine of MANTIS is not installed.', '']);
+        return { run, chosen, upload, path, steps, leaves, uploads, problems, blocked: !chosen || problems.some(p => p[0] === 'error') };
+    }
+
+    function syncNew() {
+        if (!$('bl-run-workspace')) return;
+        paint($('bl-engines'), enginesHtml('bl-run-engine', runEngine()));
+        syncOptions('bl-run');
+        const p = plan();
+        paint($('bl-plan'), `${picker.summary()}
+            <ol class="bl-plan-steps">${p.steps.map(text => `<li>${esc(text)}</li>`).join('')}</ol>
+            <h3>Leaves this computer</h3>${p.leaves.length ? `<ul class="bl-plan-leaves">${p.leaves.map(text => `<li>${esc(text)}</li>`).join('')}</ul>` : '<p class="hd-muted">Nothing. The analysis is local.</p>'}
+            ${p.problems.map(([tone, text, action]) => alertHtml(tone, esc(text), action)).join('')}`);
+        const start = $('bl-start');
+        start.disabled = !!state.starting || p.blocked;
+        start.querySelector('span:last-child').textContent = state.starting || 'Start Analysis';
+        start.title = !p.chosen ? 'Add a sample first' : p.blocked ? 'Solve the problem above first' : '';
+    }
 
     async function startAnalysis() {
+        const p = plan();
+        if (p.blocked || state.starting) return;
+        if (p.uploads.length && !await window.mantisConfirm({ title: 'Upload the samples?', message: `The sample files will be sent to ${p.uploads.join(', ')}. This cannot be undone, and others may be able to see them. Continue only if you are allowed to share them.`, confirmText: 'Upload and Start' })) return;
+        state.starting = p.upload ? 'Uploading' : 'Starting';
+        syncNew();
+        try {
+            const job = await picker.start(p.run);
+            state.jobs = [job, ...state.jobs.filter(row => row.job_id !== job.job_id)];
+            openJob(job.job_id, 0);
+            toast('Analysis started.', 'success');
+        } catch (error) { toast(error.message, 'error'); }
+        state.starting = '';
+        syncNew();
+        refreshJobs();
+    }
 
-        const button = document.getElementById('bl-start');
+    // ---- Jobs ----
+    const RUNNING = ['queued', 'running', 'cancelling'];
+    const isActive = job => RUNNING.includes(job?.status);
+    const reportRunning = job => (job?.samples || []).some(s => Object.values(s.sandbox || {}).some(item => RUNNING.includes(item.status)));
+    const STATUS = { queued: ['Queued', 'run'], running: ['Running', 'run'], cancelling: ['Stopping', 'run'], complete: ['Completed', 'ok'], success: ['Completed', 'ok'], failed: ['Failed', 'bad'], error: ['Failed', 'bad'], cancelled: ['Cancelled', 'idle'], interrupted: ['Interrupted', 'warn'] };
+    const statusOf = item => item?.summary?.failed && item.status === 'complete' ? ['Completed with errors', 'warn'] : STATUS[item?.status] || [String(item?.status || 'Unknown'), 'idle'];
+    const statusHtml = item => { const [text, tone] = statusOf(item); return stateWord(tone, text); };
+    const jobName = job => job.samples?.[0]?.name || 'Analysis';
+    const jobMore = job => Math.max(0, (job.samples || []).length - 1);
+    const jobDate = job => job.created_at || job.started_at || '';
+    const shortDate = value => { const date = new Date(value); return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(undefined, { month: 'short', day: 'numeric', ...(date.getFullYear() === new Date().getFullYear() ? { hour: '2-digit', minute: '2-digit' } : { year: 'numeric' }) }); };
+    const current = () => state.jobs.find(job => job.job_id === state.job);
+    const sampleOf = job => job?.samples?.[state.sample];
+    const isDotnet = sample => sample?.kind === 'dotnet_assembly';
+    const usesGhidra = job => job.settings?.disassembler === 'ghidra' || (job.samples || []).some(s => s.result?.disassembler === 'ghidra');
+    const engineName = (job, sample) => isDotnet(sample) ? 'ILSpy' : usesGhidra(job) ? 'Ghidra' : 'IDA Pro';
+    const hasWorkspace = sample => !!sample?.result?.workspace_path;
+    /** The files that MANTIS describes for one sample. A job with one sample may have an older report without an index. */
+    const outputOf = (job, index = state.sample) => (job.reports || []).find(r => r.sample_index === index ? r.sample_sha256 === job.samples[index]?.sha256 : r.sample_index == null && job.samples.length === 1);
+    const reportOf = (job, index) => { const found = outputOf(job, index); return found?.has_report === false ? null : found; };
 
-        const files = document.getElementById('bl-files')?.files;
+    function renderCount() { const el = $('bl-job-count'); if (el) el.textContent = state.jobs.length || ''; }
 
-        const localPath = document.getElementById('bl-path')?.value.trim();
+    function renderJobs() {
+        renderCount();
+        const pane = paneOf('jobs');
+        if (!pane) return;
+        pane.firstElementChild.classList.toggle('is-open', state.open);
+        renderList();
+        renderDetail();
+    }
 
-        if (!state.status.ida_available && !state.status.ghidra_available && !state.status.dotnet_available) {
-            return showNotification('No analysis engine is configured. Please configure an engine under Settings.');
+    function renderList() {
+        const words = state.jobFilter.trim().toLowerCase();
+        const rows = [...state.jobs].sort((a, b) => jobDate(b).localeCompare(jobDate(a))).filter(job => !words || [job.job_id, statusOf(job)[0], ...(job.samples || []).flatMap(s => [s.name, s.sha256])].join(' ').toLowerCase().includes(words));
+        $('bl-job-filter').closest('.bl-job-tools').hidden = !state.jobs.length;
+        paint($('bl-job-list'), rows.map(job => `<button type="button" class="bl-job" data-bl-act="open-job" data-job-id="${esc(job.job_id)}" ${job.job_id === state.job ? 'aria-current="true"' : ''}>
+            <span class="bl-job-name"><span title="${esc(jobName(job))}">${esc(jobName(job))}</span>${jobMore(job) ? `<small>+${jobMore(job)}</small>` : ''}</span>
+            <span class="bl-job-meta">${statusHtml(job)}<time title="${esc(formatDate(jobDate(job)))}">${esc(shortDate(jobDate(job)))}</time></span></button>`).join('')
+            || (state.jobs.length ? '<p class="hd-muted bl-pad">No job matches the filter.</p>' : '<p class="hd-muted bl-pad">No jobs yet.</p>'));
+    }
+
+    // ---- What was done with one sample ----
+    const STAGES = { 'opening in ida': 'core', 'scanning functions': 'core', 'ghidra auto-analysis': 'core', 'exporting .net workspace': 'core', 'renaming functions': 'names', 'renaming variables': 'variables', 'investigating sample': 'investigate', 'exporting ai workspace': 'workspace', 'analyzing ai workspace': 'report', 'generating reports': 'report', 'threat attribution lookup': 'attribution' };
+    const stageKey = text => STAGES[String(text || '').toLowerCase()] || '';
+    const STEP = { done: ['Done', 'ok'], failed: ['Failed', 'bad'], skipped: ['Skipped', 'idle'], off: ['Not selected', 'idle'], na: ['Does not apply', 'idle'], waiting: ['Waiting', 'idle'], running: ['Running', 'run'], missed: ['Not reached', 'idle'], none: ['No result recorded', 'warn'] };
+
+    /** States only what the job recorded. A step without a result is never shown as done. */
+    function steps(job, index = state.sample) {
+        const sample = job.samples[index], s = job.settings || {}, r = sample.result || {}, managed = isDotnet(sample), ghidra = !managed && usesGhidra(job);
+        const seen = (job.events || []).filter(e => e.kind === 'sample_stage' && (e.index ?? index) === index).map(e => stageKey(e.stage)).filter(Boolean);
+        const last = seen[seen.length - 1] || 'core', ended = sample.status === 'complete', ran = sample.status === 'running';
+        const renamed = (x, key) => x && [`${x[key] ?? x.renamed ?? 0} renamed`, x.failed && `${x.failed} failed`, x.skipped && `${x.skipped} skipped`].filter(Boolean).join(', ');
+        const failed = r.workspace_analysis?.status === 'failed';
+        const list = [
+            ['core', managed ? 'Decompile with ILSpy' : `Disassemble and decompile with ${ghidra ? 'Ghidra' : 'IDA Pro'}`, true, true, ended ? ' ' : ''],
+            ['names', 'Name functions with AI', s.rename_functions, !managed && !ghidra, renamed(r.function_rename, 'renamed')],
+            ['variables', 'Name variables with AI', s.rename_variables, !managed && !ghidra, renamed(r.variable_rename, 'variables_renamed')],
+            ['investigate', 'Investigate the database with AI', s.autonomous_investigation, !managed && !ghidra, r.autonomous_investigation && count(r.autonomous_investigation.findings_count || 0, 'finding')],
+            ['workspace', 'Export the workspace', s.generate_workspace !== false || managed, true, r.workspace_path && ' '],
+            ['attribution', 'Look up threat attribution', s.threat_attribution_lookup, true, r.threat_attribution_report && ' '],
+            ['report', 'Write the analysis report with AI', s.analyze_workspace || (managed && s.autonomous_investigation), true, (r.workspace_analysis_report || reportOf(job, index)?.has_report) && ' '],
+        ];
+        return list.map(([key, label, on, applies, result]) => {
+            let is, detail = '';
+            if (result) { is = 'done'; detail = result.trim(); }
+            else if (!applies) is = 'na';
+            else if (!on) is = 'off';
+            else if (r.status === 'skipped') is = 'skipped';
+            else if (key === 'report' && failed) { is = 'failed'; detail = r.workspace_analysis.message || ''; }
+            else if (ran) is = key === (stageKey(sample.stage) || stageKey(job.current_stage) || last) ? 'running' : seen.includes(key) ? 'done' : 'waiting';
+            else if (sample.status === 'queued') is = 'waiting';
+            else if (ended) is = 'none';
+            else is = key === last ? (sample.status === 'failed' ? 'failed' : 'missed') : seen.includes(key) ? 'done' : 'missed';
+            return { key, label, is, detail };
+        });
+    }
+    const stepsHtml = rows => `<ul class="bl-steps">${rows.map(row => `<li class="is-${row.is}"><span>${esc(row.label)}</span>${stateWord(STEP[row.is][1], STEP[row.is][0])}${row.detail ? `<small>${esc(row.detail)}</small>` : ''}</li>`).join('')}</ul>`;
+
+    // ---- Data of the open job, read once and kept ----
+    function need(key, load, again = false) {
+        let entry = cache.get(key);
+        if (entry && (!again || entry.loading)) return entry;
+        entry ||= {};
+        cache.set(key, entry);
+        entry.loading = true;
+        Promise.resolve().then(load).then(data => { entry.data = data; entry.error = ''; }, error => { entry.error = error.message; })
+            .then(() => { entry.loading = false; if (cache.get(key) === entry && state.view === 'jobs' && key.includes(state.job)) renderDetail(); });
+        return entry;
+    }
+    const forget = jobId => [...cache.keys()].forEach(key => { if (key.includes(jobId)) cache.delete(key); });
+    const mark = (job, name, rest = '') => `${name}|${job.job_id}|${state.sample}|${sampleOf(job)?.status}|${rest}`;
+    const catalogs = (job, again) => need(mark(job, 'catalogs'), () => request(jobUrl(job.job_id, `/catalogs?sample_index=${state.sample}`)), again);
+    const artifacts = job => need(`files|${job.job_id}|${job.status}|${job.finished_at || ''}`, () => request(jobUrl(job.job_id, '/artifacts')));
+    const engineLog = (job, again) => need(mark(job, 'log'), () => request(jobUrl(job.job_id, `/ida-log?sample_index=${state.sample}`)), again);
+    const textFile = (job, path) => need(mark(job, 'text', path), async () => {
+        const response = await fetch(fileUrl(job.job_id, path));
+        if (!response.ok) throw new Error(`The file could not be read (${response.status}).`);
+        return response.text();
+    });
+    const again = '<button type="button" class="sigma-btn-secondary hd-small" data-bl-act="reload">Try Again</button>';
+    const loading = title => stateHtml('loading', title);
+    const failed = (title, entry) => stateHtml('error', title, entry.error, again);
+
+    // ---- One job ----
+    function renderDetail() {
+        const job = current(), box = $('bl-detail');
+        if (!box) return;
+        if (!job) {
+            ['bl-progress', 'bl-detail-nav', 'bl-body'].forEach(id => paint($(id), ''));
+            paint($('bl-head'), stateHtml('empty', state.jobs.length ? 'Choose a job' : 'No analysis yet', state.jobs.length ? '' : 'Finished and running analyses appear here.', state.jobs.length ? '' : '<button type="button" class="sigma-btn-primary" data-bl-act="go-new">New Analysis</button>'));
+            return;
         }
+        state.sample = Math.min(state.sample, Math.max(0, (job.samples || []).length - 1));
+        const sample = sampleOf(job), total = job.samples.length, sum = job.summary || {}, on = isActive(job);
+        const parts = total > 1 ? [`${total} samples`, sum.failed && `${sum.failed} failed`].filter(Boolean).join(', ') : '';
+        const done = !on && (hasWorkspace(sample) || reportOf(job)), restart = ['failed', 'cancelled', 'interrupted', 'error'].includes(job.status);
+        paint($('bl-head'), `<div class="bl-back">${state.back ? button(state.back.label, 'arrow_back', 'back') : ''}<span class="bl-narrow">${button('All Jobs', 'arrow_back', 'list')}</span></div>
+            <div class="bl-head-row"><div class="bl-head-main"><h2>${esc(jobName(job))}${total > 1 ? ` <small>and ${count(total - 1, 'more sample')}</small>` : ''}</h2>
+                <p class="bl-facts">${statusHtml(job)}<span>${esc(engineName(job, total === 1 ? sample : null))}</span><time>${esc(formatDate(jobDate(job)))}</time>${parts ? `<span>${parts}</span>` : ''}</p></div>
+            <div class="bl-actions">${on ? button(job.status === 'cancelling' ? 'Stopping' : 'Stop', 'stop', 'cancel', { off: job.status === 'cancelling' ? 'The current step ends first' : '' }) : ''}
+                ${restart ? button('Resume', 'play_arrow', 'resume', { primary: true }) : ''}
+                ${button(total > 1 ? 'Add Sample to Case' : 'Add to Case', 'add', 'case', { off: on ? 'Available when the analysis has ended' : done || sample?.sha256 ? '' : 'This sample has no result' })}
+                ${menuHtml(`<button type="button" data-bl-act="zip" ${artifactCount(job) ? '' : 'disabled title="This job has no files"'}>${icon('folder_zip')} Download all files as ZIP</button>
+                    <button type="button" data-bl-act="copy" data-value="${esc(job.job_id)}" data-what="job ID">${icon('content_copy')} Copy job ID</button>
+                    ${job.output_root ? `<button type="button" data-bl-act="copy" data-value="${esc(job.output_root)}" data-what="output folder">${icon('content_copy')} Copy output folder</button>` : ''}
+                    ${isAdmin() ? `<button type="button" class="danger" data-bl-act="delete" ${on ? 'disabled title="Stop the job first"' : ''}>${icon('delete')} Delete job</button>` : ''}`)}</div></div>`);
 
-        if ((!files || !files.length) && !localPath) return showNotification('Select files or enter a local path.');
+        renderProgress(job);
+        paint($('bl-detail-nav'), `<div class="mantis-tabs bl-detail-tabs" role="tablist" aria-label="Job results">${Object.entries(TABS).map(([id, label]) => `<button type="button" role="tab" data-bl-act="tab" data-tab-id="${id}" aria-selected="${id === state.tab}">${label}</button>`).join('')}</div>
+            ${total > 1 && state.tab !== 'overview' ? `<label class="bl-inline bl-sample">Sample <select class="hd-input" id="bl-sample-picker">${job.samples.map((s, i) => `<option value="${i}" ${i === state.sample ? 'selected' : ''}>${esc(s.name)} (${statusOf(s)[0]})</option>`).join('')}</select></label>` : ''}`);
+        const body = $('bl-body');
+        body.dataset.tab = state.tab;
+        ({ overview: renderOverview, report: renderReport, technical: renderTechnical, external: renderExternal, agentic: renderAgentic, deliverables: renderDeliverables, logs: renderLogs })[state.tab](job, sample, body);
+    }
 
-        const run = runOverrides();
-        const wantsAI = run.use_mantis_ai && (run.rename_functions || run.rename_variables || run.analyze_workspace || run.autonomous_investigation);
-        if (wantsAI && window.MantisAIGate && !window.MantisAIGate.require(button, 'the selected AI analysis options', 'To continue without AI, turn off the renaming, workspace analysis, and investigation options.')) return;
+    const artifactCount = job => isActive(job) ? 0 : (artifacts(job).data?.files || []).length;
 
-        button.disabled = true;
+    function renderProgress(job, box = $('bl-progress'), index = state.sample) {
+        if (!isActive(job)) { paint(box, ''); return; }
+        if (!box.querySelector('[data-bar]')) { box.blHtml = null; box.innerHTML = '<div data-bar></div><div data-steps></div>'; }
+        const p = job.progress || {}, multi = job.samples.length > 1, at = job.samples.findIndex(s => s.status === 'running');
+        const percent = p.percent ?? (p.total > 1 ? 100 * p.current / p.total : null);
+        showProgress(box.querySelector('[data-bar]'), {
+            percent: job.status === 'running' ? percent : null,
+            label: job.status === 'queued' ? 'Waiting to start' : job.status === 'cancelling' ? 'Stopping after the current step' : steps(job, Math.max(0, at)).find(s => s.is === 'running')?.label || job.current_stage || 'Working',
+            detail: job.stage_message || '', meta: multi && at >= 0 ? `Sample ${at + 1} of ${job.samples.length}` : '',
+        });
+        paint(box.querySelector('[data-steps]'), stepsHtml(steps(job, index).filter(s => !['off', 'na'].includes(s.is))));
+    }
 
-        button.innerHTML = '<span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Starting';
+    // ---- Overview ----
+    const part = (title, body, note = '') => `<section class="bl-part"><h3>${title}${note ? ` <small>${note}</small>` : ''}</h3>${body}</section>`;
+    const openFunction = (address, text) => `<button type="button" class="bl-link hd-mono" data-bl-act="function" data-address="${esc(address)}" title="Open in Binary Reversing">${esc(text)}</button>`;
 
-        try {
+    /** The first paragraphs of the summary in a report. */
+    function summaryText(text) {
+        const found = /^#{1,3}\s+[^\n]*\b(?:summary|overview)\b[^\n]*\n([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(text || '');
+        const paragraphs = (found?.[1] || '').split(/\n\s*\n/).map(p => p.trim()).filter(p => p && !/^(?:[|>#]|```|[-*] )/.test(p));
+        let out = '';
+        for (const p of paragraphs) { if (out && out.length + p.length > 700) break; out += `${out ? '\n\n' : ''}${p}`; }
+        return out.length > 1100 ? `${out.slice(0, 1100)}…` : out;
+    }
 
-            let job;
+    /** An attribution as strong as its evidence. The recorded values of an old report stay visible. */
+    function attributionHtml(found) {
+        if (!found?.has_attribution) return '';
+        const name = found.attribution_hypothesis, says = found.attribution_confidence, kind = found.attribution_support;
+        const recorded = `<details class="bl-recorded"><summary>What the saved report states</summary><p>“${esc(name)}”${says ? `, confidence ${esc(says)}` : ''}. The file was not changed.</p></details>`;
+        if (kind === 'supported') return `<p><strong>${esc(name)}</strong> ${stateWord('warn', 'Candidate')}</p><p class="hd-muted">${esc(found.attribution_note)}${says ? ` The report states the confidence as ${esc(says.toLowerCase())}.` : ''} Shared tools and infrastructure can point to the wrong actor.</p>`;
+        if (kind === 'ai') return `<p><strong>${esc(name)}</strong> ${stateWord('warn', 'Unverified AI statement')}</p><p class="hd-muted">${esc(found.attribution_note)}${says ? ` The report states the confidence as ${esc(says.toLowerCase())}.` : ''}</p>`;
+        if (kind === 'unverified') return `<p><strong>Inconclusive</strong></p><p class="hd-muted">An older report names an actor or family without sufficient evidence. ${esc(found.attribution_note)}</p>${recorded}`;
+        return `<p><strong>${name ? 'Inconclusive' : 'Unknown'}</strong></p><p class="hd-muted">${esc(found.attribution_note || 'The report names no candidate.')}</p>`;
+    }
 
-            const settings = runOverrides();
+    function leadsHtml(data) {
+        const ranked = (data.triage?.ranked_functions || []).slice(0, 5);
+        const rows = ranked.length ? ranked.map(fn => [fn.address, fn.name, (fn.signals || []).map(s => s.detail || s.type).join('; ')])
+            : (data.functions || []).filter(fn => fn.triage_score > 0).sort((a, b) => b.triage_score - a.triage_score).slice(0, 5).map(fn => [fn.address, fn.name, (fn.capabilities || []).join(', ')]);
+        const texts = [...(data.triage?.network_indicators || []), ...(data.triage?.command_strings || []), ...(data.triage?.indicators || [])].map(x => typeof x === 'string' ? x : x.text || x.value || '').filter(Boolean);
+        return `${rows.length ? `<table class="bl-plain"><tbody>${rows.map(([address, name, why]) => `<tr><td>${openFunction(address, name || address)}</td><td>${esc(why)}</td></tr>`).join('')}</tbody></table>` : ''}
+            ${texts.length ? `<ul class="bl-texts">${[...new Set(texts)].slice(0, 5).map(text => `<li><code>${esc(text)}</code>${copyButton(text, 'text')}</li>`).join('')}</ul>` : ''}
+            ${rows.length || texts.length ? '' : '<p class="hd-muted">The static analysis marked no function or text.</p>'}`;
+    }
 
-            if (files?.length) {
+    function renderOverview(job, sample, body) {
+        const report = reportOf(job), output = outputOf(job), ready = hasWorkspace(sample), on = isActive(job);
+        const data = ready ? catalogs(job) : null, text = report?.md_path ? textFile(job, report.md_path) : null;
+        const counts = sample.counts || {}, n = (key, list) => counts[key] ?? data?.data?.[list]?.length;
+        const numbers = [['functions', n('functions', 'functions'), 'function'], ['strings', n('strings', 'strings'), 'string'], ['imports', n('imports', 'imports'), 'import'], ['variables', n('function_variables', 'variables'), 'variable']].filter(x => x[1]);
+        const rows = steps(job), used = rows.filter(r => r.is === 'done').length, trouble = rows.filter(r => ['failed', 'none'].includes(r.is)).length;
+        const summary = summaryText(text?.data), actor = attributionHtml(output);
+        const next = [];
+        if (report) next.push(['Read the analysis report', 'tab', 'data-tab-id="report"']);
+        else if (ready && !on) next.push(['Write an analysis report from the saved workspace', 'write-report', '']);
+        const lead = data?.data?.triage?.ranked_functions?.[0];
+        if (lead) next.push([`Check ${lead.name || lead.address} in Binary Reversing`, 'function', `data-address="${esc(lead.address)}"`]);
+        if (sample.sha256) next.push(['Search the SHA-256 in IOC Search', 'ioc', `data-value="${esc(sample.sha256)}"`]);
+        next.push(['Run a static triage of the file', 'triage', '']);
+        const problem = sample.status === 'failed' ? alertHtml('error', `<strong>The analysis of this sample failed.</strong> ${esc(sample.message || 'No reason was recorded.')} ${job.status === 'complete' ? '' : 'Resume tries it again.'}`, `${button('Show Log', '', 'tab', { data: 'data-tab-id="logs"' })}${/ida|ghidra|ilspy|licen[sc]e/i.test(sample.message || '') ? button('Engine Settings', '', 'setup') : ''}`)
+            : sample.status === 'cancelled' ? alertHtml('', '<strong>This analysis was cancelled.</strong> Results that were already saved are kept.')
+            : job.status === 'interrupted' ? alertHtml('warn', '<strong>MANTIS was restarted during this analysis.</strong> Resume continues it.')
+            : sample.result?.status === 'skipped' ? alertHtml('', '<strong>This .NET file was skipped,</strong> because .NET was set to Skip.') : '';
+        const size = sample.size ? formatBytes(sample.size) : '', bare = !ready && !on && !summary && !actor;
+        const stepList = on ? '' : bare ? part('Analysis steps', stepsHtml(rows)) : `<details class="bl-fold"><summary><strong>Analysis steps</strong><span>${used} done${trouble ? `, ${trouble} with a problem` : ''}</span></summary>${stepsHtml(rows)}</details>`;
+        paint(body, `${problem}
+            ${job.samples.length > 1 ? part('Samples', `<div class="hd-table-wrap"><table class="hd-table bl-samples"><tbody>${job.samples.map((s, i) => `<tr ${i === state.sample ? 'aria-current="true"' : ''}><td><button type="button" class="bl-link" data-bl-act="sample" data-index="${i}">${esc(s.name)}</button></td><td>${esc(s.file_type || (isDotnet(s) ? '.NET assembly' : ''))}</td><td>${reportOf(job, i) ? 'Report' : hasWorkspace(s) ? 'Workspace' : ''}</td><td>${statusHtml(s)}</td></tr>`).join('')}</tbody></table></div>`) : ''}
+            <div class="bl-overview"><div>
+                ${ready ? part('Findings', data.data ? leadsHtml(data.data) : data.error ? failed('The findings could not be loaded', data) : loading('Loading findings'), 'What the code can do. Not proof that it is malicious.') : on ? part('Findings', '<p class="hd-muted">Findings appear when the workspace is exported.</p>') : ''}
+                ${summary ? part('Report summary', `<div class="mantis-md">${markdown(summary)}</div><p>${button('Read Full Report', '', 'tab', { data: 'data-tab-id="report"' })}</p>`, 'Written by AI') : ''}
+                ${actor ? part('Attribution', actor) : ''}${bare ? stepList : ''}
+            </div><div>
+                ${part('Sample', `<dl class="hd-meta-list bl-identity">${job.samples.length > 1 ? `<dt>Name</dt><dd>${esc(sample.name)}</dd>` : ''}${sample.file_type || isDotnet(sample) ? `<dt>Type</dt><dd>${esc(sample.file_type || '.NET assembly')}</dd>` : ''}${size ? `<dt>Size</dt><dd>${size}</dd>` : ''}
+                    ${sample.sha256 ? `<dt>SHA-256</dt><dd class="bl-hash"><code title="${esc(sample.sha256)}">${esc(sample.sha256)}</code>${copyButton(sample.sha256, 'SHA-256')}</dd>` : ''}${sample.md5 ? `<dt>MD5</dt><dd class="bl-hash"><code>${esc(sample.md5)}</code>${copyButton(sample.md5, 'MD5')}</dd>` : ''}</dl>
+                    ${numbers.length ? `<p class="bl-numbers">${numbers.map(([id, value, word]) => `<button type="button" class="bl-link" data-bl-act="tech" data-tech="${id}">${count(value, word)}</button>`).join('')}</p>` : ''}`)}
+                ${on ? '' : part('Next steps', `<ul class="bl-next">${next.map(([label, act, attrs]) => `<li><button type="button" class="bl-link" data-bl-act="${act}" ${attrs}>${esc(label)}</button></li>`).join('')}</ul>`)}
+                ${bare ? '' : stepList}
+                ${(job.rejected || []).length ? `<details class="bl-fold"><summary><strong>Files not analyzed</strong><span>${job.rejected.length}</span></summary><ul class="bl-texts">${job.rejected.slice(0, 100).map(row => `<li><span><strong>${esc(String(row.path || '').split(/[\\/]/).pop())}</strong> ${esc(row.reason)}</span></li>`).join('')}</ul></details>` : ''}
+            </div></div>`);
+    }
 
-                const form = new FormData();
-
-                [...files].forEach(file => form.append('files', file));
-
-                form.append('config', JSON.stringify({ ...settings, archive_password: document.getElementById('bl-archive-password')?.value || '' }));
-
-                job = await request('/api/binary-lab/jobs/upload', { method: 'POST', body: form });
-
-            } else {
-
-                job = await request('/api/binary-lab/jobs/path', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: localPath, settings }) });
-
+    // ---- Analysis Report ----
+    function renderReport(job, sample, body) {
+        const report = reportOf(job), output = outputOf(job), extra = output?.attribution_report_path;
+        const modes = [report?.md_path && ['reader', 'Report'], report?.is_html && ['original', report.md_path ? 'Original layout' : 'Report'], extra && ['attribution', 'Attribution lookup']].filter(Boolean);
+        if (!modes.length || (!report && state.report !== 'attribution')) {
+            const step = steps(job).find(s => s.key === 'report');
+            if (isActive(job)) paint(body, stateHtml('empty', step.is === 'off' ? 'No report was requested' : 'The report is not ready', step.is === 'off' ? 'You can write one when the analysis has ended.' : 'It is written after the workspace is exported.'));
+            else if (!hasWorkspace(sample)) paint(body, stateHtml('empty', 'No report', sample.status === 'complete' ? 'This analysis did not export a workspace, which a report needs.' : 'The analysis of this sample did not finish.'));
+            else {
+                const ai = aiState('bl-set');
+                paint(body, stateHtml('empty', step.is === 'failed' ? 'The report could not be written' : 'No report yet', `${step.is === 'failed' && step.detail ? `${step.detail} ` : ''}MANTIS can write one from the saved workspace. The sample is not analyzed again.`,
+                    ai.ok ? button(state.busy === 'report' ? 'Writing the Report' : 'Write Report', '', 'write-report', { primary: true, small: false, off: state.busy ? 'Please wait' : '' }) : `<span class="hd-muted">The AI provider cannot be used: ${esc(ai.note.toLowerCase())}.</span> ${button('Set Up AI', '', 'ai-setup')}`)
+                    + (extra ? `<p class="bl-center">${button('Show Attribution Lookup', '', 'report-mode', { data: 'data-mode="attribution"' })}</p>` : ''));
             }
-
-            state.selectedJob = job.job_id;
-            state.activeSampleIndex = 0;
-
-            state.showArtifacts = false;
-
-            state.view = 'jobs';
-
-            await refreshJobs();
-
-            showNotification('Binary analysis job started.', 'success');
-
-        } catch (error) {
-
-            showNotification(error.message, 'error');
-
-            button.disabled = false;
-
-            button.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">play_arrow</span> Start Analysis';
-
+            return;
         }
-
-    }
-
-
-
-    async function saveEngineSettings(event) {
-
-        event.preventDefault();
-
-        const aiPayload = state.aiControllers['bl-set']
-            ? state.aiControllers['bl-set'].getPayload()
-            : { use_mantis_ai: Boolean(state.settings.use_mantis_ai) };
-
-        const payload = {
-
-            ...runOverrides('bl-set'),
-
-            ...aiPayload,
-
-            ida_path: document.getElementById('bl-set-ida')?.value || '',
-
-            ghidra_path: document.getElementById('bl-set-ghidra')?.value || '',
-
-            disassembler: document.getElementById('bl-set-disassembler')?.value || 'ida',
-
-            goresym_path: document.getElementById('bl-set-goresym')?.value || '',
-
-            ilspycmd_path: document.getElementById('bl-set-ilspycmd')?.value || '',
-
-            workers: Number(document.getElementById('bl-set-workers')?.value || 3),
-
-            token_budget: Number(document.getElementById('bl-set-budget')?.value || 0),
-
-            dotnet_mode: document.getElementById('bl-set-dotnet')?.value || 'decompile'
-
-        };
-
-        try {
-
-            state.settings = await request('/api/binary-lab/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-
-            state.status = await request('/api/binary-lab/status');
-
-            render();
-
-            showNotification('Binary Lab settings saved.', 'success');
-
-        } catch (error) { showNotification(error.message, 'error'); }
-
-    }
-
-
-
-    async function refreshJobs(force = false) {
-
-        try {
-
-            const data = await request('/api/binary-lab/jobs?limit=100');
-
-            const newJobs = Array.isArray(data.jobs) ? data.jobs : [];
-
-            // Guard: don't wipe existing job list on a single transient read hiccup unless explicitly forced
-
-            if (!force && newJobs.length === 0 && state.jobs.length > 0 && !state._explicitEmptyConfirmed) {
-
-                state._explicitEmptyConfirmed = true;
-
-                return;
-
-            }
-
-            state._explicitEmptyConfirmed = false;
-
-            // The history has no events or reports. Keep the loaded ones until the job is read again.
-            const open = state.jobs.find(job => job.job_id === state.selectedJob);
-            state.jobs = newJobs.map(job => job.job_id === open?.job_id ? { ...open, ...job } : job);
-
-            if (state.selectedJob && !state.jobs.some(job => job.job_id === state.selectedJob)) {
-
-                state.selectedJob = state.jobs.length > 0 ? state.jobs[0].job_id : '';
-
-            }
-
-            if (!state.selectedJob && state.jobs.length > 0) {
-
-                state.selectedJob = state.jobs[0].job_id;
-
-            }
-
-            if (state.selectedJob) {
-
-                const index = state.jobs.findIndex(job => job.job_id === state.selectedJob);
-
-                if (index >= 0) {
-
-                    try {
-
-                        state.jobs[index] = await request(`/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}`);
-
-                    } catch (_) {}
-
-                }
-
-            }
-
-            if (state.view === 'jobs') {
-
-                render();
-
-                if (state.showArtifacts) {
-
-                    await loadArtifacts();
-
-                }
-
-                if (state.jobTab === 'ida-log') loadIdaLog(state.selectedJob);
-                else if (['functions', 'variables'].includes(state.jobTab)) loadCatalogs(state.selectedJob);
-
-            } else {
-
-                renderStatus();
-
-                const count = document.getElementById('bl-job-count');
-
-                if (count) count.textContent = state.jobs.length ? `(${state.jobs.length})` : '';
-
-            }
-
-        } catch (_) {}
-
-    }
-
-
-
-    async function loadArtifacts() {
-
-        if (!state.selectedJob) return;
-
-        const target = document.getElementById('bl-artifact-list');
-
-        if (!target) return;
-
-        try {
-
-            const data = await request(`/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}/artifacts`);
-
-            const fileList = Array.isArray(data?.files) ? data.files : (Array.isArray(data?.files?.files) ? data.files.files : (Array.isArray(data) ? data : []));
-
-            const fileIcon = (p) => {
-
-                const lower = (p || '').toLowerCase();
-
-                if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'code';
-
-                if (lower.endsWith('.pdf')) return 'picture_as_pdf';
-
-                if (lower.includes('threat_attribution')) return 'security';
-
-                if (lower.endsWith('.md')) return 'article';
-
-                if (lower.endsWith('.i64') || lower.endsWith('.idb')) return 'database';
-
-                return 'draft';
-
-            };
-
-            target.innerHTML = `<h3 class="bl-subhead">All Job Files (${fileList.length})</h3><div class="bl-artifacts">${fileList.map(file => `<a target="_blank" href="${API_BASE}/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}/artifacts/${(file.path || '').split('/').map(encodeURIComponent).join('/')}"><span class="material-symbols-outlined" aria-hidden="true">${fileIcon(file.path || '')}</span><span>${esc(file.path || file.name || '')}</span><small>${fmtBytes(file.size || 0)}</small></a>`).join('') || '<span>No artifacts available yet.</span>'}</div>`;
-
-        } catch (error) { 
-
-            showNotification(error.message, 'error'); 
-
+        const mode = modes.some(m => m[0] === state.report) ? state.report : modes[0][0], path = mode === 'attribution' ? extra : report?.md_path;
+        const link = (file, label) => file ? `<a class="sigma-btn-secondary hd-small" href="${fileUrl(job.job_id, file, true)}" download>${icon('download')} ${label}</a>` : '';
+        const used = sample.result?.provider?.active;
+        const text = mode === 'original' ? null : textFile(job, path);
+        const doubtful = mode !== 'attribution' && ['unverified', 'ai'].includes(output?.attribution_support);
+        const changed = paint(body, `<div class="bl-bar">${modes.length > 1 ? `<div class="mantis-tabs bl-sub" role="group" aria-label="Document">${modes.map(([id, label]) => `<button type="button" data-bl-act="report-mode" data-mode="${id}" aria-pressed="${id === mode}">${label}</button>`).join('')}</div>` : ''}<span class="bl-gap"></span>
+                ${mode === 'attribution' ? link(extra, 'Markdown') : `${link(report.is_html ? report.path : '', 'HTML')}${link(report.pdf_path || (report.is_pdf ? report.path : ''), 'PDF')}${link(report.md_path, 'Markdown')}${hasWorkspace(sample) && !isActive(job) ? menuHtml(`<button type="button" data-bl-act="write-report" ${state.busy ? 'disabled' : ''}>${icon('refresh')} Write the report again</button>`) : ''}`}</div>
+            ${mode === 'attribution' ? `<div class="bl-attribution">${attributionHtml(output)}</div>` : `<p class="hd-muted bl-note">Written by AI${used ? ` (${esc(used)})` : ''}${report.modified_at ? `, ${esc(formatDate(report.modified_at))}` : ''}. The sample was not executed. Check statements against the linked addresses.</p>`}
+            ${doubtful ? alertHtml('warn', `<strong>Treat the attribution in this report as unverified.</strong> ${esc(output.attribution_note)}`) : ''}
+            ${mode === 'original' ? `<iframe class="bl-report-frame" sandbox title="Analysis report of ${esc(sample.name)}" src="${fileUrl(job.job_id, report.path)}"></iframe>`
+                : text.data != null ? `<div class="bl-reader"><nav class="bl-outline" aria-label="Report sections"></nav><article class="mantis-md">${markdown(text.data.replace(/^>\s*\[!\w+\]\s*\n/gm, ''), { breaks: mode === 'attribution' })}</article></div>` : text.error ? failed('The report could not be loaded', text) : loading('Loading the report')}`);
+        const article = body.querySelector('article');
+        if (changed && article) {
+            const heads = [...article.querySelectorAll('h1, h2')].slice(article.querySelectorAll('h1').length === 1 ? 1 : 0);
+            body.querySelector('.bl-outline').innerHTML = heads.length > 2 ? heads.map((h, i) => { h.id = `bl-h-${i}`; return `<button type="button" data-bl-act="jump" data-target="bl-h-${i}">${esc(h.textContent)}</button>`; }).join('') : '';
+            article.blLinked = false;
         }
-
+        if (article && !article.blLinked && hasWorkspace(sample)) { const data = catalogs(job).data; if (data) linkFunctions(article, data.functions || []); }
     }
 
-
-
-    function bind() {
-        document.getElementById('bl-retry-report')?.addEventListener('click', async event => {
-            const button = event.currentTarget;
-            const jobId = state.selectedJob;
-            const index = state.activeSampleIndex || 0;
-            button.disabled = true;
-            try {
-                const confirmed = await window.mantisConfirm({
-                    title: 'Generate an AI report',
-                    message: 'Send bounded static analysis evidence to the configured AI provider. This reuses the existing workspace.',
-                    confirmText: 'Generate report',
-                });
-                if (!confirmed) return;
-                const job = await request(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}/samples/${index}/report`, { method: 'POST' });
-                state.jobs = state.jobs.map(item => item.job_id === jobId ? job : item);
-                if (state.selectedJob === jobId) render();
-            } catch (error) {
-                showNotification(error.message, 'error');
-            } finally {
-                button.disabled = false;
-            }
+    const hex = value => String(value || '').toLowerCase().replace(/^0x0*/, '0x');
+    /** Addresses and function names of the report open the function. */
+    function linkFunctions(article, functions) {
+        article.blLinked = true;
+        const known = new Map();
+        for (const fn of functions) { const address = String(fn.address || fn.entry_point || ''); if (address) { known.set(hex(address), address); if (fn.name?.length > 3) known.set(fn.name, address); } }
+        const link = (text, address) => { const el = document.createElement('button'); Object.assign(el, { type: 'button', className: 'bl-link hd-mono', textContent: text, title: 'Open in Binary Reversing' }); el.dataset.blAct = 'function'; el.dataset.address = address; return el; };
+        let left = 400;
+        article.querySelectorAll('code').forEach(code => {
+            const text = code.textContent.trim(), address = known.get(text) || known.get(hex(text));
+            if (address && left-- > 0 && !code.closest('pre, a')) code.replaceWith(link(text, address));
         });
-
-        document.getElementById('bl-start')?.addEventListener('click', startAnalysis);
-
-        document.querySelectorAll('[data-bl-ktip-archive]').forEach(form => form.addEventListener('submit', async event => {
-            event.preventDefault();
-            const key = sandboxKey('tip');
-            if (!key) return showNotification(window.MantisApiKeysUI.keyState('tip', { browserOnly: true }).text);
-            const fields = new FormData(form);
-            const md5 = String(fields.get('md5')).trim();
-            const kind = fields.get('kind');
-            const button = form.querySelector('button');
-            button.disabled = true;
-            try {
-                const path = [form.dataset.blKtipArchive, kind, md5].map(encodeURIComponent).join('/');
-                const response = await fetch(`${API_BASE}/api/ktip/sandbox/${path}`, {headers: {'x-tip-key': key}});
-                if (!response.ok) throw new Error((await response.json()).detail || 'Sample archive download failed.');
-                const url = URL.createObjectURL(await response.blob());
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = `${md5}.zip`;
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-                showNotification('Kaspersky sample archive password: infected');
-            } catch (error) {
-                showNotification(error.message, 'error');
-            } finally {
-                button.disabled = false;
-            }
-        }));
-
-        document.getElementById('bl-sandbox-vt')?.addEventListener('change', (event) => {
-            document.getElementById('bl-sandbox-vt-mode').disabled = !event.target.checked;
-        });
-
-        document.querySelectorAll('[data-bl-switch]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                state.view = btn.dataset.blSwitch;
-                state.showArtifacts = false;
-                render();
-                if (state.view === 'jobs') refreshJobs();
-            });
-        });
-
-        document.querySelectorAll('.bl-deliv-preview-btn').forEach(button => button.addEventListener('click', () => {
-            const index = button.dataset.previewIdx;
-            const preview = document.getElementById(`bl-deliv-preview-${index}`);
-            const frame = document.getElementById(`bl-deliv-iframe-${index}`);
-            if (!preview || !frame) return;
-            const opening = preview.style.display === 'none';
-            preview.style.display = opening ? 'block' : 'none';
-            frame.src = opening ? (button.dataset.previewUrl || 'about:blank') : 'about:blank';
-            button.innerHTML = opening
-                ? '<span class="material-symbols-outlined" aria-hidden="true">visibility_off</span> Hide Preview'
-                : '<span class="material-symbols-outlined" aria-hidden="true">visibility</span> Quick Preview';
-        }));
-
-        document.querySelectorAll('.bl-preview-close-btn').forEach(button => button.addEventListener('click', () => {
-            const index = button.dataset.closePreview;
-            const preview = document.getElementById(`bl-deliv-preview-${index}`);
-            const frame = document.getElementById(`bl-deliv-iframe-${index}`);
-            if (preview) preview.style.display = 'none';
-            if (frame) frame.src = 'about:blank';
-            const toggleBtn = document.querySelector(`.bl-deliv-preview-btn[data-preview-idx="${index}"]`);
-            if (toggleBtn) {
-                toggleBtn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">visibility</span> Quick Preview';
-            }
-        }));
-
-        const files = document.getElementById('bl-files');
-
-        const dropZone = document.getElementById('bl-drop-zone');
-
-        const updateFileSummary = () => {
-
-            const summary = document.getElementById('bl-file-summary');
-
-            const count = files?.files?.length || 0;
-
-            if (summary) summary.textContent = count ? `${count} file${count === 1 ? '' : 's'} selected` : 'No files selected';
-
-            dropZone?.classList.toggle('has-files', count > 0);
-
-        };
-
-        files?.addEventListener('change', updateFileSummary);
-
-        ['dragenter', 'dragover'].forEach(name => dropZone?.addEventListener(name, event => {
-
-            event.preventDefault();
-
-            dropZone.classList.add('dragging');
-
-        }));
-
-        ['dragleave', 'drop'].forEach(name => dropZone?.addEventListener(name, event => {
-
-            event.preventDefault();
-
-            dropZone.classList.remove('dragging');
-
-        }));
-
-        dropZone?.addEventListener('drop', event => {
-
-            if (files && event.dataTransfer?.files?.length) {
-
-                files.files = event.dataTransfer.files;
-
-                updateFileSummary();
-
-            }
-
-        });
-
-
-
-        // Sync dependent checkboxes for both New Analysis ('bl-run') and Engine Settings ('bl-set')
-
-        const syncDependencies = (prefix) => {
-
-            const functions = document.getElementById(`${prefix}-rename-functions`);
-
-            const addresses = document.getElementById(`${prefix}-rename-address`);
-
-            const variables = document.getElementById(`${prefix}-rename-variables`);
-
-            const workspace = document.getElementById(`${prefix}-workspace`);
-
-            const analyze = document.getElementById(`${prefix}-analyze`);
-
-            const disassembler = document.getElementById(`${prefix}-disassembler`);
-
-            const autonomous = document.getElementById(`${prefix}-autonomous`);
-
-            const isGhidra = (disassembler?.value === 'ghidra');
-
-            // 1. Rename functions (IDA Pro only)
-            if (functions) {
-                if (isGhidra) {
-                    if (functions.checked) functions.dataset.prevChecked = 'true';
-                    functions.checked = false;
-                    functions.disabled = true;
-                    functions.closest('.bl-toggle')?.classList.add('disabled');
-                    const hint = functions.closest('.bl-toggle')?.querySelector('small');
-                    if (hint) hint.textContent = 'Unavailable with Ghidra; requires IDA Pro';
-                    if (functions.closest('.bl-toggle')) functions.closest('.bl-toggle').title = 'In-database function renaming requires IDA Pro.';
-                } else {
-                    functions.disabled = false;
-                    functions.closest('.bl-toggle')?.classList.remove('disabled');
-                    if (functions.dataset.prevChecked === 'true') {
-                        functions.checked = true;
-                        delete functions.dataset.prevChecked;
-                    }
-                    const hint = functions.closest('.bl-toggle')?.querySelector('small');
-                    if (hint) hint.textContent = 'LLM-assisted function naming';
-                    if (functions.closest('.bl-toggle')) functions.closest('.bl-toggle').title = '';
-                }
-            }
-
-            // 2. Include addresses (IDA Pro only, requires rename functions)
-            if (addresses) {
-                if (isGhidra) {
-                    addresses.checked = false;
-                    addresses.disabled = true;
-                    addresses.closest('.bl-toggle')?.classList.add('disabled');
-                    const hint = addresses.closest('.bl-toggle')?.querySelector('small');
-                    if (hint) hint.textContent = 'Unavailable with Ghidra';
-                } else {
-                    addresses.disabled = !functions?.checked;
-                    addresses.closest('.bl-toggle')?.classList.toggle('disabled', addresses.disabled);
-                    const hint = addresses.closest('.bl-toggle')?.querySelector('small');
-                    if (hint) hint.textContent = 'Append original address to names';
-                }
-            }
-
-            // 3. Rename variables (IDA Pro only)
-            if (variables) {
-                if (isGhidra) {
-                    if (variables.checked) variables.dataset.prevChecked = 'true';
-                    variables.checked = false;
-                    variables.disabled = true;
-                    variables.closest('.bl-toggle')?.classList.add('disabled');
-                    const hint = variables.closest('.bl-toggle')?.querySelector('small');
-                    if (hint) hint.textContent = 'Unavailable with Ghidra; requires IDA Pro';
-                    if (variables.closest('.bl-toggle')) variables.closest('.bl-toggle').title = 'In-database variable renaming requires IDA Pro.';
-                } else {
-                    variables.disabled = false;
-                    variables.closest('.bl-toggle')?.classList.remove('disabled');
-                    if (variables.dataset.prevChecked === 'true') {
-                        variables.checked = true;
-                        delete variables.dataset.prevChecked;
-                    }
-                    const hint = variables.closest('.bl-toggle')?.querySelector('small');
-                    if (hint) hint.textContent = 'Recover meaningful local names';
-                    if (variables.closest('.bl-toggle')) variables.closest('.bl-toggle').title = '';
-                }
-            }
-
-            // 4. In-database investigation (IDA Pro only)
-            if (autonomous) {
-                if (isGhidra) {
-                    if (autonomous.checked) autonomous.dataset.prevChecked = 'true';
-                    autonomous.checked = false;
-                    autonomous.disabled = true;
-                    autonomous.closest('.bl-toggle')?.classList.add('disabled');
-                    const hint = autonomous.closest('.bl-toggle')?.querySelector('small');
-                    if (hint) hint.textContent = 'Unavailable with Ghidra Headless; requires IDA Pro';
-                    if (autonomous.closest('.bl-toggle')) autonomous.closest('.bl-toggle').title = 'Agent-guided in-database investigation requires IDA Pro.';
-                } else {
-                    autonomous.disabled = false;
-                    autonomous.closest('.bl-toggle')?.classList.remove('disabled');
-                    if (autonomous.dataset.prevChecked === 'true') {
-                        autonomous.checked = true;
-                        delete autonomous.dataset.prevChecked;
-                    }
-                    const hint = autonomous.closest('.bl-toggle')?.querySelector('small');
-                    if (hint) hint.textContent = 'Agent-guided IDA investigation';
-                    if (autonomous.closest('.bl-toggle')) autonomous.closest('.bl-toggle').title = '';
-                }
-            }
-
-            // 5. Workspace analysis requires workspace export
-            if (analyze && workspace) {
-                analyze.disabled = !workspace.checked;
-                analyze.closest('.bl-toggle')?.classList.toggle('disabled', analyze.disabled);
-            }
-
-        };
-
-        // Interactive side-by-side Disassembler Cards (IDA Pro vs Ghidra)
-        document.querySelectorAll('.bl-disasm-card:not(.disabled)').forEach(card => {
-            card.addEventListener('click', () => {
-                const disasm = card.dataset.disasm;
-                const hiddenInput = document.getElementById('bl-run-disassembler');
-                if (!hiddenInput || hiddenInput.value === disasm) return;
-
-                hiddenInput.value = disasm;
-
-                document.querySelectorAll('.bl-disasm-card').forEach(c => {
-                    const isActive = (c.dataset.disasm === disasm);
-                    c.classList.toggle('active', isActive);
-                    const radioIcon = c.querySelector('.bl-disasm-radio .material-symbols-outlined');
-                    if (radioIcon) {
-                        radioIcon.textContent = isActive ? 'radio_button_checked' : 'fiber_manual_record';
-                    }
-                });
-
-                hiddenInput.dispatchEvent(new Event('change'));
-            });
-        });
-
-        ['bl-run', 'bl-set'].forEach(prefix => {
-
-            document.getElementById(`${prefix}-rename-functions`)?.addEventListener('change', () => syncDependencies(prefix));
-
-            document.getElementById(`${prefix}-workspace`)?.addEventListener('change', () => syncDependencies(prefix));
-
-            document.getElementById(`${prefix}-disassembler`)?.addEventListener('change', () => syncDependencies(prefix));
-
-            syncDependencies(prefix);
-
-        });
-
-
-
-        // Browse buttons
-
-        document.getElementById('bl-browse-path')?.addEventListener('click', async () => {
-
-            const input = document.getElementById('bl-path');
-
-            const btn = document.getElementById('bl-browse-path');
-
-            if (!input || !btn) return;
-
-            btn.disabled = true;
-
-            try {
-
-                const res = await request(`/api/binary-lab/select-folder?initial=${encodeURIComponent(input.value || '')}`);
-
-                if (!res.cancelled && res.path) {
-
-                    input.value = res.path;
-
-                }
-
-            } catch (err) {
-
-                showNotification(err.message || 'Folder selection failed.');
-
-            } finally {
-
-                btn.disabled = false;
-
-            }
-
-        });
-
-
-
-        document.getElementById('bl-browse-ida')?.addEventListener('click', async () => {
-
-            const input = document.getElementById('bl-set-ida');
-
-            const btn = document.getElementById('bl-browse-ida');
-
-            if (!input || !btn) return;
-
-            btn.disabled = true;
-
-            try {
-
-                const res = await request(`/api/binary-lab/select-ida?initial=${encodeURIComponent(input.value || '')}`);
-
-                if (!res.cancelled && res.path) {
-
-                    input.value = res.path;
-
-                }
-
-            } catch (err) {
-
-                showNotification(err.message || 'File selection failed.');
-
-            } finally {
-
-                btn.disabled = false;
-
-            }
-
-        });
-
-
-
-        const handleGhidraBrowse = async (mode = 'folder') => {
-
-            const input = document.getElementById('bl-set-ghidra');
-
-            const btn = document.getElementById(mode === 'file' ? 'bl-browse-ghidra' : 'bl-browse-ghidra-folder');
-
-            if (!input || !btn) return;
-
-            btn.disabled = true;
-
-            try {
-
-                const res = await request(`/api/binary-lab/select-ghidra?mode=${mode}&initial=${encodeURIComponent(input.value || '')}`);
-
-                if (!res.cancelled && res.path) {
-
-                    input.value = res.path;
-
-                }
-
-            } catch (err) {
-
-                showNotification(err.message || 'Selection failed.');
-
-            } finally {
-
-                btn.disabled = false;
-
-            }
-
-        };
-
-
-
-        document.getElementById('bl-browse-ghidra-folder')?.addEventListener('click', () => handleGhidraBrowse('folder'));
-
-        document.getElementById('bl-browse-ghidra')?.addEventListener('click', () => handleGhidraBrowse('file'));
-
-
-
-        document.getElementById('bl-browse-goresym')?.addEventListener('click', async () => {
-
-            const input = document.getElementById('bl-set-goresym');
-
-            const btn = document.getElementById('bl-browse-goresym');
-
-            if (!input || !btn) return;
-
-            btn.disabled = true;
-
-            try {
-
-                const res = await request(`/api/binary-lab/select-goresym?initial=${encodeURIComponent(input.value || '')}`);
-
-                if (!res.cancelled && res.path) {
-
-                    input.value = res.path;
-
-                }
-
-            } catch (err) {
-
-                showNotification(err.message || 'File selection failed.');
-
-            } finally {
-
-                btn.disabled = false;
-
-            }
-
-        });
-
-
-
-        document.getElementById('bl-browse-ilspycmd')?.addEventListener('click', async () => {
-
-            const input = document.getElementById('bl-set-ilspycmd');
-
-            const btn = document.getElementById('bl-browse-ilspycmd');
-
-            if (!input || !btn) return;
-
-            btn.disabled = true;
-
-            try {
-
-                const res = await request(`/api/binary-lab/select-ilspycmd?initial=${encodeURIComponent(input.value || '')}`);
-
-                if (!res.cancelled && res.path) {
-
-                    input.value = res.path;
-
-                }
-
-            } catch (err) {
-
-                showNotification(err.message || 'File selection failed.');
-
-            } finally {
-
-                btn.disabled = false;
-
-            }
-
-        });
-
-
-
-        const setupProviderControls = (prefix) => {
-            const mountEl = document.getElementById(`${prefix}-ai-provider-mount`);
-            if (!mountEl || !window.MantisAIProviderUI) return;
-            const ctrl = window.MantisAIProviderUI.createController({
-                profile: 'binary_lab',
-                prefix,
-                showSaveButton: false,
-                showInheritToggle: true,
-                showAdvancedLimits: true,
-                onChange: (updated) => {
-                    state.settings = updated;
-                },
-            });
-            state.aiControllers[prefix] = ctrl;
-            document.getElementById(`${prefix}-ai-provider`)?.addEventListener('change', () => window.MantisAIGate?.apply());
-            ctrl.mount(mountEl, state.settings);
-        };
-
-        setupProviderControls('bl-run');
-
-        setupProviderControls('bl-set');
-
-
-
-        document.getElementById('bl-settings')?.addEventListener('submit', saveEngineSettings);
-        document.getElementById('bl-open-tools')?.addEventListener('click', () => window.openSettingsSection?.('analysis-tools'));
-
-        document.getElementById('bl-refresh')?.addEventListener('click', () => refreshJobs(true));
-
-
-
-                // Job Detail Tabs switching
-
-        document.querySelectorAll('[data-bl-job-tab]').forEach(btn => btn.addEventListener('click', () => {
-
-            state.jobTab = btn.dataset.blJobTab;
-
-            render();
-
-            if (state.selectedJob) {
-
-                if (['functions', 'variables'].includes(state.jobTab) && !state.catalogs[slot(state.selectedJob)]) {
-
-                    loadCatalogs(state.selectedJob);
-
-                } else if (state.jobTab === 'ida-log') {
-
-                    loadIdaLog(state.selectedJob);
-
-                } else if (state.jobTab === 'analysis' && state.analysisMode === 'md') {
-
-                    loadMarkdownReport();
-
-                }
-
-            }
-
-        }));
-
-
-
-        // Analysis toolbar controls
-
-        document.getElementById('bl-switch-html')?.addEventListener('click', () => {
-
-            state.analysisMode = 'html';
-
-            render();
-
-        });
-
-        document.getElementById('bl-switch-md')?.addEventListener('click', () => {
-
-            state.analysisMode = 'md';
-
-            render();
-
-            loadMarkdownReport();
-
-        });
-
-
-
-        // "View AI Analysis" buttons from Sample Queue
-
-        document.querySelectorAll('div.bl-qc-quick-tab').forEach(tile => tile.addEventListener('keydown', event => {
-            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); tile.click(); }
-        }));
-
-        document.querySelectorAll('.bl-qc-quick-tab').forEach(btn => btn.addEventListener('click', () => {
-
-            const tab = btn.dataset.tab;
-            state.activeSampleIndex = Number(btn.dataset.sampleIdx || 0);
-
-            if (tab) {
-
-                state.jobTab = tab;
-
-                render();
-
-            }
-
-        }));
-
-
-
-        document.querySelectorAll('.bl-view-analysis-btn').forEach(btn => btn.addEventListener('click', () => {
-
-            state.activeSampleIndex = Number(btn.dataset.sampleIdx || 0);
-
-            state.jobTab = 'analysis';
-
-            render();
-
-            if (state.analysisMode === 'md') {
-
-                loadMarkdownReport();
-
-            }
-
-        }));
-
-
-
-        // Functions filters
-
-        document.getElementById('bl-fn-search')?.addEventListener('input', (e) => {
-
-            state.fnFilter = e.target.value;
-
-            render();
-
-            const inp = document.getElementById('bl-fn-search');
-
-            if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-
-        });
-
-        document.getElementById('bl-fn-score-filter')?.addEventListener('change', (e) => {
-
-            state.fnScoreFilter = e.target.value;
-
-            render();
-
-        });
-
-
-
-        // Variables filters
-
-        document.getElementById('bl-var-search')?.addEventListener('input', (e) => {
-
-            state.varFilter = e.target.value;
-
-            render();
-
-            const inp = document.getElementById('bl-var-search');
-
-            if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-
-        });
-
-        document.getElementById('bl-var-kind-filter')?.addEventListener('change', (e) => {
-
-            state.varKindFilter = e.target.value;
-
-            render();
-
-        });
-
-
-
-        // IDA Log tools
-
-        document.getElementById('bl-ida-filter')?.addEventListener('input', (e) => {
-
-            state.idaLogFilter = e.target.value;
-
-            render();
-
-            const inp = document.getElementById('bl-ida-filter');
-
-            if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-
-        });
-
-        document.getElementById('bl-ida-filter-noise')?.addEventListener('change', (e) => {
-
-            state.idaFilterNoise = !!e.target.checked;
-
-            render();
-
-        });
-
-
-
-        document.getElementById('bl-ida-autoscroll')?.addEventListener('change', (e) => {
-
-            state.idaAutoScroll = !!e.target.checked;
-
-        });
-
-        document.getElementById('bl-ida-refresh')?.addEventListener('click', () => {
-
-            if (state.selectedJob) loadIdaLog(state.selectedJob);
-
-        });
-
-        document.getElementById('bl-ida-copy')?.addEventListener('click', () => {
-
-            const logData = state.idaLogs[slot(state.selectedJob)];
-
-            if (logData && logData.content) {
-
-                navigator.clipboard.writeText(logData.content);
-
-                showNotification('IDA log copied to clipboard.');
-
-            }
-
-        });
-
-
-
-        document.querySelectorAll('[data-job-id]').forEach(card => card.addEventListener('click', async () => {
-
-            const jid = card.dataset.jobId;
-
-            if (state.selectedJob !== jid) {
-
-                state.selectedJob = jid;
-                state.activeSampleIndex = 0;
-
-                state.showArtifacts = false;
-
-            }
-
-            render();
-
-            try {
-
-                const fullJob = await request(`/api/binary-lab/jobs/${encodeURIComponent(jid)}`);
-
-                const index = state.jobs.findIndex(job => job.job_id === jid);
-
-                if (index >= 0) state.jobs[index] = fullJob;
-
-                render();
-
-            } catch (e) {}
-
-        }));
-
-
-
-        document.getElementById('bl-cancel')?.addEventListener('click', async () => {
-
-            const btn = document.getElementById('bl-cancel');
-
-            if (btn) btn.disabled = true;
-
-            try {
-
-                await request(`/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}/cancel`, { method: 'POST' });
-
-                await refreshJobs();
-
-            } catch (e) {
-
-                showNotification(e.message);
-
-                if (btn) btn.disabled = false;
-
-            }
-
-        });
-
-
-
-        document.getElementById('bl-resume')?.addEventListener('click', async () => {
-
-            const btn = document.getElementById('bl-resume');
-
-            if (btn) btn.disabled = true;
-
-            try {
-
-                await request(`/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}/resume`, { method: 'POST' });
-
-                await refreshJobs();
-
-            } catch (e) {
-
-                showNotification(e.message);
-
-                if (btn) btn.disabled = false;
-
-            }
-
-        });
-
-
-
-        document.getElementById('bl-delete')?.addEventListener('click', async () => {
-
-            const targetJobId = state.selectedJob;
-
-            if (!targetJobId) return;
-
-            const confirmed = await window.mantisConfirm({
-                title: 'Delete Analysis Job',
-                message: 'Delete this Binary Lab job and all generated artifacts?',
-                details: `Job ID: ${targetJobId}`,
-                confirmText: 'Delete Job',
-                danger: true,
-                icon: 'delete'
-            });
-            if (!confirmed) return;
-
-            const btn = document.getElementById('bl-delete');
-
-            if (btn) {
-
-                btn.disabled = true;
-
-                btn.innerHTML = '<span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Deleting...';
-
-            }
-
-            try {
-
-                // Optimistically remove from state and re-render immediately so the job vanishes right away
-
-                state.jobs = (state.jobs || []).filter(job => job.job_id !== targetJobId);
-
-                state.selectedJob = state.jobs.length > 0 ? state.jobs[0].job_id : '';
-
-                state.showArtifacts = false;
-
-                state._explicitEmptyConfirmed = true;
-
-                render();
-
-
-
-                // Delete on server
-
-                await request(`/api/binary-lab/jobs/${encodeURIComponent(targetJobId)}`, { method: 'DELETE' });
-
-
-
-                // Synchronize with server
-
-                await refreshJobs(true);
-
-                showNotification('Job deleted successfully.');
-
-            } catch (e) {
-
-                showNotification(e.message || 'Failed to delete job.');
-
-                await refreshJobs(true);
-
-            }
-
-        });
-
-
-
-        document.getElementById('bl-artifacts')?.addEventListener('click', async () => {
-
-            state.showArtifacts = !state.showArtifacts;
-
-            const target = document.getElementById('bl-artifact-list');
-
-            const btn = document.getElementById('bl-artifacts');
-
-            if (!state.showArtifacts) {
-
-                if (target) target.innerHTML = '';
-
-                if (btn) btn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">folder_open</span> All Files';
-
-                btn?.classList.remove('active');
-
-            } else {
-
-                if (btn) {
-
-                    btn.innerHTML = '<span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Loading...';
-
-                    btn.classList.add('active');
-
-                }
-
-                await loadArtifacts();
-
-                if (btn) btn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">folder_off</span> Hide Files';
-
-            }
-
-        });
-
-
-
-        document.querySelectorAll('[data-investigation-index]').forEach(button => button.addEventListener('click', () => window.addAnalysisToCase(state.selectedJob, Number(button.dataset.investigationIndex))));
-
-        document.querySelectorAll('[data-triage-index]').forEach(button => button.addEventListener('click', () => {
-            const index = Number(button.dataset.triageIndex);
-            const job = state.jobs.find(item => item.job_id === state.selectedJob);
-            window.StaticTriage.open(`/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}/triage?sample_index=${index}`, job?.samples?.[index]?.name || 'Sample');
-        }));
-
-        document.getElementById('bl-sample-picker')?.addEventListener('change', event => {
-            state.activeSampleIndex = Number(event.target.value);
-            render();
-            if (state.jobTab === 'analysis' && state.analysisMode === 'md') loadMarkdownReport();
-        });
-
-        document.querySelectorAll('[data-case-index]').forEach(button => button.addEventListener('click', async () => {
-
-            const origHtml = button.innerHTML;
-
-            button.disabled = true;
-
-            button.innerHTML = '<span class="material-symbols-outlined mantis-spin" aria-hidden="true">progress_activity</span> Starting...';
-
-            try {
-
-                const sampleIndex = Number(button.dataset.caseIndex);
-                const jobId = state.selectedJob;
-                const preview = await request(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}/case/preview?sample_index=${sampleIndex}`);
-                window.CaseTools.addToCase({
-                    title: 'Add Binary Lab evidence to Case Manager',
-                    open: 'evidence',
-                    notice: 'Selected evidence and a sample reference are shared with the case. Candidate network strings remain unverified.',
-                    items: preview.observations.slice(0, 50).map((item, index) => ({
-                        part: 'selected', label: `${item.type}: ${item.value}`, detail: item.statement,
-                        data: index, checked: item.confidence === 'observed',
-                    })),
-                    extra: { analysis: { job_id: jobId, sample_index: sampleIndex } },
-                    send: ({ selected, analysis, ...body }) => window.CaseTools.api('/add', 'POST', {
-                        ...body, analysis: { ...analysis, evidence_indexes: selected || [] },
-                    }),
-                });
-
-            } catch (error) { 
-
-                showNotification(error.message, 'error'); 
-
-            } finally {
-
-                button.disabled = false;
-
-                button.innerHTML = origHtml;
-
-            }
-
-        }));
-    }
-
-
-
-    async function load() {
-
-        shell();
-
-        try {
-
-            [state.status, state.settings] = await Promise.all([request('/api/binary-lab/status'), request('/api/binary-lab/settings')]);
-
-            const jobs = await request('/api/binary-lab/jobs?limit=100');
-
-            state.jobs = jobs.jobs || [];
-
-            if (state.jobs.length > 0 && !state.selectedJob) {
-
-                state.selectedJob = state.jobs[0].job_id;
-
-                try {
-
-                    const full = await request(`/api/binary-lab/jobs/${encodeURIComponent(state.selectedJob)}`);
-
-                    state.jobs[0] = full;
-
-                } catch (e) {}
-
-            }
-
-            state.loaded = true;
-
-            render();
-
-        } catch (error) {
-
-            document.getElementById('bl-content').innerHTML = `<div class="bl-error"><span class="material-symbols-outlined" aria-hidden="true">warning</span>${esc(error.message)}</div>`;
-
+        const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT), nodes = [];
+        while (walker.nextNode()) if (/0x[0-9a-f]{4,}/i.test(walker.currentNode.data) && !walker.currentNode.parentElement.closest('pre, code, a, button')) nodes.push(walker.currentNode);
+        for (const node of nodes) {
+            const parts = node.data.split(/\b(0x[0-9a-f]{4,})\b/i);
+            if (!parts.some((text, i) => i % 2 && known.has(hex(text)))) continue;
+            node.replaceWith(...parts.map((text, i) => i % 2 && known.has(hex(text)) && left-- > 0 ? link(text, known.get(hex(text))) : text));
         }
-
     }
 
+    // ---- Technical Details ----
+    function renderTechnical(job, sample, body) {
+        const entry = hasWorkspace(sample) ? catalogs(job) : null, data = entry?.data;
+        const triage = button('Static Triage', '', 'triage');
+        if (!data) {
+            paint(body, entry?.error ? failed('The details could not be loaded', entry) : entry ? loading('Loading technical details') : stateHtml('empty', 'No technical details', isActive(job) ? 'They appear when the workspace is exported.' : 'This sample has no exported workspace. A static triage of the file is still possible.', triage));
+            return;
+        }
+        const totals = { functions: data.functions.length, variables: data.variables.length, strings: data.strings_total ?? data.strings?.length, imports: data.imports?.length };
+        const kinds = { functions: [['', 'All functions'], ['flagged', 'Marked by the triage'], ['named', 'With a name'], ['unnamed', 'Without a name']], variables: [['', 'All variables'], ['argument', 'Arguments'], ['local', 'Local variables'], ['named', 'Renamed']],
+            strings: [['', 'All strings'], ...[...new Set((data.strings || []).flatMap(x => x.categories))].sort().map(c => [c, c.replace(/_/g, ' ')])], imports: [['', 'All imports'], ...[...new Set((data.imports || []).flatMap(x => x.capabilities))].sort().map(c => [c, c.replace(/_/g, ' ')])] }[state.tech];
+        paint(body, `<div class="bl-bar"><div class="mantis-tabs bl-sub" role="tablist" aria-label="Technical details">${Object.entries(TECH).map(([id, label]) => `<button type="button" role="tab" data-bl-act="tech" data-tech="${id}" aria-selected="${id === state.tech}">${label} <small>${Number(totals[id] || 0).toLocaleString()}</small></button>`).join('')}</div>
+            <span class="bl-gap"></span>${triage}</div>
+            <div class="bl-bar"><input type="search" class="hd-input" id="bl-tech-filter" placeholder="Search ${TECH[state.tech].toLowerCase()}" aria-label="Search ${TECH[state.tech].toLowerCase()}" autocomplete="off"><select class="hd-input" id="bl-tech-kind" aria-label="Filter">${kinds.map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join('')}</select><span class="hd-muted" id="bl-tech-count" role="status"></span></div>
+            <div id="bl-tech-table"></div>`);
+        if (!kinds.some(k => k[0] === state.kind)) state.kind = '';
+        if ($('bl-tech-filter').value !== state.text) $('bl-tech-filter').value = state.text;
+        $('bl-tech-kind').value = state.kind;
+        renderTechTable(data);
+    }
 
+    function renderTechTable(data) {
+        const words = state.text.trim().toLowerCase(), kind = state.kind, has = (...values) => !words || values.join(' ').toLowerCase().includes(words);
+        const address = fn => String(fn.address || fn.entry_point || ''), auto = name => /^(?:sub|fun|nullsub|j_sub|loc)_/i.test(name || '');
+        const tags = list => esc((list || []).map(x => x.replace(/_/g, ' ')).join(', '));
+        const refs = list => (list || []).slice(0, 3).map(a => openFunction(a, a)).join(' ') + ((list || []).length > 3 ? ` <span class="hd-muted">+${list.length - 3}</span>` : '');
+        const views = {
+            functions: [['Function', 'Address', '#Size', 'Can do', 'Calls'], (data.functions || []).filter(f => has(f.name, f.original_name, address(f), (f.capabilities || []).join(' '), (f.imports_called || []).join(' ')) && (!kind || (kind === 'flagged' ? f.triage_score > 0 : kind === 'named' ? !auto(f.name) : auto(f.name)))),
+                f => `<td>${openFunction(address(f), f.name || address(f))}${f.original_name && f.original_name !== f.name ? `<small class="hd-mono">${esc(f.original_name)}</small>` : ''}</td><td class="hd-mono">${esc(address(f))}</td><td class="bl-num">${f.size ? Number(f.size).toLocaleString() : ''}</td><td>${tags(f.capabilities)}</td><td class="hd-mono bl-wrap">${esc((f.imports_called || []).slice(0, 4).join(', '))}${(f.imports_called || []).length > 4 ? ` +${f.imports_called.length - 4}` : ''}</td>`],
+            variables: [['Function', 'Variable', 'Type', 'Location', 'Role'], (data.variables || []).filter(v => has(v.function_name, v.name, v.type) && (!kind || (kind === 'argument' ? v.argument : kind === 'local' ? !v.argument : v.user_name))),
+                v => `<td>${openFunction(v.function_address, v.function_name || v.function_address)}</td><td class="hd-mono">${esc(v.name || (v.count != null ? count(v.count, 'variable') : ''))}</td><td class="hd-mono">${esc(v.type)}</td><td class="hd-mono">${esc(v.location)}</td><td>${v.name ? v.argument ? 'Argument' : 'Local' : ''}${v.user_name ? ', renamed' : ''}</td>`],
+            strings: [['Text', 'Kind', 'Used by', ''], (data.strings || []).filter(x => has(x.text, x.address) && (!kind || x.categories.includes(kind))),
+                x => `<td class="hd-mono bl-wrap">${esc(x.text)}</td><td>${tags(x.categories)}</td><td>${refs(x.referenced_by)}</td><td>${copyButton(x.text, 'text')}</td>`],
+            imports: [['Name', 'Library', 'Used for', 'Called by'], (data.imports || []).filter(x => has(x.name, x.module) && (!kind || x.capabilities.includes(kind))),
+                x => `<td class="hd-mono">${esc(x.name)}</td><td class="hd-mono">${esc(x.module)}</td><td>${tags(x.capabilities)}</td><td>${refs(x.called_by)}</td>`],
+        };
+        const [heads, rows, cell] = views[state.tech], shown = rows.slice(0, state.limit), all = data[state.tech]?.length || 0;
+        const partial = state.tech === 'strings' && data.strings_total > all ? ` of the first ${all.toLocaleString()} from ${data.strings_total.toLocaleString()}` : '';
+        $('bl-tech-count').textContent = rows.length === all && !partial ? '' : `${rows.length.toLocaleString()} found${partial}`;
+        paint($('bl-tech-table'), rows.length ? `<div class="hd-table-wrap" tabindex="0" role="region" aria-label="${TECH[state.tech]}"><table class="hd-table bl-tech is-${state.tech}"><thead><tr>${heads.map(h => `<th ${h.startsWith('#') ? 'class="bl-num"' : ''}>${h.replace('#', '')}</th>`).join('')}</tr></thead><tbody>${shown.map(row => `<tr>${cell(row)}</tr>`).join('')}</tbody></table></div>
+            ${rows.length > shown.length ? `<p class="bl-center">${button(`Show ${Math.min(PAGE, rows.length - shown.length)} More`, '', 'more')} <span class="hd-muted">${shown.length.toLocaleString()} of ${rows.length.toLocaleString()}</span></p>` : ''}`
+            : stateHtml(all ? 'search' : 'empty', all ? 'Nothing matches' : `No ${TECH[state.tech].toLowerCase()}`, all ? 'Change the search or the filter.' : 'The analysis recorded none for this sample.'));
+    }
 
-    /** Links the analysis of one sample to a case, together with the indicators that the analyst ticks. */
+    // ---- External Intelligence ----
+    const SOURCES = { vt: ['VirusTotal', ''], triage: ['Triage', 'Sample uploaded'], ktip_sandbox: ['Kaspersky Sandbox', 'Sample uploaded. Not given to AI'], ktip_similarity: ['Kaspersky Similarity', 'Sample uploaded. Not given to AI'], combined: ['Combined AI report', 'Without Kaspersky results'] };
+    const SOURCE_STATE = { complete: ['Done', 'ok'], queued: ['Waiting', 'run'], running: ['Running', 'run'], failed: ['Failed', 'bad'], error: ['Failed', 'bad'], cancelled: ['Cancelled', 'idle'], skipped: ['Skipped', 'idle'] };
+    function renderExternal(job, sample, body) {
+        const boxes = sample.sandbox || {}, names = Object.keys(SOURCES).filter(id => boxes[id]), output = outputOf(job);
+        const rows = names.map(id => {
+            const item = boxes[id], [title, note] = SOURCES[id], [word, tone] = SOURCE_STATE[item.status] || [item.status, 'idle'];
+            const related = (item.related_hashes || []).map(h => `<li><a class="hd-mono" href="?type=hash&amp;lookup=${encodeURIComponent(h)}" target="_blank" rel="noopener">${esc(h)}</a></li>`).join('');
+            const archive = id === 'ktip_sandbox' && item.status === 'complete' && item.task_id && sandboxKey('tip') ? `<form class="bl-bar" data-bl-ktip="${esc(item.task_id)}"><select class="hd-input" name="kind" aria-label="Kind of file"><option value="drop_file">Dropped file</option><option value="transferred_file">Transferred file</option></select><input class="hd-input hd-mono" name="md5" required pattern="[A-Fa-f0-9]{32}" maxlength="32" placeholder="MD5 from the report" aria-label="MD5 from the report"><button type="submit" class="sigma-btn-secondary hd-small">${icon('download')} Protected ZIP</button></form>` : '';
+            return `<tr ${id.startsWith('ktip_') ? 'data-ai-withheld' : ''}><td><strong>${title}</strong>${note ? `<small>${note}</small>` : ''}</td><td>${stateWord(tone, word)}</td><td class="bl-wrap">${esc(item.message || '')}${related ? `<ul class="bl-texts">${related}</ul>` : ''}${archive}</td><td>${item.report_path ? `<a class="sigma-btn-secondary hd-small" target="_blank" rel="noopener" href="${fileUrl(job.job_id, item.report_path)}">${icon('open_in_new')} ${id === 'combined' ? 'Report' : 'Raw data'}</a>` : ''}</td></tr>`;
+        }).join('');
+        const step = steps(job).find(s => s.key === 'attribution');
+        paint(body, `${rows ? part('Services', `<div class="hd-table-wrap"><table class="hd-table"><thead><tr><th>Service</th><th>State</th><th>Result</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`) : part('Services', '<p class="hd-muted">No external service was selected. The sample was not uploaded.</p>')}
+            ${part('Threat attribution', output?.has_attribution ? `${attributionHtml(output)}${output.attribution_report_path ? `<p>${button('Read the Lookup', '', 'report-mode', { data: 'data-mode="attribution"' })}</p>` : ''}` : `<p class="hd-muted">${step.is === 'off' ? 'The lookup was not selected.' : `${STEP[step.is][0]}.`}</p>`)}
+            ${sample.sha256 ? part('Look up this sample', `<p>${button('Search SHA-256 in IOC Search', 'search', 'ioc', { data: `data-value="${esc(sample.sha256)}"` })}</p>`) + '<section class="bl-part" data-bl-enterprise hidden></section>' : ''}`);
+        // Commercial providers get only the hash, and only after a click. The sample is not uploaded.
+        const slot = body.querySelector('[data-bl-enterprise]');
+        if (slot && !slot.enxMount) window.EnterpriseIntel?.mount(slot, { kind: 'file', name: sample.sha256 });
+    }
+
+    // ---- Deliverables ----
+    const GROUPS = [['reports', 'Analysis reports'], ['databases', 'Databases and projects'], ['workspace', 'Decompiled code and workspace'], ['exports', 'Technical exports'], ['support', 'Logs and supporting files']];
+    const FILES = { 'report.html': 'Analysis report, HTML', 'report.pdf': 'Analysis report, PDF', 'report.md': 'Analysis report, Markdown', 'threat_attribution_result.md': 'Attribution lookup', 'analyzed.i64': 'IDA database after the analysis', 'analyzed.idb': 'IDA database after the analysis', 'original.i64': 'IDA database before renaming', 'original.idb': 'IDA database before renaming', 'agents.md': 'Instructions for coding agents',
+        'functions.json': 'Functions', 'strings.json': 'Strings', 'imports.json': 'Imports', 'triage_indicators.json': 'Triage findings', 'sample.json': 'File properties', 'function_variables.json': 'Variables', 'ida.log': 'IDA log', 'ghidra.log': 'Ghidra log', 'result.json': 'Result record' };
+    function groupOf(path) {
+        const p = path.toLowerCase(), name = p.split('/').pop();
+        if (p.startsWith('sandbox_evidence/') || /\.log$/.test(p) || /(^|\/)logs?\//.test(p)) return 'support';
+        if (/\.(idb|i64|gpr|gzf|gbf|id[0-2]|nam|til)$/.test(p) || /\.rep\//.test(p)) return 'databases';
+        if (/\.(yar|yara|rules|csv|dot|svg)$/.test(p) || /\/catalog\//.test(p)) return 'exports';
+        if (/workspace\//.test(p)) return 'workspace';
+        if (/\.(html?|pdf|md)$/.test(p)) return 'reports';
+        return /\.json$/.test(name) ? 'support' : 'workspace';
+    }
+    /** The optional interpretation by Hermes. The component keeps its own state for each sample. */
+    function renderAgentic(job, sample, body) {
+        if (isActive(job)) { paint(body, stateHtml('empty', 'The analysis is still running', 'An agentic analysis can use its results when the job has ended.')); return; }
+        paint(body, `<div data-sample="${state.sample}"></div>`);
+        window.AgenticAnalysis?.mount(body.firstElementChild, 'malware_analysis', { job_id: job.job_id, sample_index: state.sample });
+    }
+
+    function renderDeliverables(job, sample, body) {
+        if (isActive(job)) return paint(body, stateHtml('empty', 'Files are listed when the analysis ends'));
+        const entry = artifacts(job);
+        if (!entry.data) return paint(body, entry.error ? (/not available/i.test(entry.error) ? stateHtml('empty', 'No files', 'This job wrote no output.') : failed('The files could not be loaded', entry)) : loading('Loading files'));
+        // The folder of a sample ends with the start of its SHA-256. Files outside of all sample folders belong to the job.
+        const mine = s => path => { const [first, second] = path.split('/'); return !!s.sha256 && (first.toLowerCase().endsWith(`-${s.sha256.slice(0, 12)}`) || (first === 'sandbox_evidence' && second?.toLowerCase() === s.sha256)); };
+        const others = job.samples.filter(s => s !== sample).map(mine), files = entry.data.files.filter(f => mine(sample)(f.path) || !others.some(is => is(f.path)));
+        const html = GROUPS.map(([id, title]) => {
+            const rows = files.filter(f => groupOf(f.path) === id);
+            if (!rows.length) return '';
+            const rank = f => FILES[f.name.toLowerCase()] ? 0 : /\.(c|cs|asm|md)$/i.test(f.name) ? 1 : 2, sorted = rows.sort((a, b) => rank(a) - rank(b)), open = state.groups.has(id), shown = open ? sorted.slice(0, 1000) : sorted.slice(0, 6);
+            return part(title, `<div class="hd-table-wrap"><table class="hd-table bl-deliver"><tbody>${shown.map(f => { const view = /\.(html?|pdf|md|json|txt|log|c|cs|yar)$/i.test(f.name), short = f.path.split('/').slice(1).join('/') || f.path, known = FILES[f.name.toLowerCase()];
+                return `<tr><td><strong>${esc(known || f.name)}</strong><small class="hd-mono" title="${esc(f.path)}">${esc(short)}</small></td><td class="bl-num">${formatBytes(f.size)}</td><td><span class="bl-row-actions">${view ? `<a class="bl-icon-btn" target="_blank" rel="noopener" href="${fileUrl(job.job_id, f.path)}" title="Open" aria-label="Open ${esc(f.name)}">${icon('open_in_new')}</a>` : ''}<a class="bl-icon-btn" href="${fileUrl(job.job_id, f.path, true)}" download title="Download" aria-label="Download ${esc(f.name)}">${icon('download')}</a></span></td></tr>`; }).join('')}</tbody></table></div>
+                ${rows.length > 6 ? `<p>${button(open ? 'Show Fewer' : `Show All ${rows.length.toLocaleString()}`, '', 'group', { data: `data-group="${id}"` })}${open && rows.length > 1000 ? ' <span class="hd-muted">The first 1,000 are listed. The ZIP has all.</span>' : ''}</p>` : ''}`, count(rows.length, 'file'));
+        }).join('');
+        paint(body, html ? `<div class="bl-bar"><span class="hd-muted">${count(files.length, 'file')}, ${formatBytes(files.reduce((sum, f) => sum + f.size, 0))}${job.samples.length > 1 ? ' for this sample' : ''}</span><span class="bl-gap"></span>${button(job.samples.length > 1 ? 'Download Whole Job as ZIP' : 'Download All as ZIP', 'folder_zip', 'zip')}</div>${html}`
+            : stateHtml('empty', 'No files for this sample', sample.status === 'complete' ? '' : 'Its analysis did not finish.'));
+    }
+
+    // ---- Execution Logs ----
+    const EVENTS = { sample_started: 'Started', sample_stage: 'Step', sample_status: 'Status', sample_finished: 'Finished', batch_finished: 'Job ended', log: 'Message', progress: 'Progress', adapter_error: 'Error', interrupted: 'Interrupted', resume_requested: 'Resumed', omni_event: 'Engine', genesect_event: 'Engine' };
+    /** Messages of graphical IDA plugins, which do not run without a window. */
+    const NOISE = /pyside6 can only be used|qtwidgets' is not defined|_verify_prerequisites\(\)|(?:from|import) (?:pyqt5|pyside6)|rikugan_plugin\.py|apply_callee_type_ex\.py|comida\.py|auto_re\.py|findfuncmain\.py|OMNI_EVENT/i;
+    function renderLogs(job, sample, body) {
+        const events = state.log === 'events', entry = events ? null : engineLog(job);
+        paint(body, `<div class="bl-bar"><div class="mantis-tabs bl-sub" role="tablist" aria-label="Logs"><button type="button" role="tab" data-bl-act="log" data-log="engine" aria-selected="${!events}">Engine log</button><button type="button" role="tab" data-bl-act="log" data-log="events" aria-selected="${events}">Job events</button></div>
+            <input type="search" class="hd-input" id="bl-log-filter" placeholder="Filter lines" aria-label="Filter lines" autocomplete="off">${events ? '' : `<label class="bl-check"><input type="checkbox" id="bl-log-noise"> Hide plugin messages</label>`}
+            ${isActive(job) ? '<label class="bl-check"><input type="checkbox" id="bl-log-follow"> Follow</label>' : ''}<span class="bl-gap"></span><span class="hd-muted" id="bl-log-count"></span>
+            <button type="button" class="bl-icon-btn" data-bl-act="copy-log" title="Copy the shown lines" aria-label="Copy the shown lines">${icon('content_copy')}</button><button type="button" class="bl-icon-btn" data-bl-act="refresh-log" title="Refresh" aria-label="Refresh">${icon('refresh')}</button></div>
+            <pre class="bl-log dark-scroll" id="bl-log" tabindex="0"></pre>`);
+        if ($('bl-log-noise')) $('bl-log-noise').checked = state.noise;
+        if ($('bl-log-follow')) $('bl-log-follow').checked = state.follow;
+        const words = $('bl-log-filter').value.trim().toLowerCase();
+        const all = events ? (job.events || []).filter(e => (e.index ?? state.sample) === state.sample).map(e => `${formatDate(e.time)}  ${EVENTS[e.kind] || e.kind}  ${e.message || e.stage || e.status || e.line || ''}`) : String(entry.data?.content || '').split(/\r?\n/);
+        const lines = all.filter(line => (events || !state.noise || !NOISE.test(line)) && (!words || line.toLowerCase().includes(words)));
+        const log = $('bl-log'), empty = events || entry.data ? (all.some(Boolean) ? 'No line matches.' : 'Nothing was logged.') : entry.error ? `The log could not be loaded: ${entry.error}` : 'Loading the log';
+        const text = lines.join('\n') || empty;
+        if (log.textContent !== text) { log.textContent = text; if (isActive(job) && state.follow) log.scrollTop = log.scrollHeight; }
+        $('bl-log-count').textContent = `${count(lines.filter(Boolean).length, 'line')}${entry?.data?.truncated ? ', end of a longer log' : ''}`;
+    }
+
+    // ---- Engine Settings ----
+    function buildSettings() {
+        const pane = paneOf('settings'), s = state.settings;
+        const open = [...pane.querySelectorAll('details[open]')].map(el => el.id);
+        const line = (label, hint, control, note = '') => `<div class="bl-line"><div><strong>${label}</strong>${hint ? `<small>${hint}</small>` : ''}</div><div class="bl-line-control">${control}</div><div class="bl-line-state">${note}</div></div>`;
+        const engineState = id => { const found = (s.engines || []).find(row => row.id === id), [tone, text] = window.MantisEngineStates[found?.state || 'not_configured']; return stateWord({ 'is-ready': 'ok', 'is-error': 'bad', 'is-warn': 'warn' }[tone] || 'idle', text); };
+        pane.innerHTML = `<form id="bl-settings" class="bl-panel" novalidate>
+            ${section('Engines', '', `${line('Default engine', 'For native code', `<select class="hd-input" id="bl-set-disassembler"><option value="ida">IDA Pro</option><option value="ghidra">Ghidra</option><option value="auto">Automatic: IDA Pro, else Ghidra</option></select>`)}
+                <ul class="bl-engine-list">${[['ida', 'IDA Pro'], ['ghidra', 'Ghidra'], ['ilspycmd', 'ILSpyCmd'], ['goresym', 'GoReSym']].map(([id, name]) => `<li><strong>${name}</strong>${engineState(id)}</li>`).join('')}</ul>
+                <p class="hd-muted bl-after">${isAdmin() ? '<button type="button" class="bl-link" data-bl-act="tools">Open Analysis Tools</button> to install, connect or verify engines.' : 'An administrator installs and connects engines.'}</p>`)}
+            ${section('Execution', '', `${line('Parallel AI requests', '1 to 16. IDA uses up to 8', `<input class="hd-input" id="bl-set-workers" type="number" min="1" max="16" value="${esc(s.workers)}" aria-label="Parallel AI requests">`)}
+                ${line('Token budget', 'Per job. 0 means no limit', `<input class="hd-input" id="bl-set-budget" type="number" min="0" step="1000" value="${esc(s.token_budget)}" aria-label="Token budget">`)}`)}
+            ${optionSections('bl-set')}
+            <div class="bl-save"><span id="bl-settings-note" class="hd-muted" role="status"></span>${button('Discard', '', 'discard', { small: false })}<button class="sigma-btn-primary" type="submit" id="bl-save">Save Settings</button></div></form>`;
+        $('bl-set-disassembler').value = ['ida', 'ghidra', 'auto'].includes(s.disassembler) ? s.disassembler : 'ida';
+        open.forEach(id => { if ($(id)) $(id).open = true; });
+        mountAi('bl-set');
+        syncOptions('bl-set');
+        setDirty(false);
+    }
+
+    function setDirty(on) {
+        state.dirty = on;
+        const note = $('bl-settings-note');
+        if (!note) return;
+        note.textContent = on ? 'Unsaved changes' : '';
+        document.querySelector('#bl-settings [data-bl-act="discard"]').hidden = !on;
+    }
+
+    async function saveSettings() {
+        for (const [id, text] of [['bl-set-workers', 'Parallel AI requests must be a whole number from 1 to 16.'], ['bl-set-budget', 'The token budget must be 0 or more.']]) {
+            const el = $(id);
+            if (el.value === '' || !Number.isInteger(Number(el.value)) || Number(el.value) < Number(el.min) || (el.max && Number(el.value) > Number(el.max))) { el.focus(); return toast(text, 'error'); }
+        }
+        const save = $('bl-save');
+        save.disabled = true;
+        try {
+            useSettings(await post('/api/binary-lab/settings', { ...readOptions('bl-set', true), disassembler: $('bl-set-disassembler').value, workers: Number($('bl-set-workers').value), token_budget: Number($('bl-set-budget').value) }));
+            state.engine = '';
+            buildSettings();
+            buildRunOptions();
+            window.MantisAIGate?.refresh?.();
+            toast('Settings saved.', 'success');
+        } catch (error) { toast(error.message, 'error'); } finally { if ($('bl-save')) $('bl-save').disabled = false; }
+    }
+
+    /** Reads engines and settings again. Unsaved changes in the page stay. */
+    async function reloadSettings() {
+        try { useSettings(await request('/api/binary-lab/settings')); } catch (_) { return; }
+        if (!$('bl-settings')) return;
+        if (state.dirty) controllers['bl-set']?.update(state.settings); else buildSettings();
+        if (state.touched) { controllers['bl-run']?.update(state.settings); syncNew(); } else buildRunOptions();
+    }
+
+    // ---- Reading jobs ----
+    async function refreshJobs(again = false) {
+        const ticket = ++listRequest, wanted = state.job;
+        try {
+            const [list, one] = await Promise.all([request('/api/binary-lab/jobs?limit=100'), wanted ? request(jobUrl(wanted)).catch(() => null) : null]);
+            if (ticket !== listRequest) return;
+            const known = new Map(state.jobs.map(job => [job.job_id, job]));
+            // The history has no events and no reports. Keep the ones that were read.
+            state.jobs = (list.jobs || []).map(job => ({ ...(known.get(job.job_id) || {}), ...job }));
+            if (one) { const at = state.jobs.findIndex(job => job.job_id === wanted); if (at >= 0) state.jobs[at] = one; else state.jobs.push(one); }
+            if (!state.jobs.some(job => job.job_id === state.job)) { state.job = state.jobs[0]?.job_id || ''; state.sample = 0; if (state.job) loadJob(state.job); }
+            if (state.view !== 'jobs') return renderCount();
+            const job = current();
+            if (job && state.job === wanted && (again || isActive(job))) {
+                if (state.tab === 'logs' && state.log === 'engine') engineLog(job, true);
+                if (again) { if (hasWorkspace(sampleOf(job))) catalogs(job, true); }
+            }
+            renderJobs();
+        } catch (error) { if (again) toast(`The jobs could not be loaded: ${error.message}`, 'error'); }
+    }
+
+    async function loadJob(id) {
+        try {
+            const job = await request(jobUrl(id)), at = state.jobs.findIndex(row => row.job_id === id);
+            if (at >= 0) state.jobs[at] = job; else state.jobs.unshift(job);
+            if (state.view === 'jobs') renderJobs();
+            return job;
+        } catch (error) { toast(error.message, 'error'); return null; }
+    }
+
+    function openJob(id, sample = 0, tab = 'overview') {
+        if (state.job !== id || state.sample !== sample) resetViews();
+        Object.assign(state, { job: id, sample, tab, open: true });
+        show('jobs');
+        loadJob(id);
+    }
+    const resetViews = () => Object.assign(state, { text: '', kind: '', limit: PAGE, groups: new Set(), report: 'reader' });
+    function change(values) { Object.assign(state, values); renderDetail(); }
+
+    // ---- Add to Case ----
+    /** One dialog for the sample, its evidence and its indicators. Everything keeps the job and the sample it comes from. */
     window.addAnalysisToCase = async (jobId, index) => {
         const T = window.CaseTools;
         try {
-            const d = await T.api(`/analysis/${encodeURIComponent(jobId)}/${index}`);
-            const list = d.indicators || [];
-            T.addToCase({ open: 'samples', extra: { analysis: { job_id: jobId, sample_index: index } },
-                summary: `<p><strong>${esc(d.name || 'Sample')}</strong> <span class="hd-mono cm-break">${esc(d.sha256 || '')}</span></p>`,
-                notice: `The case gets a reference to this analysis. The analysis stays in Binary Lab.${list.length ? ` Indicators found by the analysis are not verified.${d.indicator_total > list.length ? ` The first ${list.length} of ${d.indicator_total} are listed.` : ''}` : ''}`,
-                items: list.map(i => ({ ...T.iocItem(i.value, T.TYPES[i.type] || i.type || '', { type: i.type || 'auto', description: `Found by static analysis of ${d.sha256}` }), checked: false })) });
-        } catch (error) { showNotification(error.message, 'error'); }
+            const [found, evidence] = await Promise.all([T.api(`/analysis/${encodeURIComponent(jobId)}/${index}`), request(jobUrl(jobId, `/case/preview?sample_index=${index}`)).catch(() => ({ observations: [] }))]);
+            const indicators = found.indicators || [], listed = new Set(indicators.map(i => i.value));
+            const facts = evidence.observations.map((item, at) => ({ item, at })).filter(x => x.item.type !== 'sample' && !listed.has(x.item.value)).slice(0, 50);
+            const items = [
+                ...indicators.map(i => ({ ...T.iocItem(i.value, `${T.TYPES[i.type] || i.type || 'Indicator'}, not verified`, { type: i.type || 'auto', description: `Found by static analysis of ${found.sha256}` }), checked: false })),
+                ...facts.map(({ item, at }) => ({ part: 'selected', label: `${item.type}: ${item.value}`, detail: item.statement, data: at, checked: false })),
+            ];
+            T.addToCase({ open: 'samples', items, extra: { analysis: { job_id: jobId, sample_index: index } },
+                summary: `<p><strong>${esc(found.name || 'Sample')}</strong> <span class="hd-mono cm-break">${esc(found.sha256 || '')}</span></p>`,
+                notice: `The case gets a reference to this sample and its analysis. The files stay here.${items.length ? ` Select what else to add.${found.indicator_total > indicators.length ? ` The first ${indicators.length} of ${found.indicator_total} indicators are listed.` : ''}` : ''}`,
+                send: ({ selected, analysis, ...body }) => T.api('/add', 'POST', { ...body, analysis: { ...analysis, evidence_indexes: selected || [] } }) });
+        } catch (error) { toast(error.message, 'error'); }
     };
 
-    /** Opens the page on one job, for example from a case. */
-    window.openBinaryLabJob = async (jobId, sampleIndex) => {
+    // ---- Actions ----
+    async function pick(input, url) {
+        try { const found = await request(`${url}${url.includes('?') ? '&' : '?'}initial=${encodeURIComponent(input.value || '')}`); if (!found.cancelled && found.path) { input.value = found.path; input.dispatchEvent(new Event('input', { bubbles: true })); } }
+        catch (error) { toast(error.message || 'The selection failed.', 'error'); }
+    }
+    async function whileBusy(el, work) { el.disabled = true; try { await work(); } catch (error) { toast(error.message, 'error'); } finally { if (el.isConnected) el.disabled = false; } }
+    const download = url => { const link = Object.assign(document.createElement('a'), { href: url, download: '' }); document.body.append(link); link.click(); link.remove(); };
+    const untick = ids => ids.forEach(id => { const el = $(id); if (el) { el.checked = false; if (el.disabled) el.dataset.own = ''; } });
+
+    const actions = {
+        // New Analysis
+        start: startAnalysis,
+        setup: () => window.openSettingsSection?.('analysis-tools'),
+        'dotnet-on': () => { $('bl-run-dotnet').value = 'decompile'; syncNew(); },
+        'ai-off': () => { untick(['analyze', 'rename-functions', 'rename-variables', 'autonomous'].map(n => `bl-run-${n}`)); syncNew(); },
+        'ai-setup': () => window.openSettingsSection?.('ai'),
+        'ai-change': d => { const box = $(`${d.prefix}-ai-provider-mount`); box.hidden = !box.hidden; syncOptions(d.prefix); },
+        // Jobs
+        'go-new': () => show('new'),
+        refresh: (d, el) => whileBusy(el, () => refreshJobs(true)),
+        'open-job': d => { if (state.job !== d.jobId) resetViews(); state.back = null; openJob(d.jobId, state.job === d.jobId ? state.sample : 0, state.job === d.jobId ? state.tab : 'overview'); },
+        list: () => { state.open = false; renderJobs(); },
+        back: () => { const back = state.back; state.back = null; back?.go(); renderJobs(); },
+        tab: d => change({ tab: d.tabId }),
+        sample: d => { resetViews(); change({ sample: Number(d.index) }); },
+        tech: d => { state.tab = 'technical'; change({ tech: d.tech, text: '', kind: '', limit: PAGE }); },
+        more: () => { state.limit += PAGE; renderDetail(); },
+        group: d => { if (!state.groups.delete(d.group)) state.groups.add(d.group); renderDetail(); },
+        log: d => change({ log: d.log }),
+        'report-mode': d => { state.tab = 'report'; change({ report: d.mode }); },
+        jump: d => $(d.target)?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }),
+        reload: () => { forget(state.job); renderDetail(); },
+        copy: async d => { const ok = await copyText(d.value); toast(ok ? `Copied ${d.what}.` : `The ${d.what} could not be copied.`, ok ? 'success' : 'error'); },
+        'copy-log': async () => { const ok = await copyText($('bl-log').textContent); toast(ok ? 'Copied the log.' : 'The log could not be copied.', ok ? 'success' : 'error'); },
+        'refresh-log': (d, el) => whileBusy(el, async () => { if (state.log === 'events') await loadJob(state.job); else engineLog(current(), true); }),
+        function: d => window.openBinaryReversingEvidence({ jobId: state.job, sampleIndex: state.sample, address: d.address, back: { label: 'Back to Malware Analysis', go: () => document.querySelector('.nav-item[data-tab="binary-lab"]')?.click() } }),
+        triage: () => window.StaticTriage.open(jobUrl(state.job, `/triage?sample_index=${state.sample}`), sampleOf(current())?.name || 'Sample'),
+        ioc: d => window.open(`?type=hash&lookup=${encodeURIComponent(d.value)}`, '_blank', 'noopener'),
+        case: (d, el) => whileBusy(el, () => window.addAnalysisToCase(state.job, state.sample)),
+        zip: () => download(`${API_BASE}${jobUrl(state.job, '/download')}`),
+        cancel: async (d, el) => {
+            if (!await window.mantisConfirm(stopQuestion)) return;
+            await whileBusy(el, () => post(jobUrl(state.job, '/cancel')));
+            refreshJobs();
+        },
+        resume: (d, el) => whileBusy(el, async () => { const id = state.job; await post(jobUrl(id, '/resume')); forget(id); await refreshJobs(); toast('Analysis resumed.', 'success'); }),
+        delete: async () => {
+            const job = current();
+            try { if (!job || !await deleteJob(job)) return; } catch (error) { toast(error.message, 'error'); }
+            refreshJobs();
+        },
+        'write-report': async () => {
+            const id = state.job, index = state.sample, ai = aiState('bl-set');
+            if (!ai.ok) { toast(`The AI provider cannot be used: ${ai.note.toLowerCase()}.`, 'error'); return; }
+            if (state.busy) return;
+            if (!await window.mantisConfirm({ title: 'Write the report with AI?', message: `Excerpts of the saved workspace are sent to ${ai.label || 'the AI provider'}. This uses tokens and can take several minutes.${reportOf(current()) ? ' The new report replaces the current one.' : ''}`, confirmText: 'Write Report' })) return;
+            state.busy = 'report';
+            renderDetail();
+            try {
+                const job = await post(jobUrl(id, `/samples/${index}/report`));
+                forget(id);
+                state.jobs = state.jobs.map(row => row.job_id === id ? job : row);
+                toast('The report is ready.', 'success');
+            } catch (error) { toast(error.message, 'error'); }
+            state.busy = '';
+            renderDetail();
+        },
+        // Settings
+        tools: () => window.openSettingsSection?.('analysis-tools'),
+        discard: () => { buildSettings(); toast('Changes discarded.'); },
+    };
+
+    // ---- Events ----
+    function listen() {
+        const pane = $('binary-lab-pane');
+        if (!pane || pane.blListening) return;
+        pane.blListening = true;
+        pane.addEventListener('click', event => {
+            const view = event.target.closest('[data-bl-view]');
+            if (view) { state.open = false; show(view.dataset.blView); if (state.view === 'jobs') refreshJobs(); return; }
+            const el = event.target.closest('[data-bl-act]');
+            if (el && !el.disabled) actions[el.dataset.blAct]?.(el.dataset, el);
+            else if (event.target.closest('[id$="-ai-provider-mount"]')) setTimeout(followOptions);
+        });
+        const followOptions = () => { syncOptions('bl-set'); syncNew(); };
+        const edited = event => {
+            const el = event.target;
+            if (el.id === 'bl-job-filter') { state.jobFilter = el.value; renderList(); }
+            else if (el.id === 'bl-tech-filter' || el.id === 'bl-tech-kind') { state[el.id === 'bl-tech-filter' ? 'text' : 'kind'] = el.value; state.limit = PAGE; renderDetail(); }
+            else if (el.id === 'bl-log-noise' || el.id === 'bl-log-follow') { state[el.id.slice(7)] = el.checked; renderDetail(); }
+            else if (el.id === 'bl-log-filter') renderDetail();
+            else if (el.id === 'bl-sample-picker') { if (event.type === 'change') actions.sample({ index: el.value }); }
+            else if (el.closest('#bl-settings')) { setDirty(true); syncOptions('bl-set'); }
+            else if (el.closest('.bl-new')) { if (el.name === 'bl-run-engine') state.engine = el.value; if (el.closest('#bl-run-options')) state.touched = true; syncNew(); }
+        };
+        pane.addEventListener('input', edited);
+        pane.addEventListener('change', edited);
+        pane.addEventListener('submit', event => {
+            event.preventDefault();
+            if (event.target.id === 'bl-settings') saveSettings();
+            else if (event.target.dataset.blKtip) kasperskyArchive(event.target);
+        });
+        window.MantisAIGate?.onChange(() => { if (state.loaded) followOptions(); });
+    }
+
+    async function kasperskyArchive(form) {
+        const key = sandboxKey('tip'), md5 = form.elements.md5.value.trim();
+        if (!key) return toast(window.MantisApiKeysUI.keyState('tip', { browserOnly: true }).text, 'warning');
+        await whileBusy(form.querySelector('button'), async () => {
+            const response = await fetch(`${API_BASE}/api/ktip/sandbox/${[form.dataset.blKtip, form.elements.kind.value, md5].map(encodeURIComponent).join('/')}`, { headers: { 'x-tip-key': key } });
+            if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || 'The archive could not be downloaded.');
+            const url = URL.createObjectURL(await response.blob()), link = Object.assign(document.createElement('a'), { href: url, download: `${md5}.zip` });
+            document.body.append(link); link.click(); link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            toast('Archive downloaded. Password: infected');
+        });
+    }
+
+    async function load() {
+        shell();
+        listen();
+        try {
+            const [settings, jobs] = await Promise.all([request('/api/binary-lab/settings'), request('/api/binary-lab/jobs?limit=100')]);
+            const early = state.jobs;
+            useSettings(settings);
+            Object.assign(state, { jobs: jobs.jobs || [], loaded: true });
+            early.forEach(job => { const at = state.jobs.findIndex(row => row.job_id === job.job_id); if (at >= 0) state.jobs[at] = job; else state.jobs.unshift(job); });
+            if (!state.job && state.jobs.length) state.job = state.jobs[0].job_id;
+            build();
+            if (state.pendingPath) { usePath(state.pendingPath); }
+            if (state.job) loadJob(state.job);
+        } catch (error) { paint($('bl-content'), stateHtml('error', 'Malware Analysis could not be loaded', error.message, '<button type="button" class="sigma-btn-secondary" data-bl-act="load">Try Again</button>')); }
+    }
+    actions.load = load;
+
+    function usePath(path) {
+        state.pendingPath = '';
+        picker.usePath(path);
+        show('new');
+    }
+
+    /** Opens the page. Without a view it shows what was open before. */
+    window.openBinaryLab = function (view) {
+        if (view) state.view = view;
+        if (!state.loaded) { if (!$('bl-content') || $('bl-content').querySelector('[data-bl-act="load"]')) load(); }
+        else { show(state.view); reloadSettings(); refreshJobs(); }
+        clearInterval(poller);
+        poller = setInterval(async () => {
+            const pane = $('binary-lab-pane');
+            if (polling || document.hidden || !pane?.getClientRects().length || !state.jobs.some(job => isActive(job) || reportRunning(job))) return;
+            // A newer question drops the answer of an older one, so a slow server must not be asked again before it answers.
+            polling = true;
+            await refreshJobs();
+            polling = false;
+        }, 2500);
+    };
+
+    /** Opens one job, for example from a case. `back` ({ label, go }) adds a button that returns there. */
+    window.openBinaryLabJob = async (jobId, sampleIndex, back = null, tab = 'overview') => {
         if (!state.jobs.some(job => job.job_id === jobId)) {
-            try { state.jobs.unshift(await request(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}`)); } catch (error) { showNotification(error.message, 'error'); return; }
+            try { state.jobs.unshift(await request(jobUrl(jobId))); } catch (error) { toast(error.message, 'error'); return; }
         }
-        if (Number.isInteger(sampleIndex)) state.activeSampleIndex = sampleIndex;
-        else if (state.selectedJob !== jobId) state.activeSampleIndex = 0;
-        state.selectedJob = jobId;
+        const sample = Number.isInteger(sampleIndex) ? sampleIndex : state.job === jobId ? state.sample : 0;
+        if (back || state.job !== jobId || state.sample !== sample) { resetViews(); state.tab = tab; }
+        Object.assign(state, { job: jobId, sample, back, open: true });
         window.openBinaryLab('jobs');
+    };
+
+    /** Settings and engine states, for a page that opens before this one. */
+    async function readSettings() { useSettings(await request('/api/binary-lab/settings')); }
+    async function deleteJob(job) {
+        const more = jobMore(job);
+        if (!await window.mantisConfirm({ title: 'Delete the job?', message: `This deletes the analysis, all its files and its notes${more ? `, for all ${job.samples.length} samples` : ''}. It cannot be undone.`, details: `${jobName(job)}${more ? ` and ${count(more, 'more sample')}` : ''} (${job.job_id})`, confirmText: 'Delete Job', danger: true, icon: 'delete' })) return false;
+        await request(jobUrl(job.job_id), { method: 'DELETE' });
+        forget(job.job_id);
+        state.jobs = state.jobs.filter(row => row.job_id !== job.job_id);
+        if (state.job === job.job_id) Object.assign(state, { job: state.jobs[0]?.job_id || '', sample: 0, tab: 'overview', open: false });
+        toast('Job deleted.', 'success');
+        return true;
+    }
+    const stopQuestion = { title: 'Stop the analysis?', message: 'The current step ends first. Results that were already saved are kept.', confirmText: 'Stop Analysis' };
+
+    window.BinaryLab = {
+        /** What the Reverse Engineering Utilities share with this page. */
+        parts: { request, post, jobUrl, paint, button, copyButton, stateWord, alertHtml, option, section, count, samplePicker, enginesHtml, engineReady, readiness, defaultEngine: () => runEngine(true), aiState, whileBusy, download,
+            isActive, isDotnet, hasWorkspace, statusHtml, statusOf, engineName, jobName, jobMore, jobDate, shortDate, renderProgress, steps, isAdmin, readSettings, deleteJob, stopQuestion, settings: () => state.settings },
+        openJob: jobId => window.openBinaryLabJob(jobId),
+        /** Another page selected a file on the host. It is not started. */
+        useHostPath(path) { state.view = 'new'; if (state.loaded) usePath(path); else state.pendingPath = path; },
     };
 
     /** Another person signed in: drop what the last one loaded. */
     document.addEventListener('mantis:user-changed', () => {
-        Object.assign(state, { loaded: false, jobs: [], selectedJob: '', activeSampleIndex: 0, catalogs: {}, idaLogs: {}, analysisMarkdownCache: {}, showArtifacts: false });
-        const pane = document.getElementById('binary-lab-pane');
-        if (pane && pane.style.display !== 'none' && document.getElementById('bl-content')) load();
+        Object.assign(state, fresh());
+        cache.clear();
+        picker.files = [];
+        const pane = $('binary-lab-pane');
+        if (pane?.getClientRects().length && $('bl-content')) load();
+        else if (pane) pane.innerHTML = '';
     });
-
-    window.openBinaryLab = function (view) {
-
-        state.view = view || 'new';
-
-        state.showArtifacts = false;
-
-        if (!state.loaded) {
-
-            load();
-
-        } else {
-
-            // Refresh latest MANTIS AI + Binary Lab settings so inherited summary stays current
-            request('/api/binary-lab/settings').then(fresh => {
-                state.settings = fresh;
-                render();
-            }).catch(() => render());
-
-            refreshJobs();
-
-        }
-
-        clearInterval(state.poller);
-
-        state.poller = setInterval(() => {
-
-            const pane = document.getElementById('binary-lab-pane');
-
-            if (pane?.style.display !== 'none' && state.jobs.some(job => ['queued', 'running', 'cancelling'].includes(job.status) || (job.samples || []).some(sample => Object.values(sample.sandbox || {}).some(item => ['queued', 'running'].includes(item.status))))) refreshJobs().catch(() => {});
-
-        }, 2500);
-
-    };
-
-    window.BinaryLab = {
-        openJob(jobId) {
-            state.view = 'jobs';
-            state.selectedJob = jobId;
-            state.jobTab = 'reports';
-            state.showArtifacts = false;
-            if (!state.loaded) load();
-            else { render(); refreshJobs(); }
-        },
-    };
-
+    window.addEventListener('analysis-tools-changed', () => { if (state.loaded) reloadSettings(); });
 })();
-

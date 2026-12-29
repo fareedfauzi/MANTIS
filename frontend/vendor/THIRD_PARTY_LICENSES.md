@@ -40,6 +40,18 @@ All bundled third-party JavaScript libraries are MIT-licensed and reviewed for o
 - **License:** BSD-3-Clause License (Copyright (c) Ivan Sagalaev and Highlight.js contributors)
 - **Security review:** Upgraded from `11.9.0` to `11.13.0` (patching CVE-2026-133937 ReDoS). Self-hosted locally for air-gapped environments.
 
+## Flag Icons
+
+Country flags in `frontend/assets/flags/` are the 4x3 SVG files of [flag-icons](https://github.com/lipis/flag-icons) `7.10.0`, from the npm package.
+- **License:** MIT License (Copyright (c) 2013 Panayiotis Lipiridis), included as `frontend/assets/flags/LICENSE.txt`
+- **Contents:** 250 files, one for each country in `backend/country_names.py`. The stylesheets and scripts of the package are not used.
+- **Security review:** The files have no scripts, event handlers, external addresses or embedded pages, and MANTIS loads them only as images.
+
+## Fonts
+
+- **Material Symbols Outlined** (`frontend/assets/fonts/material-symbols-outlined.woff2`): Apache License 2.0 (Copyright Google LLC), <https://github.com/google/material-design-icons>
+- **Plus Jakarta Sans**, **JetBrains Mono** and **Michroma** (`frontend/assets/fonts/`): SIL Open Font License 1.1, included as `*-OFL.txt` beside the files
+
 ## Simple Icons
 
 Package ecosystem logos in `frontend/assets/` (npm, PyPI, Go, Rust, RubyGems, Apache Maven, NuGet, Packagist) come from [Simple Icons](https://simpleicons.org/), CC0 1.0. The logos are trademarks of their owners.

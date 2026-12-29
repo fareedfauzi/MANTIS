@@ -1,6 +1,6 @@
 # Offensive AI Intelligence
 
-MANTIS includes [Offensive AI Intelligence](https://fareedfauzi.github.io/offensive-ai-intel/detections/ioc/) as a built-in, keyless, passive provider. One synchronized copy in `backend/data/reputation_feeds.db` powers Data Feeds, IOC Search, Infra Search, Infra Pivot, C2 & Tool Exposure, MANTIS AI, and TI cases.
+MANTIS includes [Offensive AI Intelligence](https://fareedfauzi.github.io/offensive-ai-intel/detections/ioc/) as a built-in, keyless, passive provider. One synchronized copy in `backend/data/reputation_feeds.db` powers Data Feeds, IOC Search, Infra Search, C2 & Tool Exposure, MANTIS AI, and TI cases.
 
 ## AOF Intelligence
 

@@ -7,8 +7,6 @@
 #api-endpoints-pane {
     width: 100%;
     max-width: 100%;
-    padding: 0 0 48px 0;
-    margin: 0;
     color: #E2E8F0;
     font-family: 'Plus Jakarta Sans', var(--font-ui, system-ui, sans-serif);
     box-sizing: border-box;
@@ -159,7 +157,7 @@
 }
 
 .apic-mode-sep {
-    color: #64748B;
+    color: var(--text-muted);
 }
 
 .apic-mode-brief {
@@ -256,7 +254,7 @@
 }
 
 .apic-search-input::placeholder {
-    color: #64748B;
+    color: var(--text-muted);
 }
 
 .apic-search-input:focus {
@@ -520,7 +518,7 @@
 
 .apic-row-chevron {
     font-size: 18px;
-    color: #64748B;
+    color: var(--text-muted);
 }
 
 .apic-item.is-open .apic-row-chevron {
@@ -773,7 +771,7 @@
 }
 
 .apic-muted {
-    color: #64748B;
+    color: var(--text-muted);
 }
 
 .apic-status-code {
@@ -832,7 +830,7 @@
 }
 
 .apic-empty .material-symbols-outlined {
-    color: #64748B;
+    color: var(--text-muted);
 }
 
 .apic-empty-title {

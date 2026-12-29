@@ -1,6 +1,7 @@
 """Authenticated API for the shared TI case manager."""
 import csv
 import io
+import json
 import re
 from typing import Annotated, Any, Callable, Dict
 from urllib.parse import quote, urlsplit
@@ -175,6 +176,23 @@ def validate_mwdb_url(url: str) -> str:
     return url.rstrip("/")
 
 
+def commercial_evidence(row: Dict[str, Any], user: Dict) -> Dict[str, Any] | None:
+    """A record of a commercial provider that this account opened. The case gets what MANTIS holds of it, not what the browser sent."""
+    import enterprise_providers as enterprise
+    if row.get("source") not in enterprise.PROVIDERS or ":" not in row["record_id"]:
+        return None
+    if row["note"] or row["ttps"]:
+        raise HTTPException(422, "The license of this provider does not allow copying its records into a case.")
+    kind, identifier = row["record_id"].split(":", 1)
+    try:
+        kept = enterprise.case_record(user, row["source"], kind, identifier, row["snapshot"].get("keep_assessment") is True)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not kept:
+        raise HTTPException(409, "MANTIS no longer holds this record. Open it again at the provider's section, then add it to the case.")
+    return {"kind": "intelligence", "verified": False, "note": "", "ttps": [], "snapshot": {}, **kept}
+
+
 def shared_evidence(row: Dict[str, Any]) -> Dict[str, Any]:
     """A case on a Team Server is read by all analysts. Details of a provider whose terms do not clearly allow passing them on stay out.
     Title, link, dates and the note of the analyst are saved, so that a colleague can repeat the lookup with an own key."""
@@ -194,7 +212,8 @@ def shared_evidence(row: Dict[str, Any]) -> Dict[str, Any]:
     # Articles, rules, vulnerabilities and ransomware claims come from modules that all analysts of the server already read. "IOC Search" holds only names of sources.
     if not row.get("snapshot") or not is_server_mode() or row.get("kind") in ("article", "detection_rule", "vulnerability", "ransomware_claim", "ransomware_group"):
         return row
-    if source == "IOC Search" or (feed_may_export(record.split(":")[1]) if record.startswith("feed:") else may_export(source)):
+    # Exposure Management builds its evidence from the assessments and decisions of the organization itself.
+    if source == "IOC Search" or (source == "Exposure Management" and record.startswith("aem:")) or (feed_may_export(record.split(":")[1]) if record.startswith("feed:") else may_export(source)):
         return row
     return {**row, "snapshot": {"Details": "Not saved in this shared case, because the terms of the provider do not clearly allow it. Repeat the lookup to see them."}}
 
@@ -336,7 +355,12 @@ def build_router(get_user: Callable, require_admin: Callable) -> APIRouter:
     def case_evidence(case_id: int, q: str = "", kind: str = "", source: str = "", verified: str = "all", sort: str = "newest",
                       user: Dict = Depends(get_user)):
         actor, is_admin = _who(user)
-        return guard(store.list_evidence, case_id, q=q, kind=kind, source=source, verified=verified, sort=sort, actor=actor, is_admin=is_admin)
+        from enterprise_providers import redact  # an assessment of a commercial provider is shown only to the account that saved it
+        out = redact(guard(store.list_evidence, case_id, q=q, kind=kind, source=source, verified=verified, sort=sort, actor=actor, is_admin=is_admin), user)
+        for row in out["items"]:
+            if origin := ti_report.exposure_origin(row, user):
+                row["origin"] = origin
+        return out
 
     @router.patch("/cases/{case_id}/evidence/{evidence_id}")
     def edit_evidence(case_id: int, evidence_id: int, body: EvidencePatch, user: Dict = Depends(get_user)):
@@ -389,7 +413,7 @@ def build_router(get_user: Callable, require_admin: Callable) -> APIRouter:
                 raise HTTPException(404, f"Sample {sha256[:64]} is not in the Malware Repository")
             samples.append(sample)
         analysis = binary_lab_sample(user, body.analysis.job_id, body.analysis.sample_index) if body.analysis else None
-        evidence = [shared_evidence(row.model_dump()) for row in body.evidence]
+        evidence = [commercial_evidence(row.model_dump(), user) or shared_evidence(row.model_dump()) for row in body.evidence]
         if body.analysis and body.analysis.evidence_indexes:
             from binary_lab import case_evidence as lab_evidence
             records = guard(lab_evidence, body.analysis.job_id, body.analysis.sample_index)["observations"]
@@ -792,9 +816,11 @@ def build_router(get_user: Callable, require_admin: Callable) -> APIRouter:
             raise HTTPException(400, "Choose CSV, JSON, or STIX")
         ext = "stix.json" if kind == "stix" else kind
         name = f"{case['case_id'] if case else 'ioc-registry'}-indicators.{ext}"
-        return Response(ti_report.export_iocs(rows, kind, case, defang_values=defang_values),
+        content = ti_report.export_iocs(rows, kind, case, defang_values=defang_values)
+        omitted = len(rows) - sum(o["type"] in ("indicator", "vulnerability") for o in json.loads(content)["objects"]) if kind == "stix" else 0
+        return Response(content,
                         media_type="text/csv; charset=utf-8" if kind == "csv" else "application/json",
-                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store", "X-MANTIS-Omitted": str(omitted)})
 
     def binary_lab_sample(user, job_id, index, indicators=False):
         """A finished Binary Lab result as a reference, optionally with the network strings that were found in it."""

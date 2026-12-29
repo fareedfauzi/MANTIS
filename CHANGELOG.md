@@ -5,7 +5,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - not released yet
+
+This section covers everything since 0.1.0. The tags `v0.1.1` and `v0.2.0` had no section of their own, and their `VERSION` file still said 0.1.0.
+
+### Known limits
+- **Agentic AI is experimental.** It was tested with a stand-in and with invented evidence, not with a real model.
+- External providers and enterprise accounts were tested with invented answers only.
+- macOS is not verified. Docker is not supported.
+- An upgrade from 0.1.0 is not verified. Upgrades from `v0.1.1` (Team Server) and `v0.2.0` (both modes) were tested.
+
 ### Added
+- **Documentation**: rewritten [guides](docs/README.md) for installation, both modes, settings, every feature and common investigations, with screenshots. The website shows the same screenshots and features.
+- **Infrastructure and exposure providers**: use your own keys of SecurityTrails, Snusbase, LeakRadar, HackCheck, GrayhatWarfare, GitGuardian and Intruder. They were tested with invented answers only. See [the guide](docs/ioc-providers.md#infrastructure-and-exposure-providers).
+- **Exposure Management, Provider Checks**: figures of leak and storage indexes for your own approved assets, with dates, earlier values and a review. Incidents of GitGuardian and issues of Intruder become findings to check. Every request follows a click, and MANTIS never asks for leaked records or secrets.
+- **IOC Search and Infra Search, SecurityTrails**: current DNS records of a domain, and their history on a click.
+- **Background Activity**: a clearer list with the overall progress at the top, separate groups for active, failed, waiting, completed and cached datasets, and a state for a lost connection.
+- **Team Server, account menu**: name and role stay visible at the bottom of the sidebar. Everyone can change their own password there.
+- **Team Server, Shared Storage**: upload progress, Cancel and Retry for each file, and a clear result when only some files were saved.
+- **Analysis Tools, Verify**: runs an engine once on a few harmless bytes. MANTIS no longer calls an engine ready because it found a file.
+- **CTI Articles, Kaspersky TIP Reports**: a list of the reports your subscription includes, newest first, with periods, group, type and word filters. One request serves a period. Report files are requested only after you confirm, and MANTIS keeps no copy.
+- **Visualization Tools**: Focus mode, side panels that you can resize or close, Zoom and Fit in the canvas editors, one Export menu in Diagram and Flow Chart, panels for several selected nodes, undo and redo in Mindmap and Map Chart, and Ctrl+S in every studio.
+- **Visualization Tools, corrections**: undo in Mindmap no longer clears the map. A template or an opened file no longer overwrites the saved document. Mermaid shows the code of the document you open. Map Chart keeps fonts, background and legend.
+- **Agentic AI**: a new section in Settings that connects an optional Hermes Agent. It finds your installation, checks the version, shows what is missing and tests the connection with one harmless document. MANTIS uses a Hermes folder of its own, gives Hermes no tools, files or MANTIS keys, and installs nothing. All functions work without Hermes.
+- **Agentic Malware Analysis and Agentic Threat Attribution**: with an optional Hermes Agent, on this computer or through its API server. You select the evidence, see the exact text, approve the destination and review a result in which every statement names its evidence. MANTIS marks statements without evidence and never assigns an actor by itself. Publications that repeat one original report count as one source. Before sending, the page shows the estimated tokens and which parties keep a copy. Findings go to a case only when you add them, as unverified and AI-generated.
 - **CTI Articles, Structured Intelligence**: shows the words of the article behind each proposal. You select, correct, approve, reject or revoke records, link them to the Knowledge Base and add approved ones to a case. Only approved records appear in the Knowledge Base, Country Threat Landscape and Vulnerability Intel. MANTIS adds new columns and a table to the CTI database and removes nothing.
 - **OpenDir Hunt, Evidence Collection**: collects files from approved folders, uploads and the Malware Repository with hashes, origin and history. It has limits, pause and resume, duplicates, static facts, case links and a manifest. MANTIS downloads nothing from open directories.
 - **Infra Search, page**: compact header, findings with reason and limitation, categories in **Infrastructure**, one row for each engine and provider, and counters that add up.
@@ -16,9 +39,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Infra Search, intelligence**: the overview starts with findings and their sources: threat statements, services, CVEs, certificates, network and open directories. **Infrastructure** and **Search Details** replace Observations and Searches. An open directory alone is never shown as malicious.
 - **Infra Search, states of sources**: a used-up quota, a rate limit, denied access, a rejected key and a missing setting have their own text and advice.
 - **IOC Search, provider results**: Etugen shows actor, campaign, references and open directories. VirusTotal shows published context, registration, votes and JARM. A Pulsedive word search shows the threat, linked indicators, techniques and news. RIPEstat shows the address before its network.
-- **Exposure Management**: a new page that shows which vulnerabilities and threats concern the assets of an organization, and why. It has profiles, an inventory, import of Nuclei, Nmap, SARIF and inventory files, findings with owner and due date, and CycloneDX VEX export. It uses local data only, without scans or AI.
-- **Enterprise Threat Intelligence**: a new section in Settings, API Keys for CrowdStrike, Recorded Future and Google Threat Intelligence. It saves the credentials encrypted and shows for each feature whether it is available, restricted, not verified, not configured or not implemented. The result cards for IOC Search are ready too. This version sends no request to these providers, because the connection is not tested with a licensed account.
-- **Commercial records** stay out of AI, cases, visualizations, exports and the browser history.
+- **Exposure Management**: a new page that shows which vulnerabilities, leaks and threats concern the assets of an organization, and why. Its sections are Dashboard, Assets, Assessments, Vulnerabilities, Leaks & Exposed Data, Threat Intelligence and Catalog. It imports inventories, software lists, and results of Nuclei, Nmap, SARIF and other scanners, and exports CycloneDX VEX. It uses local data only, without scans or AI.
+- **Exposure Management, sources**: asset suggestions from your investigations and stealer logs, references to stolen logins without passwords, breach reports, own hosts in searches for attack tools, comparison of two assessments, a state for fixes that wait for verification, **Add to Case** after a person confirmed the record, and **Visualize**. `aem.db` gets new columns and tables. MANTIS makes a backup first and removes nothing.
+- **Enterprise Threat Intelligence**: use your own CrowdStrike, Recorded Future or Google Threat Intelligence subscription. **Settings, API Keys, Enterprise Intelligence** saves the credentials encrypted, checks the connection and shows what your access includes. Their records appear in IOC Search, Threat Actors, Malware & Tools, Vulnerability Intel, Malware Analysis, CTI Articles and Today's Intelligence, always after a click or a lookup. Without credentials nothing is shown or sent. Tested with invented answers only, not with a real account.
+- **Enterprise Threat Intelligence, Team Server**: an administrator can save shared credentials. Personal credentials and loaded records stay private to each account.
+- **Commercial records** stay out of AI, visualizations, exports and the browser history. A case keeps a reference, and a short assessment only if you confirm that your license allows it.
 - **X Monitoring, new page**: a gallery and a compact feed with pictures, account pictures, links listed once, and the extracted values of each post. Pictures load from X only after you allow it. The page says when posts are old, and shows the last answer of a provider with its date.
 - **X Monitoring, labels**: links to articles are no longer counted as indicators, promotional posts have their own category, and addresses such as `192.0.2/.1` are found. Stored posts keep their labels until an administrator chooses **Update Labels**. MANTIS makes a backup first.
 - **Static Triage** in Binary Lab and the Malware Repository: hashes, sections, imports, addresses and other facts about a file, without a disassembler, AI or a provider. The file is never run.
@@ -48,7 +73,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Vulnerability Intel**: Inspect loads weaknesses, affected versions, advisories and the change history from NVD. With a VulnCheck token it also shows exploitation reports from VulnCheck KEV.
 - **API keys**: optional NVD and VulnCheck keys.
 
-- **IOC Lookup History**: a table with source counts, collection status, search, date and status filters, sorting, pages and deletion of single entries. The newest 50 lookups of each type are kept instead of 10.
+- **IOC Lookup History**: a table with source counts, status (In Progress, Done, Error, Cancelled or Unknown), search, date and status filters, sorting, pages and deletion of single entries. The newest 50 lookups of each type are kept instead of 10.
 - **IOC Search, provider results**: new views for VirusTotal, ThreatFox, AlienVault OTX, Pulsedive, ThreatBook Community and Reputation Feeds, with the original response, observation times and Add to Case for single records.
 - **AlienVault OTX**: search, sorting and pages for pulses, structured file analysis, and TLP for each pulse.
 - **Pulsedive**: Latest and Historical Properties. Repeated and conflicting values stay separate.
@@ -68,10 +93,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **IOC Search**: a lookup summary with live counts, Cancel Lookup, Retry Failed Sources, provider search and state filters, and the actions Add to Case, Save Results and Copy Indicator in the results header.
 
 ### Security
+- **Workstation, protection against websites**: another website that was open in the same browser could change data in MANTIS, and read it with a trick. MANTIS now refuses requests of other websites and of unknown host names. Use `MANTIS_ALLOWED_ORIGINS` if a reverse proxy gives your workstation another name.
+- **Questions before an action**: names of files, profiles and sources are shown as text. A name with HTML in it could run a script in the browser of a colleague before.
+- **Sigma Rules**: a rule request could read any file that the MANTIS process can read. It now reads only files of the rule folders.
+- **CTI Articles**: a link or redirect in a feed can no longer make the server open addresses of its own network.
+- **MANTIS AI**: passwords, Telegram bot tokens and Discord webhooks in the text of a page are masked before a request.
+- **Team Server**: analysts no longer see buttons for administrator tasks in Sigma, YARA, CTI Articles and Telegram, only administrators change the repositories of the Hunting Library, and a ransom note belongs to its author.
+- **Ransomware.live PRO**: records belong to the account and key that loaded them. Other accounts, a removed key or a refused key no longer show them, also in Country Threat Landscape and Today's Intelligence. Records of earlier versions have no owner and are not shown.
+- **Leak-Lookup**: off by default, and only for domains that an administrator lists. The server returns only the names of breach databases, never records, accounts or passwords.
+- **VulnCheck**: answers are saved for one account and key, and removed when access ends. Public NVD details stay shared.
+- **Kaspersky feeds on a Team Server** use only the token that the administrator shares. Records of another token are hidden.
+- **Keys of the server**: one switch for each provider now covers all modules, also OTX, Hybrid Analysis, Triage, Kaspersky TIP and Leak-Lookup. See [UPGRADE.md](UPGRADE.md) before you update a Team Server.
+- **Error messages** of feeds, breach sources and Kaspersky no longer repeat addresses or texts of the provider.
+- **Workstation on Windows listens on this computer only** (`127.0.0.1`). Before, other computers on the network could open it without a sign-in. To allow that again, set `MANTIS_HOST=0.0.0.0`. Team Server still listens on the network.
+- **Team Server**: analysts no longer receive folder paths of the server. Account changes and sign-out are refused when another website sends them. The secure cookie no longer follows a header that any client can send: for an HTTPS proxy on another computer set `MANTIS_COOKIE_SECURE=true`.
+- **Team Server, accounts**: the built-in Workstation identity cannot be changed or used to sign in, and one administrator who can sign in always remains.
 - **MANTIS AI** no longer reads the open page of Exposure Management, OpenDir Hunt, Stealer Intelligence, Breach Monitoring and the Telegram Toolkit.
 - **Binary Lab** on a Team Server: jobs, reports and sandbox results are visible only to their owner and to administrators. Waiting jobs no longer start sandbox work, and stopping a job stops it.
 - **C2 & Tool Exposure** on a Team Server: records of providers without confirmed storage terms are shown only to the person who checked.
-- **Exposure Management**: a scanner result alone never confirms a vulnerability, old inventory never closes a finding, and paths in imported results no longer keep possible keys.
+- **Vulnerability Intel, Asset Applicability**: the tab always said that no asset is tracked. It now shows the assets of the profiles you may open.
+- **Links between modules**: links to actors, malware, CVEs and articles in Malicious Packages, Sigma Rules and X Monitoring did nothing. They open the right page again.
+- **Exposure Management**: a scanner result alone never confirms a vulnerability, old inventory never closes a finding, and paths in imported results no longer keep possible keys. Messages and code of SARIF results are not stored.
+- **Exposure Management, breach reports**: the list of Have I Been Pwned stays available after a restart. The page tells apart what is not loaded, unavailable, old, or without a match, and **Load Breach Reports** asks the public sources on your click.
+- **Case Manager**: evidence from Exposure Management is marked **Original deleted** when its profile or record is gone. Numbers of deleted records are never used again, so an old reference cannot open another record.
 - **IOC Lookup History** is separate for each account of a browser, and no longer keeps the original Pulsedive answer.
 - **Binary Lab**: on a Team Server only the person who started a job, or an administrator, can stop it.
 - **OpenDir Hunt**: searches no longer visit the reported hosts, and the daily check of watched directories is removed. A direct check needs a confirmation. Requests use the checked address and stay in the directory. On a Team Server the page is for administrators, and each sees only their own hunts. Records are saved only if the provider allows it.
@@ -112,6 +156,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **XSS, Sandboxing, Archive & CLI Hardening**: Escaped Malware DB rendering, enforced sandboxed CSP headers on served AI HTML reports, hardened `tool_installer.py` archive extraction against Zip Slip, set Mermaid `securityLevel: 'strict'` in Drawing Studios, and blocked unsafe Windows `.cmd`/`.bat` argv prompt injection in CLI AI providers.
 
 ### Fixed
+- **Python 3.10**: MANTIS starts again, and dates with unusual fractions of a second are read.
+- **Installation on Windows** no longer needs the Microsoft C++ compiler.
+- **Windows package**: Malware Similarity, Static Triage and the stealer parser check work in `MANTIS.exe`. Build an older package again.
+- **Malware Analysis**: a finished analysis stayed on Running when many jobs were stored. Wide strings keep their first letter, and .NET files show their strings and native imports.
+- **Malware Analysis, wording**: possible API use is no longer presented as confirmed behavior.
+- **Visualization Tools**: a draft is still there after a refresh, linking a case causes no false conflict, and a studio closes when another person signs in. In Mindmap you can add the next topic while you still write the last one, Escape in Flow Chart drops the text, and Mermaid and Markdown Viewer refuse files without readable text.
+- **Questions before an action, keyboard**: the focus moves into the dialog, stays there and returns. A question about deleting starts on Cancel. The windows of Sigma and YARA rules, vulnerabilities and feeds work the same way, and Tab passes the case picker.
+- **SIGMA**: closing a rule with unsaved changes asks first.
+- **Team Server, sign-in page**: it no longer appears when a provider or Telegram rejects a key. Your session goes on.
+- **Today's Intelligence, AI brief and report**: a Telegram message without indicators no longer stops them.
+- **Data Feeds**: four feeds could not be refreshed. **Data Updates**: a manual update no longer reports success for a vulnerability index that it did not update.
+- **Knowledge Base**: without a connection the first search answers after seconds instead of 41, and missing catalogs appear as soon as the connection is back.
+- **Case Manager, STIX export**: indicators that STIX cannot hold are named instead of left out.
+- **Malware Similarity** works on a Team Server, the best evidence comes first, and the page goes to the result of your last choice.
+- **Telegram, live feed**: MANTIS asks Telegram for new messages only while the feed is open.
+- **Evidence Collection, Verify Integrity** names the missing and changed files.
+- **Keyboard**: cards, lists, templates and map countries work with Tab, Enter and Space. More text has enough contrast.
+- **Notifications** without a tone showed the word "notifications" in place of an icon.
+- **Ransomware Intelligence**: a source without access no longer says "0 claims, stored in MANTIS".
+- **Agentic AI, overloaded provider**: Hermes no longer sends the same evidence again and again. The run ends after seconds with a clear message.
+- **Background Activity, progress**: the PoC index is no longer shown as ready while it still downloads, and a retry no longer starts a second update loop. CVEProject no longer waits forever if its release list or archive cannot be read. A retry starts without the old total, and unpacking no longer shows 99%.
+- **Kaspersky TIP, Team Server**: the daily update of the actor list no longer uses the key of an analyst. It needs a key in `.env`. The storage note in API Keys also names the right mode.
+- **Malware Analysis, attribution**: general words such as "global", file names and version numbers no longer count as evidence. Older reports keep their text and are marked as unverified.
+- **Malware Analysis, steps**: AI steps and attribution are no longer shown as done if they never ran.
+- **Malware Analysis, page**: a refresh no longer removes chosen files, changed options and the scroll position.
+- **AI Workspace Exporter and IDA Database Enrichment**: host paths work. Enrichment no longer takes over a saved threat attribution setting.
+- **Binary Reversing**: unsaved notes are kept when you open another function, and the question before deleting names all samples of the job.
+- **CTI Articles, collection**: one unusual page no longer stops a whole feed. Pages in other encodings and compressed feeds are read, tables and loose text are kept, and menus are left out. A feed that gives only a teaser is completed from the public page. When a site refuses its pages, MANTIS stops after three requests and shows the summary from the feed.
+- **CTI Articles, reader**: long articles are complete instead of ending after 20,000 characters, old articles have paragraphs, and Malware.news posts no longer show HTML code. A note says when only a summary is stored or a text may belong to another story.
+- **CTI Articles, sources**: each status gives its reason. Restrictions by the publisher are separate from failures, a refused feed no longer shows a new collection date, and a feed without stored articles is not "Active". A collection no longer resets the feed address and category that you changed.
+- **Vulnerability Intelligence, chart by year**: the lower part with the years was cut off. The panel now grows with the chart.
+- **C2 & Tool Exposure, detail panel**: **Check providers** seemed to do nothing, because its progress and errors appeared behind the panel. It is now **Run Passive Check**, shows progress and results in the panel, names the reason of a failure, and is disabled with an explanation when no key is available. The copy button says what it copies, and History is complete right after a check.
+- **MANTIS wordmark**: the sidebar, Home and sign-in use the original Michroma font again, now bundled, with a normal A in the same color as the other letters.
 - **Country Threat Landscape, Threat Actors**: this source was always empty. It now shows actors that target a country and, separately, actors that are reported to come from it.
 - **OpenDir Hunt**: a named threat actor now links to its Knowledge Base record.
 - **CTI Articles**: deleting a source also removes the quotes that MANTIS took from its articles. With a retention limit, approved records can stay and are marked when the article is no longer stored.
@@ -205,6 +282,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Optimized X Monitor search with FTS5 and batch entity queries, eliminated repeated DB initialization in X Monitor and Sample Similarity, and added thread-safe bounded TTL caches across `intel_query.py`.
 
 ### Changed
+- **One version number**: the API, the MCP server and the Windows package now take it from the file `VERSION`. Before, the API said 0.1.1 and `VERSION` 0.1.0.
+- **IOC Search**: a source that answered only in part is now marked **Partial results**, and the result says which part failed.
+- **C2 & Tool Exposure and the Kaspersky pages** also use the keys saved in your account, not only those in the browser.
+- **ThreatBook CyberStrikeAI feed**: unavailable, because the publisher documents no HTTPS address.
+- **GitHub Intel Sources**: new name of the GitHub repositories in Settings and of the source in IOC Search. Your saved list and its behavior stay the same.
+- **One page layout**: header, side margins and spacing start at the same place on every page, also in Settings, Discord Intelligence and Telegram Auth Settings, in both modes. The content no longer moves sideways when a page gets a scrollbar.
+- **Team Server**: new sign-in page, Users & Team, and Deployment & Storage. Paths of analysis engines are now only in Settings, Analysis Tools.
+- **Console and server log**: the console shows the mode, the address, warnings and errors. Startup timings and background messages go to `backend/data/logs/mantis.log`, with rotation and without secrets. Requests are no longer logged, unless you set `MANTIS_ACCESS_LOG=1`.
+- **Consistent page layout**: tabs, filter rows, tables and forms have the same position, height and spacing on every page. Tabs work with the arrow keys, wide tables keep their row actions in view, the source filter of IOC Search has a normal height, and CTI articles without a picture start with their text.
+- **Home**: replaces the splash screen with a search that starts an IOC lookup, shortcuts to Infra Search, Case Manager, Malware Analysis and Today's Intelligence, and your five most recent investigations. Reopening one sends no provider request. The **Data ready** indicator in the header now stays visible.
+- **Reverse Engineering Utilities**: redesigned with the same form as Malware Analysis. Binary Reversing starts with a table of all samples, code has more room, and exports and enriched databases are listed with their files.
+- **Malware Analysis**: redesigned New Analysis, Jobs and Engine Settings. A summary shows what will run and what leaves the computer, reports have an outline and links to functions, strings and imports have their own lists, and jobs opened from a case lead back to it.
+- **Tabs**: all pages, drawers and dialogs use the same rounded tabs with a light yellow mark for the active one. In narrow windows they wrap instead of scrolling out of view.
+- **Country flags**: every page shows the flag and the name of a country with the same bundled pictures, also on Windows, where emoji flags are missing. MANTIS no longer loads flags from flagcdn.com. A code such as NL is shown as Netherlands, and an unknown country gets a neutral symbol.
+- **Country Threat Landscape, Intelligence Coverage**: one closed line with available sources, records and last sync. A table of the sources and their explanations open on request.
+- **Background activity**: the panel for data preparation at the start is replaced by a small indicator next to Quick Lookup. It shows how many datasets are ready and how many downloads failed. A click opens the details with progress and Retry. It closes by itself when everything is ready.
 - **Fewer clicks**: VirusTotal relations, Pulsedive history, AbuseIPDB periods, OTX pulses, local YARA rules, Today's Intelligence, Discord and Telegram filters, and OpenDir comparisons react to the selection. Buttons that spend quota stay.
 - **Messages**: Sigma Rules, user accounts, Mind Map and Map Chart use short notifications and forms instead of blocking message boxes. A new password is no longer typed in plain text.
 - **C2 & Tool Exposure**: one Shodan page for each query by default, a question before more, at most 100 requests for a check (`MANTIS_EXPOSURE_MAX_REQUESTS`), and one check for each tool at a time.
@@ -245,7 +338,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **ThreatMiner**: its API has been unreachable for at least eight weeks. Saved results and case evidence stay readable.
 - The Exposures tab in Telegram. Stealer Intelligence covers leaked credentials, and the stored records are kept. The Live Feed has a new "Target matches only" filter.
 - Retired deprecated AI AEAD execution code (`run_case_aead`) while preserving historical reports and API compatibility.
-- Disabled active Telegram Mode A C2 interference (`deleteWebhook` / `/start` / message probing) in backend and UI; retained passive monitoring and local artifact analysis.
+- Telegram Toolkit no longer deletes the webhook of a bot. Mode A sends `/start` to the bot with your own Telegram session, after you confirm.
 - Disabled brittle external file-host scrapers in Credential Stealer; retained authorized local/staged evidence analysis.
 - Removed confirmed dead files (`backend/tg_auth.py`, `backend/similarity_service.py`, `backend/similarity_ida_extract.py`, `backend/similarity_headless_ida_runner.py`, `frontend/vt-monitoring.js`, `frontend/vt-monitoring.css`, `frontend/misp_cb_renderers.js`, `docs/infra_hunting.md`), unused `intel_query.py` helpers, and orphaned `acquire_*.json` generation.
 
@@ -255,7 +348,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added `UPGRADE.md` with the steps to update and to restore a backup.
 - Articles classified before this version have no country role until you choose "Add country roles", which sends them to your AI provider again.
 - **Operator Migration**: Remove any legacy plaintext `MANTIS_ADMIN_PASSWORD` from `.env` once bootstrapped; back up `backend/data/credential_stealer.key` (or set `MANTIS_CS_DATA_KEY`) alongside `credential_stealer.db`; optionally run `POST /api/credential-stealer/credentials/migrate-encryption` as admin to upgrade legacy plaintext/`enc:v1:` rows to `enc:v2:`.
-- **Pre-Release Checks**: Complete Linux/Docker container startup and smoke validation and run automated dependency advisory scanning (`pip-audit` / `urllib3>=2.2.2` upgrade check) prior to tagging a public release. See `docs/security-debt.md` for tracked residual debt.
+- **Pre-Release Checks**: Run automated dependency advisory scanning (`pip-audit` / `urllib3>=2.2.2` upgrade check) prior to tagging a public release. See `docs/security-debt.md` for tracked residual debt.
 
 ### Tests (Phases 2–7)
 - Added `backend/test_phase2_security.py`, `backend/test_phase3_functional.py`, `backend/test_phase4_cleanup.py`, `backend/test_phase5_consolidation.py`, `backend/test_phase6_architecture.py`, and `backend/test_phase7_integration.py` (152 / 152 passing across all 16 suites).

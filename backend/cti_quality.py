@@ -70,6 +70,7 @@ _PROMOTIONS = [re.compile(p, re.I) for p in (
     r"Introduction to Malware Binary Triage \(IMBT\) Course\s+Looking to level up your skills\?.*?(?:Enroll Now[^\n]*|for any flavor of[^\n]*|(?=\n\n)|$)",
     r"Note: Create your free account in SOCFortress[^\n]*", r"Article Link:\s*https?://\S+", r"^\s*\d+ posts? - \d+ participants?.*$",
 )]
+_FORUM_LINES = [re.compile(p, re.I | re.M) for p in (r"^\W*Note: Affiliate link[^\n]*", r"^\d+ posts? - \d+ participants?.*$", r"^Read full topic.*$")]
 _LABEL_LINE = re.compile(r"^[^.!?。]{0,160}$")
 
 
@@ -100,10 +101,22 @@ def relevance(article: Dict[str, Any], category: str, source_domain: str = "") -
     """'cti' or 'other'. Research, vendor and security news feeds are trusted; a mixed news feed must show it."""
     if host_of(article.get("url", "")) in _VIDEO_HOSTS:
         return "other"
+    text = article.get("content_text") or ""
+    if source_domain.lower().removeprefix("www.") in AGGREGATORS:
+        origin = re.search(r"Article Link:\s*(https?://\S+)", text)
+        if origin and (host_of(origin.group(1)) in _VIDEO_HOSTS or len(own_text(text)) < 120):
+            return "other"  # a link to a video, or a link and advertising
     if category not in ("Media", "Community") or _SECURITY.search(article.get("title") or ""):
         return "cti"
     hits = {m.lower() for m in _SECURITY.findall((article.get("content_text") or "")[:2500])}
     return "cti" if len(hits) >= (3 if source_domain.lower().removeprefix("www.") in GENERAL_NEWS else 1) else "other"
+
+
+def own_text(text: str) -> str:
+    """The text without the advertising and the forum lines that an aggregator adds."""
+    for pattern in _PROMOTIONS + _FORUM_LINES:
+        text = pattern.sub("", text or "")
+    return text.strip()
 
 
 def title_key(title: str) -> str:

@@ -90,7 +90,7 @@
         sort: { path: ['Path', (a, b) => compare(a.path, b.path)], size: ['Size', (a, b) => (b.size ?? -1) - (a.size ?? -1)], type: ['Type', (a, b) => compare(a.file_type, b.file_type)], result: ['Result', (a, b) => compare(a.status, b.status)] },
         row: (f, toggle) => {
             const [label, tone] = OUTCOME[f.status] || [f.status, 'neutral'], cut = f.path.lastIndexOf('/', f.path.length - 2), where = `data-id="${f.id}"`;
-            const menu = [f.stored ? item('triage', 'Static Facts', 'troubleshoot', where) : '', f.stored && !f.restricted ? item('lab', 'Open in Binary Lab', 'memory', where) : '', f.sha256 && !f.restricted ? item('lookup', 'Look Up Hash in IOC Search', 'search', where) : '',
+            const menu = [f.stored ? item('triage', 'Static Facts', 'troubleshoot', where) : '', f.stored && !f.restricted ? item('lab', 'Open in Malware Analysis', 'memory', where) : '', f.sha256 && !f.restricted ? item('lookup', 'Look Up Hash in IOC Search', 'search', where) : '',
                 !f.restricted && f.status !== 'skipped' && f.status !== 'failed' && f.status !== 'pending' ? item('case-file', 'Add to Case', 'work_outline', where) : '', f.stored ? item('classify', 'Change Class', 'label', where) : '',
                 f.stored && !f.restricted ? item('repository', 'Add to Malware Repository', 'inventory_2', where) + item('download', 'Download Protected ZIP', 'download', where) : ''].join('');
             return `<tr><td class="infra-kind"><div class="od-first">${toggle}<div class="ev-file">${safe(f.name)}${cut > 0 && state.open.settings.keep_structure ? `<small>${safe(f.path.slice(0, cut))}</small>` : ''}</div></div></td><td>${esc(f.file_type) || muted('Unknown')}</td><td>${f.size == null ? muted('Unknown') : esc(formatBytes(f.size))}</td>
@@ -224,7 +224,7 @@
         const modal = dialog({ title: 'Approve Folder', body: `${error}${field('Full path of the folder', '<input class="hd-input hd-mono" name="path" maxlength="2048" autocomplete="off" spellcheck="false" autofocus>')}${note(`A folder on the computer that runs MANTIS. Mount a network share first. Whole drives, system folders and the folder of MANTIS are refused.`)}
             <div class="ev-pair">${field('Kind', `<select class="hd-input" name="kind">${Object.entries(kinds).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>`)}${field('Name, optional', '<input class="hd-input" name="name" maxlength="120">')}</div>
             ${field('Handling or retention note, optional', '<input class="hd-input" name="note" maxlength="1000" placeholder="For example: delete after the case is closed">')}
-            ${check('restricted', 'Restricted source', 'Files, names and hashes stay in Evidence Collection: no manifest export, download, Binary Lab, IOC Search or Malware Repository.')}${shared ? check('team', 'For all analysts of this server', 'Without this, only you can collect from the folder. Collections stay private to the person who starts them.') : ''}
+            ${check('restricted', 'Restricted source', 'Files, names and hashes stay in Evidence Collection: no manifest export, download, Malware Analysis, IOC Search or Malware Repository.')}${shared ? check('team', 'For all analysts of this server', 'Without this, only you can collect from the folder. Collections stay private to the person who starts them.') : ''}
             ${check('approve', 'I am authorized to collect evidence from this folder', 'MANTIS reads only this folder and what is below it. It follows no links.')}`, footer: `${formButton('Cancel', '', 'data-modal-close')}${formButton('Approve Folder', 'check', 'data-save', 'primary')}` });
         const get = name => modal.querySelector(`[name="${name}"]`);
         modal.querySelector('[data-save]').addEventListener('click', event => submit(modal, event.currentTarget, async () => {
@@ -355,8 +355,8 @@
         send: ({ items, ...body }) => api(`/collections/${c.id}/case`, 'PUT', { ...body, ...(file ? { file_ids: [file.id] } : {}) }), onDone: () => reload(true) });
     function goLab(id) {
         document.querySelector('[data-tab="binary-lab"]')?.click();
-        let tries = 0;
-        (function fill() { const input = document.getElementById('bl-path'); if (input) { input.value = `evidence:${id}`; toast('The file is selected in Binary Lab. Check the options, then start the analysis there.'); } else if (tries++ < 100) setTimeout(fill, 100); else toast('Binary Lab did not open.', 'error'); })();
+        window.BinaryLab.useHostPath(`evidence:${id}`);
+        toast('The file is selected in Malware Analysis. Check the options, then start the analysis there.');
     }
     async function classDialog(file) {
         const modal = dialog({ title: 'Change Class', body: `${error}${field('Class of this file', `<select class="hd-input" autofocus>${Object.entries(CLASSES).map(([k, l]) => `<option value="${k}"${k === file.classification ? ' selected' : ''}>${l}</option>`).join('')}</select>`)}${note('Your assessment. MANTIS does not classify files on its own.')}`, footer: formButton('Save', '', 'data-save', 'primary') });
@@ -397,7 +397,8 @@
             try {
                 const res = await api(`/collections/${id}/verify`, 'POST');
                 const ok = res.missing === 0 && res.mismatch === 0;
-                if (out) out.innerHTML = notice(ok ? 'check' : 'warning', 'Integrity verification:', `${res.verified} verified, ${res.missing} missing, ${res.mismatch} mismatched out of ${res.total_stored} stored file(s) (${O.time(res.checked_at)}).`, ok ? '' : 'is-loud');
+                if (out) out.innerHTML = notice(ok ? 'check' : 'warning', 'Integrity verification:', `${res.verified} verified, ${res.missing} missing, ${res.mismatch} mismatched out of ${res.total_stored} stored file(s) (${O.time(res.checked_at)}).`, ok ? '' : 'is-loud')
+                    + ((res.issues || []).length ? `<ul class="infra-list">${res.issues.map(i => `<li>${badge('high', i.status === 'missing' ? 'Missing' : 'Changed')} <span class="hd-mono">${safe(i.path)}</span></li>`).join('')}${res.missing + res.mismatch > res.issues.length ? `<li>${(res.missing + res.mismatch - res.issues.length).toLocaleString()} more are not listed.</li>` : ''}</ul>` : '');
             } catch (err) {
                 if (out) out.innerHTML = notice('error', 'Integrity check failed:', err.message, 'is-loud');
             }

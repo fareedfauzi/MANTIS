@@ -77,7 +77,7 @@
         }
 
         if (isServerAdmin) {
-            renderUserManagementInSettings();
+            if (document.getElementById('settings-section-users')?.classList.contains('active')) refreshUsers();
         } else {
             const usersPanel = document.getElementById('settings-section-users');
             const deployPanel = document.getElementById('settings-section-deployment');
@@ -113,6 +113,7 @@
     function announceUser() {
         if (announced !== null && announced !== currentUser?.id) document.dispatchEvent(new CustomEvent('mantis:user-changed'));
         announced = currentUser?.id ?? null;
+        if (currentUser) document.dispatchEvent(new CustomEvent('mantis:user-ready'));
     }
 
     async function syncServerPreferences() {
@@ -144,10 +145,11 @@
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
             currentUser = data.user;
+            if (currentUser.id !== 'workstation_user') markSession(true);
             if (bindBrowserKeys()) { window.location.reload(); return null; }
             announceUser();
             hideLoginModal();
-            renderUserNavPill();
+            renderAccountMenu();
             syncUserRoleUI();
             window.DeploymentMode?.fetch?.();
             await syncUserApiKeys();
@@ -155,64 +157,59 @@
             return currentUser;
         } catch (err) {
             console.warn('[Auth] Error checking authentication:', err);
+            if (!currentUser) showLoginModal('offline');  // otherwise the page would stay empty without a reason
             return null;
         }
     }
 
     async function login(username, password) {
-        const errorEl = document.getElementById('login-modal-error');
-        if (errorEl) { errorEl.style.display = 'none'; errorEl.textContent = ''; }
-
+        let res, data;
         try {
-            const res = await (originalFetch || window.fetch)('/api/auth/login', {
+            res = await (originalFetch || window.fetch)('/api/auth/login', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ username, password })
             });
-
-            const data = await res.json();
-            if (!res.ok) {
-                throw new Error(data.detail || 'Login failed.');
-            }
-
-            // TS-03: Rely on HttpOnly cookie; never persist session tokens in browser storage.
-            try { localStorage.removeItem('mantis_token'); sessionStorage.removeItem('mantis_token'); } catch (_) {}
-
-            currentUser = data.user;
-            if (bindBrowserKeys()) { window.location.reload(); return data; }
-            announceUser();
-            hideLoginModal();
-            renderUserNavPill();
-            syncUserRoleUI();
-            window.DeploymentMode?.fetch?.();
-            await syncUserApiKeys();
-            await syncServerPreferences();
-
-            if (typeof window.showToast === 'function') {
-                window.showToast(`Logged in as ${currentUser.username} (${currentUser.role}).`, false);
-            }
-            return data;
+            data = await res.json().catch(() => ({}));
         } catch (err) {
-            if (errorEl) {
-                errorEl.textContent = err.message || 'Login failed. Please check credentials.';
-                errorEl.style.display = 'block';
-            }
+            loginNote('error', NO_SERVER);
             throw err;
         }
+        if (!res.ok) {
+            const wrongDetails = res.status === 401;
+            const text = wrongDetails ? 'The username or password is not correct.' : res.status === 429 && data.detail ? data.detail : res.status >= 500 ? NO_SERVER : 'The server refused this sign-in. Reload the page and try again.';
+            loginNote('error', text);
+            throw Object.assign(new Error(text), { wrongDetails });
+        }
+
+        // TS-03: Rely on HttpOnly cookie; never persist session tokens in browser storage.
+        currentUser = data.user;
+        markSession(true);
+        if (bindBrowserKeys()) { window.location.reload(); return data; }
+        announceUser();
+        hideLoginModal();
+        renderAccountMenu();
+        syncUserRoleUI();
+        window.DeploymentMode?.fetch?.();
+        await syncUserApiKeys();
+        await syncServerPreferences();
+        window.showNotification?.(`Signed in as ${currentUser.username}.`, 'success');
+        return data;
     }
 
     async function logout() {
-        const loggedOutUsername = currentUser && currentUser.username ? currentUser.username : null;
+        const name = currentUser?.username || null;
         try {
-            await (originalFetch || window.fetch)('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
-        } catch (e) {
-            // ignore
+            const res = await (originalFetch || window.fetch)('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        } catch (_) {
+            // Reloading now would show the signed-in page again, so say what happened.
+            window.showNotification?.('You are still signed in. The server did not answer. Try again.', 'error');
+            return;
         }
-        if (window.MantisStudio && typeof window.MantisStudio.clearUserDrafts === 'function') {
-            window.MantisStudio.clearUserDrafts(loggedOutUsername);
-        }
-        try { localStorage.removeItem('mantis_token'); sessionStorage.removeItem('mantis_token'); } catch (_) {}
+        window.MantisStudio?.clearUserDrafts?.(name);
+        markSession(false);
         currentUser = null;
         syncUserRoleUI();
         window.location.reload();
@@ -233,7 +230,7 @@
                     userBanner.innerHTML = `
                         <div class="st-vault-note">
                             <span class="material-symbols-outlined" aria-hidden="true">security</span>
-                            <span>Signed in as <strong>${esc(currentUser.username)}</strong> (${esc(currentUser.role)}) · Personal API keys are encrypted with AES-256-GCM in your server vault.</span>
+                            <span>Signed in as <strong>${esc(currentUser.username)}</strong> (${esc(roleName(currentUser.role))}) · Personal API keys are encrypted with AES-256-GCM in your server vault.</span>
                         </div>
                         ${localStorage.getItem('mantis_keys_of_local') ? `<div class="st-vault-note">
                             <span class="material-symbols-outlined" aria-hidden="true">info</span>
@@ -274,434 +271,332 @@
         }
     }
 
-    function renderUserNavPill() {
-        const topNav = document.getElementById('top-nav');
-        if (!topNav) return;
+    // ---- Sign-in page ----
+    const ROLES = { admin: 'Administrator', analyst: 'Analyst' };
+    const roleName = role => ROLES[role] || role;
+    const MIN_PASSWORD = 8;
+    const symbol = name => `<span class="material-symbols-outlined" aria-hidden="true">${name}</span>`;
 
+    /** A password field with a button that shows what was typed. The button is bound once for the whole page. */
+    const passwordInput = (attributes, cls = 'hd-input') => `<span class="pw-field"><input type="password" class="${cls}" ${attributes}><button type="button" class="pw-toggle" data-pw-toggle aria-pressed="false" aria-label="Show password" title="Show password">${symbol('visibility')}</button></span>`;
+    document.addEventListener('click', event => {
+        const toggle = event.target.closest?.('[data-pw-toggle]');
+        if (!toggle) return;
+        const input = toggle.previousElementSibling, show = input.type === 'password', label = show ? 'Hide password' : 'Show password';
+        input.type = show ? 'text' : 'password';
+        toggle.setAttribute('aria-pressed', String(show));
+        toggle.setAttribute('aria-label', label);
+        toggle.title = label;
+        toggle.firstElementChild.textContent = show ? 'visibility_off' : 'visibility';
+        input.focus();
+    });
+
+    // This browser had a session. Without the mark, a visitor who never signed in would read that a session ended.
+    const HAD_SESSION = 'mantis_signed_in';
+    const hadSession = () => { try { return localStorage.getItem(HAD_SESSION) === '1'; } catch (_) { return false; } };
+    const markSession = on => { try { if (on) localStorage.setItem(HAD_SESSION, '1'); else localStorage.removeItem(HAD_SESSION); } catch (_) { /* private window */ } };
+
+    const LOGIN_NOTES = {
+        expired: ['info', 'Your session has ended. Sign in again to continue.'],
+        offline: ['error', 'The MANTIS server cannot be reached. Check that it is running and that you are connected to its network.'],
+    };
+    const NO_SERVER = 'The MANTIS server cannot be reached. Your details were not checked. Try again in a moment.';
+
+    function loginNote(kind, text) {
+        const box = document.getElementById('login-modal-error');
+        if (!box) return;
+        box.hidden = !text;
+        box.className = `login-note is-${kind}`;
+        box.innerHTML = text ? `${symbol(kind === 'error' ? 'error' : 'info')}<span>${esc(text)}</span>` : '';
+    }
+
+    function loginBusy(on) {
+        const button = document.getElementById('login-submit-btn');
+        if (!button) return;
+        button.disabled = on;
+        button.setAttribute('aria-busy', String(on));
+        button.innerHTML = on ? `<span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Signing In` : 'Sign In';
+    }
+
+    function initLoginForm() {
+        const form = document.getElementById('mantis-login-form');
+        if (!form || form.dataset.bound) return;
+        form.dataset.bound = 'true';
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            const name = document.getElementById('login-username'), password = document.getElementById('login-password');
+            [name, password].forEach(input => input.removeAttribute('aria-invalid'));
+            const missing = [name, password].find(input => !input.value.trim());
+            if (missing) {
+                loginNote('error', missing === name ? 'Enter your username.' : 'Enter your password.');
+                missing.setAttribute('aria-invalid', 'true');
+                return missing.focus();
+            }
+            loginBusy(true);
+            loginNote('info', '');
+            try {
+                await login(name.value.trim(), password.value);
+            } catch (error) {
+                if (error.wrongDetails) {
+                    [name, password].forEach(input => input.setAttribute('aria-invalid', 'true'));
+                    password.value = '';
+                    password.focus();
+                }
+            } finally { loginBusy(false); }
+        });
+        document.getElementById('login-retry').addEventListener('click', async event => {
+            event.currentTarget.disabled = true;
+            await checkAuth();
+            document.getElementById('login-retry').disabled = false;
+        });
+    }
+
+    /** `state`: normal, expired or offline. The page behind stays as it is and cannot be reached meanwhile. */
+    function showLoginModal(state = hadSession() ? 'expired' : 'normal') {
+        const modal = document.getElementById('mantis-login-overlay');
+        if (!modal.firstElementChild) {
+            modal.innerHTML = `
+                <main class="login-card" role="dialog" aria-modal="true" aria-labelledby="login-title">
+                    <header class="login-header">
+                        <img src="android-chrome-192x192.png" alt="" width="44" height="44">
+                        <h2 id="login-title">MANTIS</h2>
+                        <p>Sign in to the Team Server</p>
+                    </header>
+                    <div id="login-modal-error" class="login-note" role="alert" hidden></div>
+                    <button type="button" class="login-submit" id="login-retry" hidden>Try Again</button>
+                    <form id="mantis-login-form" class="login-form" novalidate>
+                        <label class="login-field" for="login-username">Username</label>
+                        <input type="text" id="login-username" class="login-input" autocomplete="username" autocapitalize="none" spellcheck="false">
+                        <label class="login-field" for="login-password">Password</label>
+                        ${passwordInput('id="login-password" autocomplete="current-password"', 'login-input')}
+                        <button type="submit" class="login-submit" id="login-submit-btn">Sign In</button>
+                    </form>
+                    <details class="login-help">
+                        <summary>First sign-in or lost password</summary>
+                        <p><strong>Team members</strong> get their account and a new password from an administrator.</p>
+                        <p><strong>Administrators:</strong> until you choose your own password, MANTIS shows a generated one in its console window on the server. If you lost yours, run this in the MANTIS folder on the server:</p>
+                        <code>python backend/auth_service.py --reset-admin</code>
+                    </details>
+                </main>`;
+        }
+        initLoginForm();
+        const offline = state === 'offline';
+        if (!modal.hidden && !offline && modal.dataset.state === state) return;  // several requests can end at the same moment
+        modal.dataset.state = state;
+        modal.hidden = false;
+        document.body.classList.add('mantis-signed-out');
+        [...document.body.children].forEach(el => { if (el !== modal && !el.inert && !/^(SCRIPT|STYLE|TEMPLATE)$/.test(el.tagName)) { el.inert = true; el.dataset.loginInert = ''; } });
+        document.getElementById('mantis-login-form').hidden = offline;
+        document.getElementById('login-retry').hidden = !offline;
+        modal.querySelector('.login-help').hidden = offline;
+        loginNote(...(LOGIN_NOTES[state] || ['info', '']));
+        const name = document.getElementById('login-username');
+        if (offline) document.getElementById('login-retry').focus();
+        else if (name.value) document.getElementById('login-password').focus();
+        else name.focus();
+    }
+
+    function hideLoginModal() {
+        const modal = document.getElementById('mantis-login-overlay');
+        document.body.classList.remove('mantis-signed-out');
+        document.querySelectorAll('[data-login-inert]').forEach(el => { el.inert = false; delete el.dataset.loginInert; });
+        modal.hidden = true;
+        if (modal.firstElementChild) document.getElementById('login-password').value = '';
+        loginNote('info', '');
+    }
+
+    // ---- Account menu at the bottom of the sidebar ----
+    function renderAccountMenu() {
+        const nav = document.getElementById('top-nav');
+        if (!nav) return;
         let wrap = document.getElementById('top-nav-user-wrap');
         if (!wrap) {
             wrap = document.createElement('div');
             wrap.id = 'top-nav-user-wrap';
             wrap.className = 'top-nav-user-wrap';
-            topNav.appendChild(wrap);
-        }
-
-        const isWorkstation = !currentUser || currentUser.mode === 'workstation' || currentUser.id === 'workstation_user';
-        if (isWorkstation) {
-            // In Workstation Mode (single analyst), keep the collapsed icon rail clean and uncluttered
-            wrap.innerHTML = '';
-            wrap.style.display = 'none';
-            return;
-        }
-
-        // Team Server Mode: render rail-compatible user badge
-        wrap.style.display = 'flex';
-        wrap.innerHTML = `
-            <div class="top-nav-user-item" title="Logged in as ${esc(currentUser.username)} (${esc(currentUser.role)})">
-                <span class="material-symbols-outlined user-nav-icon" aria-hidden="true">account_circle</span>
-                <div class="user-nav-details">
-                    <span class="user-nav-name">${esc(currentUser.username)}</span>
-                    <span class="user-role-badge">${esc(currentUser.role)}</span>
-                </div>
-                <button type="button" class="user-logout-btn" id="btn-top-logout" title="Log out">
-                    <span class="material-symbols-outlined" aria-hidden="true">logout</span>
-                </button>
-            </div>
-        `;
-        wrap.querySelector('#btn-top-logout')?.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            let confirmed = false;
-            if (window.mantisConfirm) {
-                confirmed = await window.mantisConfirm({
-                    title: 'Confirm Logout',
-                    message: 'Are you sure you want to log out from this MANTIS session?',
-                    confirmText: 'Log Out',
-                    danger: false,
-                    icon: 'logout'
-                });
-            } else {
-                confirmed = confirm('Log out from MANTIS?');
-            }
-            if (confirmed) logout();
-        });
-
-        // Clicking the user profile item opens Users & Team for admin, or API keys for analyst
-        wrap.querySelector('.top-nav-user-item')?.addEventListener('click', (e) => {
-            if (e.target.closest('#btn-top-logout')) return;
-            const isAdmin = !!(currentUser && (currentUser.role === 'admin' || currentUser.id === 'workstation_user'));
-            if (typeof window.openSettingsSection === 'function') {
-                window.openSettingsSection(isAdmin ? 'users' : 'api');
-            }
-        });
-    }
-
-    function initLoginForm() {
-        const form = document.getElementById('mantis-login-form');
-        if (form && !form.dataset.bound) {
-            form.dataset.bound = 'true';
-            form.addEventListener('submit', async (e) => {
-                e.preventDefault();
-                const u = document.getElementById('login-username')?.value || '';
-                const p = document.getElementById('login-password')?.value || '';
-                const btn = document.getElementById('login-submit-btn');
-                if (btn) btn.disabled = true;
-                try {
-                    await login(u, p);
-                } catch (_) {
-                    // Error message already displayed in #login-modal-error (TS-07)
-                } finally {
-                    if (btn) btn.disabled = false;
-                }
+            nav.appendChild(wrap);
+            wrap.addEventListener('click', event => {
+                const what = event.target.closest('[data-account]')?.dataset.account;
+                if (what === 'profile') openAccount();
+                else if (what === 'password') openPassword();
+                else if (what === 'users') window.openSettingsSection?.('users');
+                else if (what === 'logout') signOut();
             });
         }
+        wrap.hidden = !currentUser || currentUser.mode === 'workstation' || currentUser.id === 'workstation_user';
+        if (wrap.hidden) { wrap.innerHTML = ''; return; }
+        const name = esc(currentUser.username), role = esc(roleName(currentUser.role));
+        const item = (action, icon, text) => `<button type="button" data-account="${action}">${symbol(icon)} ${text}</button>`;
+        wrap.innerHTML = `<details class="hd-menu account-menu">
+            <summary class="account-button" data-tooltip="${name}, ${role}" aria-label="Account menu of ${name}, ${role}">${symbol('account_circle')}<span class="account-who"><strong>${name}</strong><small>${role}</small></span><span class="material-symbols-outlined account-more" aria-hidden="true">more_vert</span></summary>
+            <div class="hd-menu-items"><p class="account-menu-who"><strong>${name}</strong><small>${role}</small></p>
+                ${item('profile', 'person', 'My Account')}${item('password', 'key', 'Change Password')}${currentUser.role === 'admin' ? item('users', 'group', 'Users &amp; Team') : ''}
+                <hr>${item('logout', 'logout', 'Sign Out')}</div></details>`;
     }
 
-    function showLoginModal() {
-        let modal = document.getElementById('mantis-login-overlay');
-        if (!modal) {
-            modal = document.createElement('div');
-            modal.id = 'mantis-login-overlay';
-            modal.className = 'mantis-login-overlay';
-            modal.innerHTML = `
-                <div class="login-card">
-                    <div class="login-header">
-                        <div class="login-logo">
-                            <img src="android-chrome-192x192.png" alt="MANTIS" class="login-mantis-logo">
-                        </div>
-                        <h2>MANTIS</h2>
-                        <p class="login-subtitle">Multi-sources Analysis &amp; Threat Intelligence Search</p>
-                    </div>
-                    <form id="mantis-login-form" class="login-form">
-                        <div id="login-modal-error" class="login-error" style="display:none;"></div>
-                        <div class="login-field">
-                            <label for="login-username"><span class="material-symbols-outlined" aria-hidden="true">person</span> Username</label>
-                            <input type="text" id="login-username" required autocomplete="username" placeholder="Enter username" autofocus>
-                        </div>
-                        <div class="login-field">
-                            <label for="login-password"><span class="material-symbols-outlined" aria-hidden="true">lock</span> Password</label>
-                            <input type="password" id="login-password" required autocomplete="current-password" placeholder="Enter password">
-                        </div>
-                        <button type="submit" class="btn-primary login-btn" id="login-submit-btn">
-                            <span class="material-symbols-outlined" aria-hidden="true">login</span> Sign In to MANTIS
-                        </button>
-                        <div class="login-footer">
-                            <span><span class="material-symbols-outlined" aria-hidden="true">terminal</span> Administrator password is generated in server console on startup</span>
-                        </div>
-                    </form>
-                </div>
-            `;
-            document.body.appendChild(modal);
-        }
-
-        initLoginForm();
-        modal.style.display = 'flex';
+    async function signOut() {
+        if (await window.mantisConfirm({ title: 'Sign out?', message: 'Drafts of the visualization tools that you did not save are removed from this browser. Analyses on the server continue.', confirmText: 'Sign Out', icon: 'logout' })) logout();
     }
 
-    function hideLoginModal() {
-        const modal = document.getElementById('mantis-login-overlay');
-        if (modal) modal.style.display = 'none';
+    function openAccount() {
+        const { openModal, formatDate } = window.MantisUtils, user = currentUser;
+        const facts = [['Username', user.username], ['Role', roleName(user.role)], ['Created', formatDate(user.created_at) || 'Unknown'], ['Last sign-in', formatDate(user.last_login) || 'Unknown']];
+        const modal = openModal({
+            title: 'My Account',
+            body: `<dl class="account-facts">${facts.map(([label, value]) => `<dt>${label}</dt><dd>${esc(value)}</dd>`).join('')}</dl>
+                <p class="hd-muted">${user.role === 'admin' ? 'You can manage accounts, the shared storage and the analysis tools.' : 'An administrator manages your role.'} Your API keys belong to this account only.</p>`,
+            footer: '<button type="button" class="sigma-btn-secondary" data-account-keys>API Keys</button><button type="button" class="sigma-btn-secondary" data-account-password>Change Password</button>',
+        });
+        modal.querySelector('[data-account-keys]').addEventListener('click', () => { modal.mantisClose(true); window.openSettingsSection?.('api'); });
+        modal.querySelector('[data-account-password]').addEventListener('click', openPassword);
     }
 
-    async function renderUserManagementInSettings() {
-        let mount = document.getElementById('settings-users-mount');
+    // ---- Dialogs for accounts ----
+    async function sendJson(url, method, body) {
+        let response;
+        try { response = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); } catch (_) { throw new Error('The MANTIS server cannot be reached. Nothing was changed.'); }
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : response.status === 422 ? 'The server did not accept these values.' : `The server answered with an error (${response.status}).`);
+        return data;
+    }
+
+    /** A dialog with one form. `check` returns the text of a problem, `send` does the work, and `done` is the notification. */
+    function formDialog({ title, body, submit, check, send, done }) {
+        const id = `account-form-${Date.now()}`;
+        const modal = window.MantisUtils.openModal({
+            title,
+            body: `<form id="${id}" class="cm-form" novalidate>${body}<p class="hd-alert error account-problem" role="alert" hidden></p></form>`,
+            footer: `<button type="button" class="sigma-btn-secondary" data-modal-close>Cancel</button><button type="submit" form="${id}" class="sigma-btn-primary">${submit}</button>`,
+        });
+        const form = modal.querySelector('form'), box = modal.querySelector('.account-problem'), button = modal.querySelector('[type="submit"]');
+        const problem = text => { box.textContent = text; box.hidden = !text; };
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            const values = Object.fromEntries(new FormData(form)), found = check(values);
+            problem(found?.text || '');
+            if (found) return form.elements[found.field]?.focus();
+            button.disabled = true;
+            try {
+                await send(values);
+                modal.mantisClose(true);
+                window.showNotification(done(values), 'success');
+            } catch (error) { problem(error.message); button.disabled = false; }
+        });
+        return modal;
+    }
+    const passwordField = (name, label, hint, autocomplete, focus = false) => `<div class="cm-field"><label class="cm-label" for="account-${name}">${label}${hint ? ` <small>${hint}</small>` : ''}</label>${passwordInput(`id="account-${name}" name="${name}" autocomplete="${autocomplete}"${focus ? ' autofocus' : ''}`)}</div>`;
+    const NEW_PASSWORD_HINT = `At least ${MIN_PASSWORD} characters`;
+    const tooShort = (value, field) => value.length < MIN_PASSWORD ? { field, text: `The password needs at least ${MIN_PASSWORD} characters.` } : null;
+
+    function openPassword() {
+        formDialog({
+            title: 'Change Password', submit: 'Change Password',
+            body: `<input type="text" autocomplete="username" value="${esc(currentUser.username)}" hidden>${passwordField('current', 'Current password', '', 'current-password', true)}${passwordField('next', 'New password', NEW_PASSWORD_HINT, 'new-password')}${passwordField('again', 'Repeat the new password', '', 'new-password')}
+                <p class="hd-muted">You stay signed in here. Your sessions in other browsers end.</p>`,
+            check: v => !v.current ? { field: 'current', text: 'Enter your current password.' } : tooShort(v.next, 'next') || (v.next !== v.again ? { field: 'again', text: 'The new passwords are not the same.' } : v.next === v.current ? { field: 'next', text: 'Choose a password that differs from the current one.' } : null),
+            send: v => sendJson('/api/auth/password', 'POST', { current_password: v.current, new_password: v.next }),
+            done: () => 'Your password was changed.',
+        });
+    }
+
+    // ---- Settings, Users & Team ----
+    const team = { users: null, error: '', query: '', role: '', status: '' };
+    const teamMount = () => document.getElementById('settings-users-mount');
+    const isTeamAdmin = () => !!currentUser && currentUser.role === 'admin' && currentUser.id !== 'workstation_user' && currentUser.mode !== 'workstation';
+
+    async function refreshUsers() {
+        const mount = teamMount();
         if (!mount) return;
-
-        const isAdmin = !!(currentUser && (currentUser.role === 'admin' || currentUser.id === 'workstation_user'));
-        if (!isAdmin) {
-            mount.innerHTML = '';
-            return;
-        }
-
+        if (!isTeamAdmin()) { mount.innerHTML = ''; team.users = null; return; }
+        if (!mount.firstElementChild) drawUsersPage(mount);
         try {
-            const res = await fetch('/api/auth/users');
-            if (!res.ok) return;
-            const data = await res.json();
-            const users = data.users || [];
-
-            mount.innerHTML = `
-                <div class="users-mgmt-box">
-                    <div class="users-mgmt-header">
-                        <div>
-                            <h4>${window.MantisNavIcons ? window.MantisNavIcons.renderHeaderIcon(window.MantisNavIcons.forSettings('users')) : '<span class="material-symbols-outlined page-header-icon" data-nav-icon-settings="users" aria-hidden="true">group</span>'} Team Analyst Accounts</h4>
-                            <p>Manage team member access. Each analyst maintains their own encrypted API key vault.</p>
-                        </div>
-                        <div style="display:flex; gap:8px;">
-                            <button type="button" class="btn-secondary" id="btn-show-change-pw" style="padding: 6px 14px; font-size: 0.85rem;">
-                                <span class="material-symbols-outlined" aria-hidden="true">key</span> Change My Password
-                            </button>
-                            <button type="button" class="btn-primary" id="btn-show-add-user" style="padding: 6px 14px; font-size: 0.85rem;">
-                                <span class="material-symbols-outlined" aria-hidden="true">person_add</span> Add New Analyst
-                            </button>
-                        </div>
-                    </div>
-
-                    <!-- Change Admin Password Form -->
-                    <div id="change-pw-form-container" class="user-form-card" style="display:none;">
-                        <h5 class="user-form-title"><span class="material-symbols-outlined" aria-hidden="true">lock</span> Change My Password</h5>
-                        <div class="user-form-row">
-                            <div class="user-form-col">
-                                <label for="self-current-password">Current Password</label>
-                                <input type="password" id="self-current-password" class="user-form-input" placeholder="Current password">
-                            </div>
-                            <div class="user-form-col">
-                                <label for="self-new-password">New Password</label>
-                                <input type="password" id="self-new-password" class="user-form-input" placeholder="Min 8 characters">
-                            </div>
-                            <div class="user-form-col">
-                                <label for="self-confirm-password">Confirm New Password</label>
-                                <input type="password" id="self-confirm-password" class="user-form-input" placeholder="Repeat password">
-                            </div>
-                            <div class="user-form-col-btn">
-                                <button type="button" class="btn-primary user-form-submit-btn" id="btn-submit-change-pw">
-                                    <span class="material-symbols-outlined" aria-hidden="true">save</span> Update Password
-                                </button>
-                            </div>
-                        </div>
-                        <p class="hd-alert error user-form-problem" role="alert" hidden></p>
-                    </div>
-
-                    <!-- Create Analyst Account Form -->
-                    <div id="add-user-form-container" class="user-form-card" style="display:none;">
-                        <h5 class="user-form-title"><span class="material-symbols-outlined" aria-hidden="true">person_add</span> Create Analyst Account</h5>
-                        <div class="user-form-row">
-                            <div class="user-form-col">
-                                <label for="new-user-username">Username</label>
-                                <input type="text" id="new-user-username" class="user-form-input" placeholder="e.g. analyst1" autocomplete="off">
-                            </div>
-                            <div class="user-form-col">
-                                <label for="new-user-password">Password</label>
-                                <input type="password" id="new-user-password" class="user-form-input" placeholder="Min 8 characters" autocomplete="new-password">
-                            </div>
-                            <div class="user-form-col-role">
-                                <label for="new-user-role">Role</label>
-                                <select id="new-user-role" class="user-form-select">
-                                    <option value="analyst">Analyst</option>
-                                    <option value="admin">Admin</option>
-                                </select>
-                            </div>
-                            <div class="user-form-col-btn">
-                                <button type="button" class="btn-primary user-form-submit-btn" id="btn-submit-create-user">
-                                    <span class="material-symbols-outlined" aria-hidden="true">add</span> Create Account
-                                </button>
-                            </div>
-                        </div>
-                        <p class="hd-alert error user-form-problem" role="alert" hidden></p>
-                    </div>
-
-                    <div class="users-table-wrap">
-                        <table class="users-table">
-                            <thead>
-                                <tr>
-                                    <th>Username</th>
-                                    <th>Role</th>
-                                    <th>Status</th>
-                                    <th>Created</th>
-                                    <th>Last Login</th>
-                                    <th style="text-align:right;">Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                ${users.map(u => {
-                                    const active = u.is_active !== 0 && u.is_active !== false;
-                                    return `
-                                    <tr>
-                                        <td><strong>${esc(u.username)}</strong></td>
-                                        <td><span class="user-role-tag ${u.role === 'admin' ? 'role-admin' : 'role-analyst'}">${esc(u.role)}</span></td>
-                                        <td><span class="user-status-dot${active ? '' : ' is-inactive'}" style="${active ? '' : 'background:#94a3b8;'}"></span> ${active ? 'Active' : 'Disabled'}</td>
-                                        <td>${new Date(u.created_at * 1000).toLocaleDateString()}</td>
-                                        <td>${u.last_login ? new Date(u.last_login * 1000).toLocaleString() : '<em>Never</em>'}</td>
-                                        <td style="text-align:right;">
-                                            ${u.id !== currentUser.id ? `
-                                                <button type="button" class="btn-secondary btn-toggle-user-active" data-uid="${esc(u.id)}" data-uname="${esc(u.username)}" data-active="${active ? '1' : '0'}" title="${active ? 'Deactivate Account' : 'Reactivate Account'}" style="padding:3px 8px; font-size:0.75rem; margin-right:4px;"><span class="material-symbols-outlined" aria-hidden="true">${active ? 'block' : 'check_circle'}</span></button>
-                                                <button type="button" class="btn-secondary btn-reset-user-pw" data-uid="${esc(u.id)}" data-uname="${esc(u.username)}" title="Reset Password" style="padding:3px 8px; font-size:0.75rem; color:#38bdf8; margin-right:4px;"><span class="material-symbols-outlined" aria-hidden="true">key</span></button>
-                                                <button type="button" class="btn-secondary btn-del-user" data-uid="${esc(u.id)}" data-uname="${esc(u.username)}" title="Delete User" style="padding:3px 8px; font-size:0.75rem; color:#f87171;"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button>
-                                            ` : '<span style="font-size:0.75rem; color:var(--text-muted);">(You)</span>'}
-                                        </td>
-                                    </tr>`;
-                                }).join('')}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            `;
-
-            /** Shows a problem next to its form, or removes it. Returns false, so a check can end with it. */
-            const problem = (box, text = '') => { const el = box.querySelector('.user-form-problem'); el.textContent = text; el.hidden = !text; return false; };
-            const pwForm = mount.querySelector('#change-pw-form-container'), userForm = mount.querySelector('#add-user-form-container');
-            // Enter in a field sends its form.
-            [pwForm, userForm].forEach(form => form?.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); form.querySelector('.user-form-submit-btn').click(); } }));
-
-            mount.querySelector('#btn-show-change-pw')?.addEventListener('click', () => {
-                const form = mount.querySelector('#change-pw-form-container');
-                if (form) form.style.display = form.style.display === 'none' ? 'block' : 'none';
-            });
-
-            mount.querySelector('#btn-submit-change-pw')?.addEventListener('click', async () => {
-                const cur = mount.querySelector('#self-current-password')?.value || '';
-                const nw = mount.querySelector('#self-new-password')?.value || '';
-                const cnf = mount.querySelector('#self-confirm-password')?.value || '';
-
-                problem(pwForm);
-                if (!cur || !nw) return problem(pwForm, 'Current and new password are required.');
-                if (nw.length < 8) return problem(pwForm, 'The new password needs at least 8 characters.');
-                if (nw !== cnf) return problem(pwForm, 'The new passwords do not match.');
-
-                try {
-                    const resp = await fetch('/api/auth/password', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ current_password: cur, new_password: nw })
-                    });
-                    const d = await resp.json();
-                    if (!resp.ok) throw new Error(d.detail || 'Failed to update password');
-                    try { localStorage.removeItem('mantis_token'); sessionStorage.removeItem('mantis_token'); } catch (_) {}
-                    window.showNotification(d.message || 'Password changed');
-                    const form = mount.querySelector('#change-pw-form-container');
-                    if (form) {
-                        form.style.display = 'none';
-                        mount.querySelector('#self-current-password').value = '';
-                        mount.querySelector('#self-new-password').value = '';
-                        mount.querySelector('#self-confirm-password').value = '';
-                    }
-                } catch (err) {
-                    problem(pwForm, err.message);
-                }
-            });
-
-            mount.querySelectorAll('.btn-reset-user-pw').forEach(btn => btn.addEventListener('click', () => {
-                const { uid, uname } = btn.dataset, { openModal, escapeHtml } = window.MantisUtils;
-                const modal = openModal({
-                    title: 'Reset Password',
-                    body: `<form id="reset-user-pw" class="cm-form"><p class="hd-muted">New password for ${escapeHtml(uname)}. Tell it to the analyst yourself.</p>
-                        <label class="cm-field"><span class="cm-label">New password <small>At least 8 characters</small></span><input type="password" class="hd-input" name="password" autocomplete="new-password" autofocus></label>
-                        <p class="hd-alert error user-form-problem" role="alert" hidden></p></form>`,
-                    footer: '<button type="button" class="sigma-btn-secondary" data-modal-close>Cancel</button><button type="submit" form="reset-user-pw" class="sigma-btn-primary">Reset Password</button>',
-                });
-                const save = modal.querySelector('[type="submit"]');
-                modal.querySelector('form').addEventListener('submit', async e => {
-                    e.preventDefault();
-                    const password = e.target.elements.password.value;
-                    problem(modal);
-                    if (password.length < 8) return problem(modal, 'The password needs at least 8 characters.');
-                    save.disabled = true;
-                    try {
-                        const resp = await fetch(`/api/auth/users/${uid}/password`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ new_password: password })
-                        });
-                        const d = await resp.json();
-                        if (!resp.ok) throw new Error(d.detail || 'The password could not be reset');
-                        modal.mantisClose(true);
-                        window.showNotification(d.message || `Password for '${uname}' reset`);
-                    } catch (err) {
-                        problem(modal, err.message);
-                        save.disabled = false;
-                    }
-                });
-            }));
-
-            mount.querySelector('#btn-show-add-user')?.addEventListener('click', () => {
-                const form = mount.querySelector('#add-user-form-container');
-                if (form) form.style.display = form.style.display === 'none' ? 'block' : 'none';
-            });
-
-            mount.querySelector('#btn-submit-create-user')?.addEventListener('click', async () => {
-                const u = mount.querySelector('#new-user-username')?.value.trim();
-                const p = mount.querySelector('#new-user-password')?.value;
-                const r = mount.querySelector('#new-user-role')?.value || 'analyst';
-                problem(userForm);
-                if (!u || !p) return problem(userForm, 'Username and password are required.');
-
-                try {
-                    const resp = await fetch('/api/auth/users', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ username: u, password: p, role: r })
-                    });
-                    const d = await resp.json();
-                    if (!resp.ok) throw new Error(d.detail || 'Failed to create user');
-                    window.showNotification(`Account '${u}' created`);
-                    renderUserManagementInSettings();
-                } catch (err) {
-                    problem(userForm, err.message);
-                }
-            });
-
-            mount.querySelectorAll('.btn-toggle-user-active').forEach(btn => {
-                btn.addEventListener('click', async (e) => {
-                    const uid = e.currentTarget.dataset.uid;
-                    const uname = e.currentTarget.dataset.uname;
-                    const currentlyActive = e.currentTarget.dataset.active === '1';
-                    const nextActive = !currentlyActive;
-                    const confirmed = window.mantisConfirm
-                        ? await window.mantisConfirm({
-                            title: nextActive ? 'Reactivate Account' : 'Deactivate Account',
-                            message: nextActive
-                                ? `Reactivate account '${uname}' so they can sign in again?`
-                                : `Deactivate account '${uname}'? Active sessions will be revoked immediately while preserving their cases and evidence attribution.`,
-                            confirmText: nextActive ? 'Reactivate' : 'Deactivate',
-                            danger: !nextActive,
-                            icon: nextActive ? 'person_check' : 'person_off',
-                        })
-                        : confirm(`${nextActive ? 'Reactivate' : 'Deactivate'} '${uname}'?`);
-                    if (!confirmed) return;
-                    try {
-                        const resp = await fetch(`/api/auth/users/${encodeURIComponent(uid)}/active`, {
-                            method: 'PATCH',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ is_active: nextActive }),
-                        });
-                        const d = await resp.json().catch(() => ({}));
-                        if (!resp.ok) throw new Error(d.detail || 'Failed to update account status');
-                        window.showNotification?.(`Account '${uname}' ${nextActive ? 'reactivated' : 'deactivated'}.`);
-                        renderUserManagementInSettings();
-                    } catch (err) {
-                        window.mantisAlert
-                            ? window.mantisAlert({ title: 'Account Status Error', message: err.message, type: 'error' })
-                            : alert(err.message);
-                    }
-                });
-            });
-
-            mount.querySelectorAll('.btn-del-user').forEach(btn => {
-                btn.addEventListener('click', async (e) => {
-                    const uid = e.currentTarget.dataset.uid;
-                    const uname = e.currentTarget.dataset.uname;
-                    let confirmed = false;
-                    if (window.mantisConfirm) {
-                        confirmed = await window.mantisConfirm({
-                            title: 'Delete User Account',
-                            message: `Are you sure you want to permanently delete user account '${uname}'? This cannot be undone.`,
-                            confirmText: 'Delete User',
-                            danger: true,
-                            icon: 'person_remove'
-                        });
-                    } else {
-                        confirmed = confirm(`Are you sure you want to delete user account '${uname}'?`);
-                    }
-                    if (confirmed) {
-                        try {
-                            const resp = await fetch(`/api/auth/users/${uid}`, { method: 'DELETE' });
-                            if (!resp.ok) throw new Error('Deletion failed');
-                            renderUserManagementInSettings();
-                        } catch (err) {
-                            if (window.mantisAlert) {
-                                window.mantisAlert({ title: 'User Deletion Error', message: err.message, type: 'error' });
-                            } else {
-                                alert(err.message);
-                            }
-                        }
-                    }
-                });
-            });
-        } catch (err) {
-            console.warn('[Auth] Error rendering user management:', err);
-        }
+            team.users = (await sendJson('/api/auth/users', 'GET')).users || [];
+            team.error = '';
+        } catch (error) { team.error = error.message; }
+        drawUsers();
     }
+
+    function drawUsersPage(mount) {
+        const { icon } = window.MantisUtils;
+        const select = (name, label, options) => `<select class="sigma-filter-select" data-team="${name}" aria-label="${label}">${options.map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}</select>`;
+        mount.innerHTML = `${window.MantisPageHeader.render({ settingsSection: 'users', title: 'Users & Team', actionsHtml: `<button type="button" class="sigma-btn-primary" data-team-act="add">${icon('person_add')} Add User</button>` })}
+            <div class="tgm-toolbar"><div class="sigma-search-wrap">${icon('search')}<input type="text" class="sigma-search-input" data-team="query" placeholder="Search by username" aria-label="Search by username"></div>
+                ${select('role', 'Role', [['', 'All roles'], ['admin', 'Administrators'], ['analyst', 'Analysts']])}${select('status', 'Status', [['', 'Any status'], ['active', 'Active'], ['disabled', 'Disabled']])}<span class="hd-muted" data-team-count role="status"></span></div>
+            <div data-team-list></div>`;
+        if (mount.dataset.bound) return;
+        mount.dataset.bound = 'true';
+        mount.addEventListener('input', event => { const field = event.target.dataset?.team; if (field) { team[field] = event.target.value; drawUsers(); } });
+        mount.addEventListener('click', event => {
+            const el = event.target.closest('[data-team-act]');
+            if (!el) return;
+            const user = team.users?.find(row => row.id === el.closest('[data-user]')?.dataset.user), act = el.dataset.teamAct;
+            if (act === 'add') addUser();
+            else if (act === 'reload') refreshUsers();
+            else if (act === 'mine') openPassword();
+            else if (act === 'clear') { Object.assign(team, { query: '', role: '', status: '' }); mount.querySelectorAll('[data-team]').forEach(field => { field.value = ''; }); drawUsers(); }
+            else if (user) ({ reset: resetPassword, active: setActive, delete: deleteUser })[act]?.(user);
+        });
+    }
+
+    function drawUsers() {
+        const mount = teamMount(), box = mount?.querySelector('[data-team-list]');
+        if (!box) return;
+        const { stateHtml, menuHtml, formatDate, icon } = window.MantisUtils, count = mount.querySelector('[data-team-count]');
+        const again = '<button type="button" class="sigma-btn-secondary" data-team-act="reload">Try Again</button>';
+        if (!team.users) { count.textContent = ''; box.innerHTML = team.error ? stateHtml('error', 'The accounts could not be loaded', team.error, again) : stateHtml('loading', 'Loading accounts'); return; }
+        const active = user => !!user.is_active, query = team.query.trim().toLowerCase();
+        const rows = team.users.filter(user => user.username.toLowerCase().includes(query) && (!team.role || user.role === team.role) && (!team.status || (team.status === 'active') === active(user)));
+        count.textContent = rows.length === team.users.length ? `${rows.length} ${rows.length === 1 ? 'account' : 'accounts'}` : `${rows.length} of ${team.users.length} accounts`;
+        const menu = user => {
+            const item = (act, symbolName, text, cls = '') => `<button type="button" data-team-act="${act}" ${cls ? `class="${cls}"` : ''}>${icon(symbolName)} ${text}</button>`;
+            return menuHtml(user.id === currentUser.id ? item('mine', 'key', 'Change Password')
+                : `${item('reset', 'key', 'Reset Password')}${active(user) ? item('active', 'block', 'Disable Account') : item('active', 'check_circle', 'Enable Account')}${item('delete', 'delete', 'Delete Account', 'danger')}`, `Actions for ${user.username}`);
+        };
+        box.innerHTML = `${team.error ? `<p class="hd-alert error" role="alert">The list may be old. ${esc(team.error)}</p>` : ''}${rows.length ? `<div class="hd-table-wrap"><table class="hd-table team-table"><thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Created</th><th>Last sign-in</th><th><span class="account-hidden">Actions</span></th></tr></thead><tbody>
+            ${rows.map(user => `<tr data-user="${esc(user.id)}"><td><strong>${esc(user.username)}</strong>${user.id === currentUser.id ? ' <span class="hd-muted">You</span>' : ''}</td><td>${esc(roleName(user.role))}</td>
+                <td><span class="team-status ${active(user) ? 'is-active' : ''}">${active(user) ? 'Active' : 'Disabled'}</span></td><td>${esc(formatDate(user.created_at))}</td><td>${esc(formatDate(user.last_login)) || '<span class="hd-muted">Never</span>'}</td><td><div class="sgm-row-actions">${menu(user)}</div></td></tr>`).join('')}</tbody></table></div>`
+            : stateHtml('search', 'No account matches', '', '<button type="button" class="sigma-btn-secondary" data-team-act="clear">Clear Filters</button>')}`;
+    }
+
+    function addUser() {
+        formDialog({
+            title: 'Add User', submit: 'Add User',
+            body: `<div class="cm-field"><label class="cm-label" for="account-username">Username <small>3 to 64 characters: letters, numbers, dot, dash or underscore</small></label><input type="text" class="hd-input" id="account-username" name="username" autocomplete="off" autocapitalize="none" spellcheck="false" autofocus></div>
+                ${passwordField('password', 'First password', NEW_PASSWORD_HINT, 'new-password')}
+                <div class="cm-field"><label class="cm-label" for="account-role">Role</label><select class="hd-input" id="account-role" name="role"><option value="analyst">Analyst: uses MANTIS with own API keys</option><option value="admin">Administrator: also manages users, storage and tools</option></select></div>
+                <p class="hd-muted">Give the password to the person yourself. They can change it in the account menu.</p>`,
+            check: v => !/^[a-z0-9._-]{3,64}$/i.test(v.username.trim()) ? { field: 'username', text: 'Use 3 to 64 letters, numbers, dots, dashes or underscores for the username.' } : tooShort(v.password, 'password'),
+            send: async v => { await sendJson('/api/auth/users', 'POST', { username: v.username.trim(), password: v.password, role: v.role }); refreshUsers(); },
+            done: v => `The account ${v.username.trim().toLowerCase()} was created.`,
+        });
+    }
+
+    function resetPassword(user) {
+        formDialog({
+            title: 'Reset Password', submit: 'Reset Password',
+            body: `${passwordField('password', `New password for ${esc(user.username)}`, NEW_PASSWORD_HINT, 'new-password', true)}<p class="hd-muted">All sessions of this account end. Give the new password to the person yourself.</p>`,
+            check: v => tooShort(v.password, 'password'),
+            send: v => sendJson(`/api/auth/users/${encodeURIComponent(user.id)}/password`, 'POST', { new_password: v.password }),
+            done: () => `The password of ${user.username} was reset.`,
+        });
+    }
+
+    /** Confirms, sends and reports. The list is read again in both cases, because another administrator may have changed it. */
+    async function changeUser(dialog, send, done) {
+        if (!await window.mantisConfirm(dialog)) return;
+        try { await send(); window.showNotification(done, 'success'); } catch (error) { window.showNotification(error.message, 'error'); }
+        refreshUsers();
+    }
+    const setActive = user => changeUser(user.is_active
+        ? { title: `Disable ${user.username}?`, message: 'The person is signed out at once and cannot sign in. Cases, analyses and other work stay. You can enable the account again.', confirmText: 'Disable Account', danger: true, icon: 'block' }
+        : { title: `Enable ${user.username}?`, message: 'The person can sign in again with the same password.', confirmText: 'Enable Account', icon: 'check_circle' },
+    () => sendJson(`/api/auth/users/${encodeURIComponent(user.id)}/active`, 'PATCH', { is_active: !user.is_active }), `The account ${user.username} was ${user.is_active ? 'disabled' : 'enabled'}.`);
+    const deleteUser = user => changeUser({ title: `Delete ${user.username}?`, message: 'This removes the account and its saved API keys and cannot be undone. Cases and analyses stay, but nobody can sign in as their owner. Disable the account instead if the person may return.', confirmText: 'Delete Account', danger: true, icon: 'delete' },
+        () => sendJson(`/api/auth/users/${encodeURIComponent(user.id)}`, 'DELETE'), `The account ${user.username} was deleted.`);
 
     // Intercept fetch calls to enforce same-origin HttpOnly cookie auth and 401 handling in server mode (TS-03)
     const originalFetch = window.fetch;
+    let checking = null; // one question for several refused requests
     window.fetch = async function (resource, init = {}) {
         const options = { ...init };
         if (!options.credentials) {
@@ -712,8 +607,12 @@
 
         if (response.status === 401 && window.isServerMode?.()) {
             const url = typeof resource === 'string' ? resource : (resource?.url || '');
+            // A provider that rejects its key also answers 401. Only a session that MANTIS itself no longer knows leads to the sign-in page.
+            if (!url.includes('/api/auth/')) {
+                checking ||= originalFetch.call(window, '/api/auth/me', { credentials: 'same-origin' }).then(r => r.status === 401, () => false).finally(() => { checking = null; });
+                if (!await checking) return response;
+            }
             if (!url.includes('/api/auth/login')) {
-                try { localStorage.removeItem('mantis_token'); sessionStorage.removeItem('mantis_token'); } catch (_) {}
                 currentUser = null;
                 showLoginModal();
             }
@@ -736,12 +635,10 @@
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => {
-            initLoginForm();
             checkAuth();
             hookApiKeyInputs();
         });
     } else {
-        initLoginForm();
         checkAuth();
         hookApiKeyInputs();
     }
@@ -754,6 +651,8 @@
         getUser: () => currentUser,
         isAdmin: () => !!(currentUser && (currentUser.role === 'admin' || currentUser.id === 'workstation_user')),
         isServerMode: () => !!(window.isServerMode?.() || (currentUser && currentUser.id !== 'workstation_user' && currentUser.mode !== 'workstation')),
-        syncUserRoleUI
+        syncUserRoleUI,
+        refreshUsers,
+        sessionEnded: () => { currentUser = null; showLoginModal(); }
     };
 })();

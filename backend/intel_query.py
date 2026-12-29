@@ -172,7 +172,7 @@ SOURCE_CAPABILITIES = {
     "vulnerability_intel": {"label": "Vulnerability Intelligence", "key": None, "icon": "bug_report", "category": "vulnerability", "hash": False, "domain": False, "ip": False, "url": False, "keyword": True, "cve": True, "infra": False, "passive_only": True},
     "x_monitor": {"label": "X Monitor", "key": None, "icon": "tag", "category": "social_intelligence", "hash": True, "domain": True, "ip": True, "url": True, "keyword": True, "threat_actor": True, "infra": False, "passive_only": True},
     "threatactorusernames": {"label": "ThreatActorUsernames", "key": None, "icon": "person_search", "category": "cti", "hash": False, "domain": False, "ip": False, "url": False, "keyword": True, "threat_actor": True, "infra": False, "passive_only": True, "submission": False},
-    "github_repos": {"label": "GitHub Threat Intel Repos", "key": "github", "requires_api_key": True, "optional_api_key": False, "key_required": True, "icon": "code", "category": "code_intelligence", "hash": True, "domain": False, "ip": False, "url": False, "keyword": True, "infra": False, "passive_only": True, "submission": False, "repository_search": True},
+    "github_repos": {"label": "GitHub Intel Sources", "key": "github", "requires_api_key": True, "optional_api_key": False, "key_required": True, "icon": "code", "category": "code_intelligence", "hash": True, "domain": False, "ip": False, "url": False, "keyword": True, "infra": False, "passive_only": True, "submission": False, "repository_search": True},
     "tweetfeed": {"label": "TweetFeed", "key": None, "icon": "rss_feed", "category": "social_ioc_intelligence", "hash": True, "domain": True, "ip": True, "url": True, "keyword": False, "infra": False, "passive_only": True, "submission": False, "exact_ioc_lookup": True, "campaign_context": True, "reporter_context": True},
     "github": {"label": "GitHub", "key": "github", "requires_api_key": True, "optional_api_key": False, "key_required": True, "icon": "code", "category": "code_intelligence", "hash": True, "domain": False, "ip": False, "url": True, "keyword": True, "threat_actor": False, "infra": False, "passive_only": True, "submission": False, "code_search": True, "repository_search": True, "repository_details": True, "commit_intelligence": True, "user_search": True, "organization_search": True, "issues": True, "releases": True},
     "malware_news": {"label": "Malware.News", "key": None, "icon": "newspaper", "category": "cti_content", "hash": True, "domain": True, "ip": True, "url": True, "keyword": True, "threat_actor": False, "infra": False, "passive_only": True, "submission": False},
@@ -237,11 +237,15 @@ SERVER_KEY_ENVS = {
              "IOCINTEL_MISP_KEY", "IOCINTEL_MISP_API_KEY"),
     "twitter": ("TWITTERAPI_IO_KEY", "MANTIS_TWITTER_KEY"),
     "netapi": ("NETAPI_API_KEY", "MANTIS_NETAPI_KEY", "IOCINTEL_NETAPI_KEY"),
+    "leaklookup": ("LEAK_LOOKUP_API_KEY",),
 }
 
 
 # A Team Server lets analysts use its key of these providers only when the administrator sets the variable.
-SHARED_KEY_SWITCHES = {provider: f"MANTIS_{provider.upper()}_SHARED_KEY" for provider in ("shodan", "fofa", "zoomeye", "netlas", "leakix", "silentpush", "validin", "censys", "dnsdumpster", "driftnet", "etugen", "urlscan", "phishstats", "greynoise", "misp", "netapi", "rwlive", "twitter", "vt", "github", "pulsedive", "abusech", "malshare")}
+SHARED_KEY_SWITCHES = {provider: f"MANTIS_{provider.upper()}_SHARED_KEY" for provider in ("shodan", "fofa", "zoomeye", "netlas", "leakix", "silentpush", "validin", "censys", "dnsdumpster", "driftnet", "etugen", "urlscan", "phishstats", "greynoise", "misp", "netapi", "rwlive", "twitter", "vt", "github", "pulsedive", "abusech", "malshare", "otx", "ha", "triage", "tip", "leaklookup")}
+
+# Kaspersky TIP. Not in SERVER_KEY_ENVS: the server uses it only for its feeds and actor snapshots, and an IOC Search needs the token of the analyst.
+TIP_KEY_ENVS = ("TIP_API_KEY", "KASPERSKY_TIP_API_KEY", "MANTIS_KASPERSKY_TIP_KEY", "KTIP_API_KEY")
 
 
 def _server_key_shared(provider: str) -> bool:
@@ -352,6 +356,8 @@ def get_source_metadata() -> Dict[str, List[Dict[str, Any]]]:
             # Not in SOURCE_CAPABILITIES: only the page of an analyst may ask them, never a background job or an AI agent.
             tabs[lookup] += [{"id": pid, "label": enterprise_providers.PROVIDERS[pid]["label"], "key": pid, "icon": "shield", "category": "threat_intelligence", "requires_api_key": True, "optional_api_key": False,
                               "key_required": True, "server_key": False, "ai_confirmed": False, "export_allowed": False, "types": [], "capabilities": {}} for pid in ("crowdstrike_intel", "recorded_future_intel")]
+        if enterprise_providers.live() and lookup == "domain":
+            tabs[lookup].append({**tabs[lookup][-1], "id": "securitytrails", "label": "SecurityTrails", "key": "securitytrails", "icon": "dns", "category": "dns_infrastructure"})
     return tabs
 
 SOURCE_EXPANSIONS = {
@@ -1401,7 +1407,7 @@ def query_vt(indicator: str, i_type: str, api_key: str, compact: bool = False) -
     if not url: return {"error": "Invalid indicator type"}
 
     from enterprise_gti import take_assessment, tool_header
-    headers = {'x-apikey': api_key, **tool_header()}
+    headers = {'x-apikey': api_key, **tool_header(api_key)}
     try:
         resp = requests.get(url, headers=headers, timeout=15)
         if resp.status_code == 200:
@@ -9677,9 +9683,12 @@ def normalize_ip(indicator: str) -> str:
     if not value:
         return ""
     candidates = [value.strip("[]")]
-    parsed = urllib.parse.urlsplit(value if "://" in value else f"//{value}")
-    if parsed.hostname:
-        candidates.append(parsed.hostname)
+    try:
+        parsed = urllib.parse.urlsplit(value if "://" in value else f"//{value}")
+        if parsed.hostname:
+            candidates.append(parsed.hostname)
+    except ValueError:  # such as an address with an open bracket
+        pass
     for candidate in candidates:
         candidate = candidate.strip().strip("[]")
         if "%" in candidate:

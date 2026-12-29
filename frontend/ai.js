@@ -2934,15 +2934,7 @@
 
         settings.innerHTML = `
             <div id="mantis-ai-settings" class="ai-workbench">
-                <header class="ai-workbench-header">
-                    <div class="ai-workbench-title">
-                        ${window.MantisNavIcons ? window.MantisNavIcons.renderHeaderIcon(window.MantisNavIcons.forSettings('ai')) : '<span class="material-symbols-outlined page-header-icon" data-nav-icon-settings="ai" aria-hidden="true">auto_awesome</span>'}
-                        <div>
-                            <h3>MANTIS AI Settings</h3>
-                            <p>Configure the active inference engine used across investigations, CTI briefs, YARA assistance, reporting, and Binary Analysis Lab.</p>
-                        </div>
-                    </div>
-                </header>
+                ${window.MantisPageHeader.render({ settingsSection: 'ai', title: 'MANTIS AI Settings' })}
 
                 <div class="ai-engine-overview" id="ai-engine-overview" aria-label="Active AI Engine Status">
                     <div class="ai-ov-item">
@@ -3047,7 +3039,7 @@
 
                     <div id="ai-case-panel" class="ai-case-panel"></div>
 
-                    <div class="ai-mode-row">
+                    <div class="mantis-tabs ai-mode-row">
 
                         <button type="button" class="galaxy-subtab active" data-ai-mode="assist">Assist</button>
 
@@ -3104,6 +3096,8 @@
                         <summary><span class="material-symbols-outlined" aria-hidden="true">balance</span> Attribution</summary>
 
                         <div class="ai-toolbox-body">
+
+                            <p class="ai-toolbox-hint">Scores stored intelligence by fixed rules. Agentic Threat Attribution in Case Manager is a different function, in which Hermes weighs the evidence of one case.</p>
 
                             <textarea id="ai-attribution-candidates" rows="2" placeholder="Optional actor or cluster names, separated by comma or newline..."></textarea>
 

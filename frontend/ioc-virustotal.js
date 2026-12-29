@@ -16,7 +16,7 @@
     const more = (title, body, note = '', open = false) => `<details class="vtr-more"${open ? ' open' : ''}><summary>${esc(title)}${note ? ` <span>${esc(note)}</span>` : ''}</summary><div>${body}</div></details>`;
     const rows = pairs => {
         const shown = pairs.filter(([, value]) => has(value));
-        return shown.length ? `<dl class="vtr-facts">${shown.map(([label, value, mono]) => `<div><dt>${esc(label)}</dt><dd${mono ? ' class="vtr-mono"' : ''}>${value?.html ?? esc(value)}</dd></div>`).join('')}</dl>` : '';
+        return shown.length ? `<dl class="vtr-facts">${shown.map(([label, value, mono]) => `<div><dt>${esc(label)}</dt><dd${mono ? ' class="vtr-mono"' : ''}>${value?.html ?? M.countryFact(label, value)}</dd></div>`).join('')}</dl>` : '';
     };
     const table = (heads, body) => `<div class="hd-table-wrap"><table class="hd-table vtr-table"><thead><tr>${heads.map(h => `<th scope="col">${esc(h)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
 
@@ -277,7 +277,7 @@
     const KINDS = {
         file: [['Filename', 'Hash', 'Type', 'Size', 'Detections', 'Last analysis'], (a, item) => [esc(nameOf(a) || 'Not reported'), mono('hash', a.sha256 || item.id || a.md5), esc(a.type_description || a.type_tag || ''), has(a.size) ? M.formatBytes(a.size) : '', ratio(a), esc(when(a.last_analysis_date))]],
         domain: [['Domain', 'Detections', 'Registrar', 'Created', 'Last analysis'], (a, item) => [mono('domain', item.id), ratio(a), esc(a.registrar || ''), esc(when(a.creation_date)), esc(when(a.last_analysis_date))]],
-        ip: [['IP address', 'Detections', 'Network owner', 'Country', 'Last analysis'], (a, item) => [mono('ip', item.id), ratio(a), esc([a.asn && `AS${a.asn}`, a.as_owner].filter(Boolean).join(' ')), esc(a.country || ''), esc(when(a.last_analysis_date))]],
+        ip: [['IP address', 'Detections', 'Network owner', 'Country', 'Last analysis'], (a, item) => [mono('ip', item.id), ratio(a), esc([a.asn && `AS${a.asn}`, a.as_owner].filter(Boolean).join(' ')), M.country(a.country), esc(when(a.last_analysis_date))]],
         url: [['URL', 'Detections', 'Page title', 'Last analysis'], (a, item) => [a.url ? mono('url', a.url) : `<span class="vtr-mono">${esc(item.id)}</span>`, ratio(a), esc(a.title || ''), esc(when(a.last_analysis_date))]],
         collection: [['Collection', 'Description', 'Created'], (a, item) => [`<strong>${esc(a.name || item.id)}</strong> ${external(`https://www.virustotal.com/gui/collection/${encodeURIComponent(item.id)}`, 'Open')}`, esc(a.description || ''), esc(when(a.creation_date))]],
     };

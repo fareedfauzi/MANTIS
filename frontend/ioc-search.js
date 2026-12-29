@@ -33,6 +33,9 @@
         withheld: { label: 'Not saved (license)', icon: 'lock', group: 'other', hint: 'The provider license does not allow saving this payload in browser history; search again to retrieve it' },
         cancelled: { label: 'Cancelled', icon: 'cancel', group: 'other', hint: 'Stopped before the provider answered' }
     };
+    // Records arrived, but the provider refused or failed one of its operations. The section says which one.
+    const PARTIAL = { label: 'Partial results', icon: 'warning', group: 'results', hint: 'One part of the lookup failed. The result says which one' };
+    const faceOf = row => row.partial && row.status === 'results' ? PARTIAL : STATUS[row.status];
     const FILTERS = [['all', 'All Sources'], ['results', 'With Results'], ['empty', 'No Records'], ['failed', 'Failed']];
 
     /** State for the text of a provider error. */
@@ -72,7 +75,7 @@
         // Local sources say themselves what happened, because they also describe their coverage.
         if (typeof data.outcome === 'string' && Object.hasOwn(STATUS, data.outcome)) return { status: data.outcome, message: String(data.note || data.error || '') };
         if (data.dataset && !data.error && !['matches', 'data', 'results', 'articles', 'posts'].some(k => data[k]?.length)) return localState(data.dataset);
-        const own = { no_records: 'empty', unavailable: 'error', not_applicable: 'skipped', auth_error: 'auth', permission_denied: 'scope', capability_unavailable: 'scope', rate_limited: 'rate', timeout: 'timeout', not_configured: 'key', not_enabled: 'gated' }[data.lookup_status];
+        const own = { no_records: 'empty', unavailable: 'error', not_applicable: 'skipped', auth_error: 'auth', permission_denied: 'scope', capability_unavailable: 'scope', rate_limited: 'rate', timeout: 'timeout', not_configured: 'key', not_enabled: 'gated', unexpected: 'error', unsupported: 'skipped' }[data.lookup_status];
         // Statuses of abuse.ch services, also in answers that were saved before the backend read them.
         if (/^no_results?$|_not_found$/.test(data.query_status || '')) return { status: 'empty', message: '' };
         // OpenPhish also says how current its local copy is.
@@ -93,7 +96,7 @@
         const text = String(message || '');
         // These messages already name the cause and hold no internal detail.
         if (/^(Shodan|FOFA|ZoomEye|Netlas|LeakIX|Silent Push|Validin|Censys|DNSDumpster|Driftnet|Etugen|URLScan(?:\.io)?|URLhaus|PhishStats|OpenPhish|ORKL CTI|ThreatCluster|MISP|ThreatActorUsernames|NetAPI|crt\.sh|RIPEstat|RansomLook|Ransomware\.live(?: PRO)?|TwitterAPI\.io|TweetFeed|Internet Archive|Common Crawl) (?!request failed|request timed out|sent an)/.test(text) && (status !== 'empty' || /^(OpenPhish|ORKL CTI) (has|returned) no /.test(text))) return text;
-        if (status !== 'empty' && /^(CrowdStrike Falcon Intelligence|Recorded Future) (did|is|needs)|^The (account does not have the permission|subscription does not include|request limit of|request to (CrowdStrike|Recorded))|^MANTIS does not send requests|^The license of this provider/.test(text)) return text;
+        if (status !== 'empty' && /^(CrowdStrike Falcon Intelligence|Recorded Future|Google Threat Intelligence) (did|is|needs)|^The (account does not have the permission|subscription does not include|request limit of|request to (CrowdStrike|Recorded|Google))|^Requests to (CrowdStrike|Recorded|Google).* are turned off|^The license of this provider/.test(text)) return text;
         if (/^No matching (clusters|attributes|username records)\b|^(RansomLook has no|Ransomware\.live (has|lists) no|TwitterAPI\.io returned no|TweetFeed has no|Not listed by NetAPI|NetAPI has no domain|No certificates were found|RIPEstat has no)\b/.test(text)) return text;
         if (/^(No match in the|This source (has no local|is switched)|MANTIS still prepares|The local data of)/.test(text)) return text;
         if (status === 'empty') return `${label} has no record of this indicator. This does not show that the indicator is benign.`;
@@ -103,7 +106,7 @@
         if (status === 'manual') return `${label} is searched only when you start it.`;
         if (status === 'skipped') return `${label} does not support this kind of lookup.`;
         if (status === 'cancelled') return `The lookup was cancelled before ${label} answered.`;
-        if (/not bound to the API key|has local data for this type|^GitHub (could not search|did not accept|denied access)/i.test(text)) return text;
+        if (/answered in a form that MANTIS does not know|not bound to the API key|has local data for this type|^GitHub (could not search|did not accept|denied access)/i.test(text)) return text;
         if (/account has no access|account or API key is not active/i.test(text)) return `${label} denied access. Check the account and its plan.`;
         if (/\b401\b|unauthori[sz]ed|invalid.*(key|token)|(key|token).*(invalid|expired)/i.test(text)) return `${label} did not accept the API key.`;
         if (/\b403\b|forbidden|access denied/i.test(text)) return `${label} denied access. The API key or its plan may not cover this lookup.`;
@@ -159,13 +162,13 @@
             sources: Object.fromEntries([...run.sources.values()].map(s => [s.id, { label: s.label, status: s.status, message: s.message || '', at: s.at || null, ms: s.ms ?? null, sent: !!s.sent, ...(s.payload_withheld ? { payload_withheld: true, original_status: s.original_status || s.status } : {}) }]))
         };
     }
-    /** Collection statistics of a saved lookup, or null when none were recorded. */
+    /** Statistics of a saved lookup, or null when none were recorded. The status says how the lookup ended, not what its sources answered. */
     function summarize(meta) {
         if (!meta?.sources || !Object.keys(meta.sources).length) return null;
         const sources = new Map(Object.entries(meta.sources)), n = counts({ sources });
         const names = [...sources.values()].filter(s => !['key', 'skipped', 'pending'].includes(s.status) && (s.status !== 'cancelled' || s.sent)).map(s => s.label);
-        return { status: meta.state === 'cancelled' ? 'cancelled' : !n.answered ? 'failed' : n.failed || n.cancelled ? 'partial' : 'completed',
-            answered: n.answered, queried: n.queried, results: n.results, selected: meta.selected ?? null, eligible: meta.eligible ?? null, names };
+        return { status: { running: 'running', complete: 'done', error: 'error', cancelled: 'cancelled' }[meta.state] || 'unknown',
+            answered: n.answered, queried: n.queried, failed: n.failed, results: n.results, selected: meta.selected ?? null, eligible: meta.eligible ?? null, names };
     }
 
     // ---- Provider identity ----
@@ -208,7 +211,7 @@
         const status = header.querySelector('.result-entry-status');
         const [key, label] = running ? ['running', `${n.done} of ${n.total} sources completed`]
             : run.restoredAt ? ['cached', `Saved lookup from ${dateTime(run.restoredAt)}`]
-                : run.state === 'cancelled' ? ['cancelled', 'Lookup cancelled']
+                : run.state === 'cancelled' ? ['cancelled', 'Lookup cancelled'] : run.state === 'error' ? ['failed', 'Lookup stopped by an error']
                     : !n.answered ? ['failed', 'No source answered'] : n.failed ? ['partial', 'Completed with failures'] : ['done', 'Completed'];
         status.dataset.state = key;
         status.innerHTML = `${icon({ running: 'progress_activity', cached: 'history', cancelled: 'cancel', failed: 'error', partial: 'warning', done: 'check_circle' }[key], key === 'running' ? 'ms-spin' : '')} ${esc(label)}`;
@@ -268,9 +271,9 @@
                 Object.assign(button.dataset, { source: row.name, resultIndex: String(index), scope: 'inline' });
                 button.setAttribute('aria-pressed', 'false');
             }
-            const state = STATUS[row.status], mark = `${row.status}|${row.detail || ''}`;
+            const state = faceOf(row), mark = `${state.label}|${row.detail || ''}`;
             if (button.dataset.mark !== mark) {
-                Object.assign(button.dataset, { mark, status: row.status, group: state.group });
+                Object.assign(button.dataset, { mark, status: state === PARTIAL ? 'partial' : row.status, group: state.group });
                 button.title = `${row.label}: ${state.label}. ${row.detail || state.hint}`;
                 button.innerHTML = `${providerIcon(row.id, row.icon)}<span class="ioc-nav-text"><span class="result-source-label">${esc(row.label)}</span><span class="ioc-nav-state">${esc(state.label)}</span></span>${icon(state.icon, `ioc-nav-icon${row.status === 'loading' ? ' ms-spin' : ''}`)}`;
             }
@@ -299,11 +302,11 @@
     const RETIRED = new Set(['cb', 'threatminer', 'twitter']);
     /** Heading above the cards of the selected provider. */
     function providerHead(row, source) {
-        const state = STATUS[row.status], retry = source && !RETIRED.has(row.id) && (state.group === 'failed' || row.status === 'cancelled');
+        const state = faceOf(row), retry = source && !RETIRED.has(row.id) && (state.group === 'failed' || row.status === 'cancelled');
         const facts = [source?.at && ['results', 'empty'].includes(row.status) ? `Collected ${dateTime(source.at)}` : '',
             source?.ms && ['results', 'empty'].includes(row.status) ? `${(source.ms / 1000).toFixed(1)} s` : '', source?.cached ? 'Cached by MANTIS' : ''].filter(Boolean);
         return `${providerIcon(row.id, row.icon)}<div class="ioc-provider-title"><h3>${esc(row.label)}</h3>${facts.length ? `<span>${esc(facts.join(', '))}</span>` : ''}</div>
-            <span class="ioc-state-pill" data-status="${row.status}">${icon(state.icon, row.status === 'loading' ? 'ms-spin' : '')} ${esc(state.label)}</span>
+            <span class="ioc-state-pill" data-status="${state === PARTIAL ? 'partial' : row.status}"${state === PARTIAL ? ` title="${esc(state.hint)}"` : ''}>${icon(state.icon, row.status === 'loading' ? 'ms-spin' : '')} ${esc(state.label)}</span>
             ${row.status === 'key' ? action('keys', 'key', 'Manage API Keys') : ''}${retry ? action('retry-one', 'refresh', 'Retry') : ''}`;
     }
     /** Card body for a source without records to show. */

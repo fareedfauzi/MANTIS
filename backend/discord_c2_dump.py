@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from data_safety import add_column
+
 DB_PATH = os.path.join(os.path.dirname(__file__), "data", "discord_c2_dump.db")
 ATTACHMENT_ROOT = Path(__file__).resolve().parent / "data" / "discord_c2_attachments"
 API = "https://discord.com/api/v10"
@@ -73,14 +75,9 @@ def _db():
         );
     """)
     for tbl in ("discord_messages", "discord_channels", "discord_names", "discord_attachments", "discord_jobs"):
-        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})")}
-        if "owner_id" not in cols:
-            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''")
-    columns = {r[1] for r in conn.execute("PRAGMA table_info(discord_messages)")}
-    if "pinned" not in columns:
-        conn.execute("ALTER TABLE discord_messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
-    if "attachment_text" not in columns:
-        conn.execute("ALTER TABLE discord_messages ADD COLUMN attachment_text TEXT NOT NULL DEFAULT ''")
+        add_column(conn, tbl, "owner_id", "TEXT NOT NULL DEFAULT ''")
+    add_column(conn, "discord_messages", "pinned", "INTEGER NOT NULL DEFAULT 0")
+    add_column(conn, "discord_messages", "attachment_text", "TEXT NOT NULL DEFAULT ''")
     conn.commit()
     return conn
 

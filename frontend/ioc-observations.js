@@ -73,12 +73,12 @@
         return folded([...(many ? ['Host'] : []), 'Port', 'Service', 'Observed'], [...items].sort((a, b) => a.ip.localeCompare(b.ip) || Number(a.port) - Number(b.port)), row, 'observations');
     }
     function network(items) {
-        const place = o => [o.city, o.region, o.country].filter(Boolean).join(', ');
+        const place = o => M.place([o.city, o.region], o.country);
         const known = items.filter(o => o.asn || o.org || o.isp || o.network || place(o));
         return folded(['Host', 'Network', 'Organization', 'Location by IP address', 'Ports'], group(known, o => [hostKey(o), o.asn, o.org, o.isp, place(o)].join('|')), found => {
             const o = found[0];
             return `<tr>${hostCell({ ...o, name: o.ip ? '' : o.name })}<td>${pivot(o.asn, 'infra') || muted('Not stated')}${o.asnName ? `<small>${esc(o.asnName)}</small>` : ''}${o.network ? `<small class="vtr-mono">${esc(o.network)}</small>` : ''}</td>
-                <td class="shx-wide">${esc(o.org) || muted('Not stated')}${o.isp && o.isp !== o.org ? `<small>Provider: ${esc(o.isp)}</small>` : ''}</td><td>${esc(place(o)) || muted('Not stated')}</td><td class="shx-port">${esc(some(uniq(found.map(x => x.port)))) || ''}</td></tr>`;
+                <td class="shx-wide">${esc(o.org) || muted('Not stated')}${o.isp && o.isp !== o.org ? `<small>Provider: ${esc(o.isp)}</small>` : ''}</td><td>${place(o) || muted('Not stated')}</td><td class="shx-port">${esc(some(uniq(found.map(x => x.port)))) || ''}</td></tr>`;
         }, 'hosts');
     }
     function software(items) {
@@ -173,17 +173,17 @@
      */
     const grids = new Map(), holds = (value, one) => Array.isArray(value) ? value.includes(one) : value === one;
     const filtersOf = cfg => cfg.filters || (cfg.type ? [{ key: 'type', label: cfg.typeLabel, of: cfg.type }] : []);
-    const option = (value, label, on) => `<option value="${esc(value)}"${on ? ' selected' : ''}>${esc(label)}</option>`;
+    const option = (value, label, on, html = esc) => `<option value="${esc(value)}"${on ? ' selected' : ''}>${html(label)}</option>`;
     function grid(id, items, cfg) {
         if (!items.length) return '';
         const sizes = cfg.sizes || [25, 50, 100], { chosen = {}, search = '', from = '', to = '', min = '', open = new Set(), sort = Object.keys(cfg.sort || {})[0] || '', size = sizes[0], page = 1 } = grids.get(id) || {};
         const state = keep(grids, id, { id, items, cfg, chosen, search, from, to, min, open, sort, size, page }, 80);
         if (items.length <= 8 && !cfg.always) return table(cfg.heads, (cfg.sort ? [...items].sort(cfg.sort[Object.keys(cfg.sort)[0]][1]) : items).map(r => cfg.row(r, '')).join(''));
-        const select = (field, label, options) => `<select class="hd-input" data-obs-field="${esc(field)}" aria-label="${esc(label)}">${options}</select>`;
+        const select = (field, label, options, countries = false) => `<select class="hd-input${countries ? ' country-select' : ''}" data-obs-field="${esc(field)}" aria-label="${esc(label)}">${countries ? M.COUNTRY_SELECT : ''}${options}</select>`;
         const day = (field, label, value) => `<label class="obx-day">${label}<input type="date" class="hd-input" data-obs-field="${field}" value="${esc(value)}"></label>`;
         const filters = filtersOf(cfg).map(f => {
-            const values = uniq(items.flatMap(f.of)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), now = chosen[f.key] || '';
-            return values.length > 1 ? select(`filter:${f.key}`, f.label, option('', `All ${f.label.toLowerCase()}`, !now) + values.map(v => option(v, `${v} (${items.filter(r => holds(f.of(r), v)).length})`, v === now)).join('')) : '';
+            const values = uniq(items.flatMap(f.of)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), now = chosen[f.key] || '', isCountry = /^countr/i.test(f.label);
+            return values.length > 1 ? select(`filter:${f.key}`, f.label, option('', `All ${f.label.toLowerCase()}`, !now) + values.map(v => option(v, `${v} (${items.filter(r => holds(f.of(r), v)).length})`, v === now, isCountry ? M.countryOption : esc)).join(''), isCountry) : '';
         }).join('');
         const tools = items.length < 2 ? '' : `<div class="vld-tools"><input type="search" class="hd-input" data-obs-field="search" placeholder="Filter loaded ${esc(cfg.many)}" aria-label="Filter loaded ${esc(cfg.many)}" value="${esc(search)}">${filters}
             ${cfg.min && items.some(r => typeof cfg.min.of(r) === 'number') ? `<label class="obx-day">${esc(cfg.min.label)}<input type="number" step="any" class="hd-input obx-min" data-obs-field="min" value="${esc(min)}"></label>` : ''}${cfg.date ? day('from', 'From', from) + day('to', 'To', to) : ''}${cfg.sort ? select('sort', 'Sort by', Object.entries(cfg.sort).map(([k, [label]]) => option(k, label, k === sort)).join('')) : ''}${items.length > sizes[0] ? select('size', 'Entries on each page', sizes.map(n => option(n, `${n} on each page`, n === size)).join('')) : ''}</div>`;

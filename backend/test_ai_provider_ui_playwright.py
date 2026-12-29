@@ -375,6 +375,7 @@ class TestMantisAIProviderUI(unittest.TestCase):
 
             # 9. Binary Analysis Lab: Inheritance & Independent Profile Isolation
             self._open_binary_lab_settings(page)
+            page.click('[data-bl-ai-change="bl-set"]')  # the form is closed while the MANTIS AI settings are used
             page.locator("#bl-set-use-mantis-ai").scroll_into_view_if_needed()
             self.assertTrue(page.locator("#bl-set-use-mantis-ai").is_checked())
             banner_txt = page.locator("#bl-set-mantis-banner").inner_text()

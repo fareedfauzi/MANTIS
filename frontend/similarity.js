@@ -83,16 +83,16 @@
             </button>`).join('');
         return `
             <div class="sim-shell">
-                <header class="page-header sim-head">
+                <header class="page-header">
                     <div class="page-header-main">
                         <div class="page-header-title-row">
                             <span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="similarity-dashboard" aria-hidden="true">fingerprint</span>
-                            <h1 class="page-header-title">Similarity</h1>
+                            <h1 class="page-header-title">Malware Similarity</h1>
                         </div>
                         <p class="page-header-description">Compare malware families, structural features, and artifact similarity clusters.</p>
                     </div>
-                    <nav class="sim-tabs">${tabs}</nav>
                 </header>
+                <div class="tabs-row"><nav class="mantis-tabs sim-tabs">${tabs}</nav></div>
                 ${body}
             </div>`;
     }
@@ -123,11 +123,11 @@
         const weights = Object.entries(d.weights || {}).map(([k, v]) =>
             `<li><span>${esc(k.replace(/_/g, ' '))}</span><span class="sim-bar"><i style="width:${v}%"></i></span><b>${v}</b></li>`).join('');
         const recent = (d.recent_comparisons || []).map(c => `
-            <li class="sim-row" data-sim-comparison="${esc(c.id)}">
+            <li><div class="sim-row" role="button" tabindex="0" data-sim-comparison="${esc(c.id)}">
                 <span class="sim-row-main">${esc(c.file_name)}</span>
                 ${labelBadge(c.best_label)}
                 <span class="sim-muted">${when(c.created_at)}</span>
-            </li>`).join('');
+            </div></li>`).join('');
         setPane(shell(`
             <section class="sim-grid-stats">${cards}</section>
             <section class="sim-two">
@@ -146,11 +146,11 @@
     async function renderFamilies() {
         const data = await api('/api/similarity/families');
         const rows = (data.families || []).map(f => `
-            <li class="sim-row" data-sim-family="${esc(f.id)}">
+            <li><div class="sim-row" role="button" tabindex="0" data-sim-family="${esc(f.id)}">
                 <span class="sim-row-main"><strong>${esc(f.name)}</strong><small class="sim-muted">${esc(f.description || '')}</small></span>
                 <span class="sim-muted">${esc(f.sample_count)} sample(s)</span>
                 <span class="sim-status sim-status-${esc(String(f.status || '').toLowerCase())}">${esc(STATUS_TEXT[f.status] || f.status || '')}</span>
-            </li>`).join('');
+            </div></li>`).join('');
         setPane(shell(`
             <section class="sim-two">
                 <div class="sim-card">
@@ -283,7 +283,7 @@
         $('sim-compare-file')?.addEventListener('change', event => {
             const file = event.target.files[0];
             $('sim-selected-name').textContent = file?.name || 'Choose a sample';
-            $('sim-selected-hint').textContent = file ? `${(file.size / 1024 / 1024).toFixed(2)} MB · Ready to compare` : 'Select a binary from your computer';
+            $('sim-selected-hint').textContent = file ? `${MantisUtils.formatBytes(file.size)} · Ready to compare` : 'Select a binary from your computer';
             $('sim-compare-form').querySelector('.sim-file-picker').classList.toggle('has-file', !!file);
             $('sim-compare-form').querySelector('button[type=submit]').disabled = !file;
         });
@@ -300,9 +300,9 @@
             const items = data.comparisons || [];
             box.outerHTML = items.length
                 ? `<ul id="sim-saved-list" class="sim-list">${items.map(c => `
-                    <li class="sim-row" data-sim-comparison="${esc(c.id)}">
+                    <li><div class="sim-row" role="button" tabindex="0" data-sim-comparison="${esc(c.id)}">
                         <span class="sim-row-main">${esc(c.file_name)}</span>${labelBadge(c.best_label)}
-                        <span class="sim-muted">${when(c.created_at)}</span></li>`).join('')}</ul>`
+                        <span class="sim-muted">${when(c.created_at)}</span></div></li>`).join('')}</ul>`
                 : '<div id="sim-saved-list" class="sim-saved-empty"><span class="material-symbols-outlined" aria-hidden="true">history</span><strong>No comparisons yet</strong><span>Compare a sample to save your first result here.</span></div>';
         } catch (err) {
             box.textContent = err.message;
@@ -313,6 +313,7 @@
         e.preventDefault();
         const input = e.target.querySelector('input[type=file]');
         if (!input.files.length) return;
+        const ticket = ++resultTicket;
         const submit = e.target.querySelector('button[type=submit]');
         submit.disabled = true;
         const body = new FormData();
@@ -327,8 +328,8 @@
             });
             if (job.status === 'failed' || job.status === 'error') throw new Error(job.error || job.message || 'Comparison failed');
             progress.textContent = '';
-            renderResult(job.result);
-            loadSavedComparisons();
+            await loadSavedComparisons();
+            if (ticket === resultTicket) showResult(job.result);
         } catch (err) {
             progress.textContent = '';
             progress.textContent = err.message;
@@ -366,7 +367,8 @@
         if (vt.status === 'rate_limited') return '<p class="sim-note">VirusTotal rate limit reached; try again later.</p>';
         if (vt.status !== 'ok') return `<p class="sim-note">VirusTotal lookup failed (${esc(vt.status)}).</p>`;
         const engines = vt.flagged != null ? `${esc(vt.flagged)} engine(s) flag this hash` : '';
-        const label = vt.labels?.length ? `Suggested label: <code>${esc(vt.labels[0])}</code>` : '';
+        const named = vt.labels?.label || vt.labels?.name || vt.labels?.category;
+        const label = named ? `Suggested label: <code>${esc(named)}</code>` : '';
         const cached = vt.cached ? ` · cached ${when(vt.fetched_at)}` : ` · fetched ${when(vt.fetched_at)}`;
         return `<div class="sim-vt">
                     <h4>VirusTotal</h4>
@@ -403,10 +405,17 @@
             ${fams}`;
     }
 
-    async function openSavedComparison(id) {
-        const r = await api(`/api/similarity/comparisons/${encodeURIComponent(id)}`);
+    /** The result stands below the saved comparisons, so the page goes there. */
+    let resultTicket = 0;
+    function showResult(r) {
         renderResult(r);
-        $('sim-compare-result')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        $('sim-compare-result')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    }
+
+    async function openSavedComparison(id) {
+        const ticket = ++resultTicket;
+        const r = await api(`/api/similarity/comparisons/${encodeURIComponent(id)}`);
+        if (ticket === resultTicket) showResult(r); // the last chosen one wins
     }
 
     // ---------- Routing ----------
@@ -439,7 +448,7 @@
         }
         const delFam = e.target.closest('[data-sim-del-family]');
         if (delFam) {
-            if (!confirm('Delete this family and all its stored samples and profile?')) return;
+            if (!await window.mantisConfirm({ title: 'Delete family', message: 'This deletes the family with its stored samples and profile.', confirmText: 'Delete', danger: true })) return;
             try {
                 await api(`/api/similarity/families/${encodeURIComponent(delFam.dataset.simDelFamily)}`, { method: 'DELETE' });
                 openFamilyId = null;
@@ -450,7 +459,7 @@
         }
         const delSample = e.target.closest('[data-sim-del-sample]');
         if (delSample) {
-            if (!confirm('Remove this sample and rebuild the family profile?')) return;
+            if (!await window.mantisConfirm({ title: 'Remove sample', message: 'The sample is removed and the family profile is built again.', confirmText: 'Remove', danger: true })) return;
             try {
                 await api(`/api/similarity/families/${encodeURIComponent(delSample.dataset.family)}/samples/${encodeURIComponent(delSample.dataset.simDelSample)}`, { method: 'DELETE' });
                 notify('Sample removed');
@@ -464,7 +473,7 @@
                 const nav = document.querySelector('.nav-item[data-tab="similarity-compare"]');
                 if (nav) nav.click();
             }
-            await openSavedComparison(cmp.dataset.simComparison);
+            try { await openSavedComparison(cmp.dataset.simComparison); } catch (err) { notify(err.message); }
         }
     });
 

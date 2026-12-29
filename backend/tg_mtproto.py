@@ -25,6 +25,30 @@ def get_session():
         raise HTTPException(status_code=401, detail="MTProto not configured. Please login first.")
     return session_str, int(api_id), api_hash
 
+def _client():
+    """The Telegram client with the saved session, not connected yet."""
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+    session_str, api_id, api_hash = get_session()
+    try:
+        return TelegramClient(StringSession(session_str), api_id, api_hash)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="The saved Telegram session is damaged. Sign in again in Telegram Auth Settings.") from None
+
+
+async def _connect(client) -> None:
+    try:
+        await client.connect()
+        allowed = await client.is_user_authorized()
+    except (OSError, asyncio.TimeoutError) as exc:
+        await client.disconnect()
+        logger.warning("Telegram could not be reached: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Telegram could not be reached. Try again later.") from None
+    if not allowed:
+        await client.disconnect()
+        raise HTTPException(status_code=401, detail="The Telegram session expired or was revoked. Sign in again in Telegram Auth Settings.")
+
+
 class GlobalSearchReq(BaseModel):
     query: str
     limit: int = 50
@@ -32,14 +56,12 @@ class GlobalSearchReq(BaseModel):
 @router.post("/search-global")
 async def search_global(req: GlobalSearchReq):
     try:
-        from telethon import TelegramClient, functions, types
-        from telethon.sessions import StringSession
+        from telethon import functions, types
     except ImportError:
         raise HTTPException(status_code=500, detail="telethon not installed")
         
-    session_str, api_id, api_hash = get_session()
-    client = TelegramClient(StringSession(session_str), api_id, api_hash)
-    await client.connect()
+    client = _client()
+    await _connect(client)
     
     try:
         result = await client(functions.messages.SearchGlobalRequest(
@@ -84,7 +106,7 @@ async def search_global(req: GlobalSearchReq):
             
         return {"total": len(messages), "messages": messages}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=502, detail=str(e))
     finally:
         await client.disconnect()
 
@@ -94,14 +116,12 @@ class ProfileReq(BaseModel):
 @router.post("/profile")
 async def profile_channel(req: ProfileReq):
     try:
-        from telethon import TelegramClient, functions, types
-        from telethon.sessions import StringSession
+        from telethon import functions, types
     except ImportError:
         raise HTTPException(status_code=500, detail="telethon not installed")
         
-    session_str, api_id, api_hash = get_session()
-    client = TelegramClient(StringSession(session_str), api_id, api_hash)
-    await client.connect()
+    client = _client()
+    await _connect(client)
     
     try:
         entity = await client.get_entity(req.username)
@@ -116,21 +136,19 @@ async def profile_channel(req: ProfileReq):
         }
         return {"profile": profile}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=502, detail=str(e))
     finally:
         await client.disconnect()
 
 @router.post("/recommendations")
 async def get_recommendations(req: ProfileReq):
     try:
-        from telethon import TelegramClient, functions, types
-        from telethon.sessions import StringSession
+        from telethon import functions, types
     except ImportError:
         raise HTTPException(status_code=500, detail="telethon not installed")
         
-    session_str, api_id, api_hash = get_session()
-    client = TelegramClient(StringSession(session_str), api_id, api_hash)
-    await client.connect()
+    client = _client()
+    await _connect(client)
     
     try:
         entity = await client.get_entity(req.username)
@@ -146,7 +164,7 @@ async def get_recommendations(req: ProfileReq):
             })
         return {"total": len(recommendations), "recommendations": recommendations}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=502, detail=str(e))
     finally:
         await client.disconnect()
 
@@ -156,14 +174,12 @@ class JoinChannelReq(BaseModel):
 @router.post("/join-channel")
 async def join_channel(req: JoinChannelReq):
     try:
-        from telethon import TelegramClient, functions
-        from telethon.sessions import StringSession
+        from telethon import functions
     except ImportError:
         raise HTTPException(status_code=500, detail="telethon not installed")
 
-    session_str, api_id, api_hash = get_session()
-    client = TelegramClient(StringSession(session_str), api_id, api_hash)
-    await client.connect()
+    client = _client()
+    await _connect(client)
 
     try:
         entity = await client.get_entity(req.channel)
@@ -184,8 +200,7 @@ class SyncHistoryReq(BaseModel):
 @router.post("/sync-history")
 async def sync_channel_history(req: SyncHistoryReq):
     try:
-        from telethon import TelegramClient, functions
-        from telethon.sessions import StringSession
+        from telethon import functions
         from tg_channel_monitor import (
             connect_db, extract_iocs_from_text, process_and_cleanup_archive,
             TEMP_DOWNLOAD_DIR
@@ -193,8 +208,7 @@ async def sync_channel_history(req: SyncHistoryReq):
     except ImportError as e:
         raise HTTPException(status_code=500, detail=f"Dependencies missing: {e}")
 
-    session_str, api_id, api_hash = get_session()
-    client = TelegramClient(StringSession(session_str), api_id, api_hash)
+    client = _client()
     conn = None
     connected = False
 
@@ -242,7 +256,7 @@ async def sync_channel_history(req: SyncHistoryReq):
         if not channel:
             raise HTTPException(status_code=404, detail="Monitored channel not found")
         channel_username = channel["username"]
-        await client.connect()
+        await _connect(client)
         connected = True
         entity = await client.get_entity(channel_username)
         history = await client(functions.messages.GetHistoryRequest(
@@ -319,7 +333,10 @@ async def sync_channel_history(req: SyncHistoryReq):
         )
 
         return {"ok": True, "synced_messages": len(msg_rows)}
-    except HTTPException:
+    except HTTPException as e:
+        if e.status_code in (401, 502):
+            from tg_channel_monitor import record_channel_sync_result
+            await asyncio.to_thread(record_channel_sync_result, req.channel_id, "error", str(e.detail))
         raise
     except Exception as e:
         from tg_channel_monitor import record_channel_sync_result

@@ -3,7 +3,10 @@
 NVD supplies weaknesses, affected products, tagged references and the change
 history. VulnCheck KEV is used only with the user's own key and adds
 exploitation reports that the CISA catalog does not have. Answers are saved for
-a day, so opening the same CVE again makes no request.
+a day, so opening the same CVE again makes no request. NVD is public, so
+everybody shares its answers. An answer of VulnCheck belongs to the account and
+key that asked and ends with them; answers that earlier versions saved without
+an owner are not read.
 """
 from __future__ import annotations
 
@@ -11,18 +14,23 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import html
 import logging
+import os
 import re
+import shutil
 import threading
 from typing import Any, Dict, List
 
 import requests
 
+import auth_service
 import persistent_snapshot
 
 logger = logging.getLogger("mantis.cve_enrichment")
 NVD = "https://services.nvd.nist.gov/rest/json/"
 VULNCHECK = "https://api.vulncheck.com/v3/index/vulncheck-kev"
 KEEP_SECONDS = 24 * 3600
+PRIVATE = "vulncheck_kev"  # one folder for each account
+PRIVATE_DAYS = 30
 _CVE = re.compile(r"CVE-\d{4}-\d{4,19}")
 _locks: Dict[str, threading.Lock] = {}
 _guard = threading.Lock()
@@ -39,8 +47,10 @@ def _get(url: str, params: Dict[str, str], headers: Dict[str, str]) -> Any:
 
 def _problem(exc: Exception, provider: str) -> str:
     code = getattr(getattr(exc, "response", None), "status_code", 0)
-    if code in {401, 403} and provider == "VulnCheck":
-        return "VulnCheck rejected the API key."
+    if code == 401 and provider == "VulnCheck":
+        return "VulnCheck rejected the API key. Check it in Settings."
+    if code in {402, 403} and provider == "VulnCheck":
+        return "VulnCheck denied access. Your key or plan does not include this data."
     if code in {403, 429}:
         return f"The request limit of {provider} was reached. Try again in a minute."
     if isinstance(exc, requests.exceptions.Timeout):
@@ -48,13 +58,27 @@ def _problem(exc: Exception, provider: str) -> str:
     return f"{provider} could not be reached."
 
 
-def _cached(name: str, cve: str, fetch, refresh: bool) -> Dict[str, Any]:
-    """Saved answer, or a new one. When the provider fails, the last answer is returned with the reason."""
-    key = {"provider": name, "cve": cve}
+def _private_folder(owner: str) -> str:
+    return os.path.join(PRIVATE, auth_service.credential_owner(owner, "vulncheck"))
+
+
+def _key_changed(user_id: str, provider: str | None) -> None:
+    """A replaced or removed key and a deleted account end the access to the saved answers."""
+    if provider in {None, "vulncheck"}:
+        shutil.rmtree(os.path.join(persistent_snapshot.DATA_DIR, _private_folder(user_id)), ignore_errors=True)
+
+
+auth_service.on_key_change(_key_changed)
+
+
+def _cached(name: str, cve: str, fetch, refresh: bool, owner: str = "", scope: str = "") -> Dict[str, Any]:
+    """Saved answer, or a new one. When the provider fails, the last answer is returned with the reason, except when it denied access."""
+    key = {"scope": scope, "cve": cve} if scope else {"provider": name, "cve": cve}
+    folder = _private_folder(owner) if scope else "cve_enrichment"
     with _guard:
-        lock = _locks.setdefault(f"{name}|{cve}", threading.Lock())
+        lock = _locks.setdefault(f"{name}|{cve}|{scope}", threading.Lock())
     with lock:
-        saved = persistent_snapshot.load("cve_enrichment", key)
+        saved = persistent_snapshot.load(folder, key)
         if saved and not refresh and not (name == "NVD details" and _old_ranges(saved["data"])):
             when = datetime.fromisoformat(str(saved["fetched_at"]).replace("Z", "+00:00"))
             when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
@@ -64,8 +88,13 @@ def _cached(name: str, cve: str, fetch, refresh: bool) -> Dict[str, Any]:
             data = fetch()
         except (requests.exceptions.RequestException, ValueError, KeyError, TypeError, AttributeError) as exc:
             logger.warning("%s did not return details for %s: %s", name, cve, type(exc).__name__)
+            if scope and getattr(getattr(exc, "response", None), "status_code", 0) in {401, 402, 403}:
+                shutil.rmtree(os.path.join(persistent_snapshot.DATA_DIR, folder), ignore_errors=True)
+                saved = None
             return {"data": saved["data"] if saved else None, "fetched_at": saved["fetched_at"] if saved else "", "error": _problem(exc, name.split(" ")[0])}
-        return {"data": data, "fetched_at": persistent_snapshot.save("cve_enrichment", key, data)["fetched_at"], "error": ""}
+        if scope:
+            persistent_snapshot.prune_latest(folder, PRIVATE_DAYS * 86400)
+        return {"data": data, "fetched_at": persistent_snapshot.save(folder, key, data, daily=not scope)["fetched_at"], "error": ""}
 
 
 def _version(text: str) -> str:
@@ -187,14 +216,16 @@ def _vulncheck(cve: str, key: str) -> Dict[str, Any]:
             "reports": [{"url": url, "date": date} for url, date in sorted(reports.items(), key=lambda r: r[1], reverse=True)][:40], "report_count": len(reports), "exploits": sum(len(row.get("vulncheck_xdb") or []) for row in rows)}
 
 
-def enrich(cve: str, nvd_key: str = "", vulncheck_key: str = "", refresh: bool = False) -> Dict[str, Any]:
+def enrich(cve: str, nvd_key: str = "", vulncheck_key: str = "", refresh: bool = False, owner: str = auth_service.WORKSTATION_USER_ID) -> Dict[str, Any]:
     cve = (cve or "").strip().upper()
     if not _CVE.fullmatch(cve):
         raise ValueError("Enter a CVE number such as CVE-2024-3400.")
     headers = {"apiKey": nvd_key.strip()} if nvd_key.strip() else {}
     jobs = {"nvd": ("NVD details", lambda: _nvd(cve, headers)), "history": ("NVD history", lambda: _history(cve, headers))}
+    private = {}
     if vulncheck_key.strip():
         jobs["vulncheck"] = ("VulnCheck KEV", lambda: _vulncheck(cve, vulncheck_key.strip()))
+        private["vulncheck"] = {"owner": owner, "scope": auth_service.credential_scope(owner, "vulncheck", vulncheck_key.strip())}
     with ThreadPoolExecutor(max_workers=3) as pool:
-        waiting = {name: pool.submit(_cached, label, cve, fetch, refresh) for name, (label, fetch) in jobs.items()}
+        waiting = {name: pool.submit(_cached, label, cve, fetch, refresh, **private.get(name, {})) for name, (label, fetch) in jobs.items()}
         return {"cve": cve, "vulncheck": None, **{name: job.result() for name, job in waiting.items()}}

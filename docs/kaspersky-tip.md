@@ -108,6 +108,7 @@ The rule is applied on the server and does not depend on the page. It covers loc
 - **Save Results** and the exports of AI cases leave Kaspersky records out, and Copy JSON is off. In a case on a Team Server, only title, link and note are saved.
 - A case report names Kaspersky evidence with title and note, but not its details.
 - The CSV export of Data Feeds includes a Kaspersky list only when it is selected and a token is set.
+- On a Team Server the four lists use only the token of the server, and only with `MANTIS_TIP_SHARED_KEY=true`. Records that another token loaded, or a list that Kaspersky refused, are hidden.
 - Actor profiles need a token in the request. Before, a request with an empty token was answered with the last token used on the server.
 - MANTIS cannot check that a token is valid when it answers from stored data. On a Team Server, actor profiles and cases are shared by all analysts.
 

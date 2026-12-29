@@ -267,31 +267,97 @@ def _to_findings(db, org_id: int, stamp: str) -> int:
 
 
 # ---- Reading and decisions ----
-def rows(org_id: int, user: Dict[str, Any], q: str = "", state: str = "", kev: bool = False, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+AFFECTED = ("confirmed_affected", "version_match")
+CLOSED = ("not_applicable", "remediated")
+GROUPS = {"affected": AFFECTED, "review": tuple(s for s in VEX if s not in AFFECTED + CLOSED), "closed": CLOSED}
+
+
+def rows(org_id: int, user: Dict[str, Any], q: str = "", state: str = "", kev: bool = False, limit: int = 50, offset: int = 0, asset_id: int = 0, sort: str = "priority") -> Dict[str, Any]:
+    """`state` is one of the nine states or a group of them. The order "priority" is: open before closed, KEV, state, EPSS."""
+    if state and state not in VEX and state not in GROUPS or sort not in ("priority", "cvss", "epss", "last_seen"):
+        raise ValueError("Choose a valid state and order.")
     with connect() as db:
         organization(db, org_id, user)
-        found = [loads(r, "basis", "evidence") for r in db.execute("""SELECT p.*, a.value AS asset, a.criticality, a.exposure, a.shared_network, t.vendor, t.product, t.version, t.origin, t.source, t.last_seen FROM aem_applicability p
+        found = [loads(r, "basis", "evidence") for r in db.execute("""SELECT p.*, a.value AS asset, a.criticality, a.exposure, a.shared_network, t.vendor, t.product, t.version, t.origin, t.source, t.first_seen, t.last_seen, a.ownership FROM aem_applicability p
             LEFT JOIN aem_assets a ON a.id=p.asset_id LEFT JOIN aem_technologies t ON t.id=p.technology_id WHERE p.org_id=? AND COALESCE(a.approval,'')<>'excluded'""", (org_id,))]
         catalog = {r[0] for r in db.execute("SELECT DISTINCT cve FROM aem_catalog WHERE cve<>''")}
+        reported = {(r["cve"], r["asset_id"] or 0): r for r in db.execute("SELECT id, status, cve, asset_id FROM aem_findings WHERE org_id=? AND cve<>''", (org_id,))}
+    known = {cve: intelligence(cve) for cve in {r["cve"] for r in found}}
     text = q.strip().lower()
     for row in found:
         row["state"], row["evaluated_state"] = row["override_state"] or row["state"], row["state"]
         row["vex"] = VEX[row["state"]]
     counts = {s: sum(r["state"] == s for r in found) for s in VEX}
+    counts |= {name: sum(counts[s] for s in states) for name, states in GROUPS.items()}
+    wanted = GROUPS.get(state, (state,) if state else ())
     keep = []
     for row in found:
-        if (state and row["state"] != state) or (text and text not in f"{row['cve']} {row['asset'] or ''} {row['vendor'] or ''} {row['product'] or ''}".lower()):
+        if (wanted and row["state"] not in wanted) or (asset_id and row["asset_id"] != asset_id) or (text and text not in f"{row['cve']} {row['asset'] or ''} {row['vendor'] or ''} {row['product'] or ''}".lower()):
             continue
-        row["intel"] = intelligence(row["cve"])
+        row["intel"] = known[row["cve"]]
         if not kev or row["intel"].get("kev"):
             keep.append(row)
     order = list(VEX)
     keep.sort(key=lambda r: (r["state"] in ("not_applicable", "remediated"), not r["intel"].get("kev"), order.index(r["state"]), -(r["intel"].get("epss") or 0), r["cve"]))
+    if sort in ("cvss", "epss"):
+        keep.sort(key=lambda r: -(_number(r["intel"].get(sort))))
+    elif sort == "last_seen":
+        keep.sort(key=lambda r: r["last_seen"] or r["evaluated_at"], reverse=True)
     page = keep[offset:offset + limit]
     for row in page:
         row["versions_known"] = cve_enrichment.saved_ranges(row["cve"]) is not None
         row["check_available"] = row["cve"] in catalog
-    return {"items": page, "total": len(keep), "counts": counts, "ready": bool(pocindex_mod.state.get("ready"))}
+        finding = reported.get((row["cve"], row["asset_id"] or 0))
+        row["finding_id"], row["finding_status"] = (finding["id"], finding["status"]) if finding else (0, "")
+    return {"items": page, "total": len(keep), "counts": counts, "exploited": sum(r["state"] in GROUPS["affected"] and bool(known[r["cve"]].get("kev")) for r in found), "ready": bool(pocindex_mod.state.get("ready"))}
+
+
+def _number(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def detail(org_id: int, row_id: int, user: Dict[str, Any]) -> Dict[str, Any]:
+    """One comparison with the records it rests on."""
+    with connect() as db:
+        organization(db, org_id, user)
+        row = db.execute("""SELECT p.*, a.value AS asset, a.ownership, a.exposure, a.criticality, t.vendor, t.product, t.version, t.origin, t.source, t.first_seen, t.last_seen FROM aem_applicability p LEFT JOIN aem_assets a ON a.id=p.asset_id
+            LEFT JOIN aem_technologies t ON t.id=p.technology_id WHERE p.id=? AND p.org_id=?""", (row_id, org_id)).fetchone()
+        if not row:
+            raise NotFound("This evaluation does not exist.")
+        out = loads(row, "basis", "evidence")
+        out["observations"] = [loads(r, "details") for r in db.execute("SELECT id, source, kind, summary, details, observed_at FROM aem_observations WHERE org_id=? AND id IN (SELECT value FROM json_each(?)) ORDER BY observed_at DESC", (org_id, json.dumps(out["evidence"])))]
+        out["finding"] = next((dict(r) for r in db.execute("SELECT id, status, owner, due_date FROM aem_findings WHERE org_id=? AND cve=? AND COALESCE(asset_id,0)=?", (org_id, out["cve"], out["asset_id"] or 0))), None)
+    out["state"], out["evaluated_state"] = out["override_state"] or out["state"], out["state"]
+    return {**out, "vex": VEX[out["state"]], "intel": intelligence(out["cve"]), "versions_known": cve_enrichment.saved_ranges(out["cve"]) is not None}
+
+
+def cve_summary(cve: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """Assets of the profiles that this person may open and that a CVE may concern. For Vulnerability Intel. Creates no database."""
+    from . import db as store
+    empty = {"available": False, "tracked_assets": 0, "matching_assets": 0, "states": {}, "assets": []}
+    if not store.DB.exists():
+        return empty
+    allowed = {o["id"]: o["name"] for o in store.organizations(user)}
+    if not allowed:
+        return empty
+    ids = json.dumps(list(allowed))
+    with connect() as db:
+        tracked = db.execute("SELECT COUNT(*) FROM aem_assets WHERE approval<>'excluded' AND org_id IN (SELECT value FROM json_each(?))", (ids,)).fetchone()[0]
+        found = db.execute("""SELECT p.id, p.org_id, p.asset_id, a.value AS name, a.type, COALESCE(NULLIF(p.override_state,''), p.state) AS state, p.evaluated_at FROM aem_applicability p LEFT JOIN aem_assets a ON a.id=p.asset_id
+            WHERE p.cve=? AND p.org_id IN (SELECT value FROM json_each(?)) AND COALESCE(a.approval,'')<>'excluded'""", (cve.upper(), ids)).fetchall()
+    order = list(VEX)
+    found = sorted(found, key=lambda r: order.index(r["state"]))
+    best: Dict[Tuple[int, int], Any] = {}
+    for row in found:  # one asset can run two products that the CVE names
+        best.setdefault((row["org_id"], row["asset_id"] or 0), row)
+    states: Dict[str, int] = {}
+    for row in best.values():
+        states[row["state"]] = states.get(row["state"], 0) + 1
+    return {"available": True, "tracked_assets": tracked, "matching_assets": len(best), "states": states,
+            "assets": [{"id": r["asset_id"], "row_id": r["id"], "org_id": r["org_id"], "name": r["name"] or "Whole organization", "environment": allowed[r["org_id"]], "asset_type": r["type"] or "", "state": r["state"], "updated_at": r["evaluated_at"]} for r in list(best.values())[:15]]}
 
 
 def override(org_id: int, row_id: int, state: str, justification: str, note: str, user: Dict[str, Any]) -> Dict[str, Any]:

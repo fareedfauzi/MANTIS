@@ -3,22 +3,28 @@
    Figma / Linear / Excalidraw-grade Clean Layout
    ========================================================================== */
 
-/* Remove outer main-content padding when Diagram, Flow Chart, or Mindmap studio is active */
-.main-content:has(> #diagram-draw-pane[style*="display: flex"]),
-.main-content:has(> #flowchart-draw-pane[style*="display: flex"]),
-.main-content:has(> #mindmap-draw-pane[style*="display: flex"]),
-.main-content:has(> #mermaid-draw-pane[style*="display: flex"]),
-.main-content:has(> #mapchart-draw-pane[style*="display: flex"]) {
+/* An open studio fills exactly the space below the MANTIS header, so the page never scrolls. */
+.app-container:has(> .workspace-shell > .main-content > .dd-pane[style*="display: flex"]) {
+    height: 100dvh;
+    min-height: 0;
+}
+.workspace-shell:has(> .main-content > .dd-pane[style*="display: flex"]) {
+    min-height: 0;
+}
+.main-content:has(> .dd-pane[style*="display: flex"]) {
     padding: 0 !important;
-    height: 100vh !important;
-    max-height: 100vh !important;
+    min-height: 0;
     overflow: hidden !important;
+}
+/* Focus mode: only while a studio is open, so leaving it always brings the navigation back. */
+body.studio-focus:has(.main-content > .dd-pane[style*="display: flex"]) :is(.top-nav, .workspace-header) {
+    display: none;
 }
 
 .dd-pane {
     width: 100%;
-    height: 100vh;
-    min-height: 640px;
+    flex: 1 1 0;
+    min-height: 0;
     padding: 0;
     box-sizing: border-box;
     color: #e2e8f0;
@@ -56,17 +62,17 @@
 /* ==========================================================================
    1. Top Header Bar — Spacious 3-Section Executive Bar (Never Crowded)
    ========================================================================== */
+/* One row at every width: labels give way to icons before anything wraps. */
 .dd-topbar {
-    height: 54px;
-    min-height: 54px;
-    padding: 0 18px;
+    height: 48px;
+    flex-shrink: 0;
+    padding: 0 12px;
     background: #0b101b;
     border-bottom: 1px solid var(--dd-border);
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    z-index: 40;
+    gap: 12px;
+    z-index: 45;
 }
 
 .dd-topbar-left {
@@ -74,7 +80,7 @@
     align-items: center;
     gap: 10px;
     min-width: 0;
-    flex: 1 1 280px;
+    flex: 1 1 120px;
 }
 
 .dd-brand-icon {
@@ -91,14 +97,6 @@
     flex-shrink: 0;
 }
 
-.dd-brand-title-wrap {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    flex: 1;
-}
-
 .dd-brand-title-input {
     background: transparent;
     border: 1px solid transparent;
@@ -108,7 +106,8 @@
     padding: 6px 10px;
     width: 100%;
     max-width: 360px;
-    min-width: 180px;
+    min-width: 0;
+    text-overflow: ellipsis;
     outline: none;
     transition: border-color 0.15s, background 0.15s;
 }
@@ -136,8 +135,8 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
-    flex: 1 1 280px;
+    gap: 6px;
+    flex-shrink: 0;
 }
 
 .dd-pill-group {
@@ -229,40 +228,6 @@
     color: #f1f5f9;
 }
 
-/* Export Segmented Control */
-.dd-export-label {
-    font: 700 0.64rem/1 'IBM Plex Mono', monospace;
-    color: #64748b;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    padding: 0 8px 0 7px;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-}
-
-.dd-export-btn {
-    height: 28px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0 10px;
-    border-radius: 6px;
-    font: 600 0.73rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
-    cursor: pointer;
-    border: 1px solid transparent;
-    background: rgba(255, 255, 255, 0.03);
-    color: #cbd5e1;
-    transition: all 0.14s ease;
-    white-space: nowrap;
-}
-
-.dd-export-btn:hover {
-    background: rgba(255, 255, 255, 0.09);
-    border-color: rgba(255, 255, 255, 0.16);
-    color: #ffffff;
-}
-
 .dd-dot-swatch {
     width: 8px;
     height: 8px;
@@ -296,8 +261,8 @@
     position: absolute;
     right: 0;
     top: calc(100% + 6px);
-    min-width: 285px;
-    max-height: 78vh;
+    width: 292px;
+    max-height: calc(100dvh - 170px);
     overflow-y: auto;
     background: #0f1624;
     border: 1px solid var(--dd-border-strong);
@@ -309,13 +274,19 @@
     gap: 2px;
 }
 
+.dd-dropdown-menu.dd-menu-start {
+    right: auto;
+    left: 0;
+    width: 320px;
+}
+
 .dd-dropdown.open .dd-dropdown-menu {
     display: flex;
 }
 
 .dd-dropdown-sec {
     font: 700 0.62rem/1.2 'IBM Plex Mono', monospace;
-    color: #64748b;
+    color: var(--text-muted);
     text-transform: uppercase;
     letter-spacing: 0.08em;
     padding: 8px 10px 4px;
@@ -345,10 +316,44 @@
     transition: background 0.12s;
 }
 
-.dd-dropdown-item i {
-    width: 16px;
-    text-align: center;
-    font-size: 0.78rem;
+.dd-dropdown-item small {
+    display: block;
+    margin-top: 2px;
+    color: #8b9bb4;
+    font-size: 0.69rem;
+}
+
+/* One choice out of a few: background of the canvas or of an exported image */
+.dd-segment {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: auto;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--dd-border);
+    border-radius: 7px;
+    background: #060910;
+}
+.dd-pane .dd-segment button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 6px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+.dd-pane .dd-segment button:hover { color: #f8fafc; }
+.dd-pane .dd-segment button[aria-checked="true"] {
+    background: rgba(255, 204, 0, 0.13);
+    border-color: rgba(255, 204, 0, 0.4);
+    color: var(--dd-accent);
 }
 
 .dd-dropdown-item:hover {
@@ -360,33 +365,45 @@
    2. Main 3-Column Studio Workspace (Manual Collapse for Left & Right Bars)
    ========================================================================== */
 .dd-workspace {
+    position: relative;
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 272px minmax(0, 1fr) 288px;
-    gap: 0;
-    transition: grid-template-columns 0.18s ease;
+    grid-template-columns: var(--studio-palette, 244px) minmax(0, 1fr) var(--studio-inspector, 276px);
 }
-
-.dd-workspace.palette-collapsed {
-    grid-template-columns: 0px minmax(0, 1fr) 288px;
-}
-
-.dd-workspace.inspector-collapsed {
-    grid-template-columns: 272px minmax(0, 1fr) 0px;
-}
-
-.dd-workspace.palette-collapsed.inspector-collapsed {
-    grid-template-columns: 0px minmax(0, 1fr) 0px;
-}
-
-.dd-workspace.palette-collapsed .dd-palette {
+.dd-workspace.palette-collapsed { --studio-palette: 0px !important; }
+.dd-workspace.inspector-collapsed { --studio-inspector: 0px !important; }
+.dd-workspace.palette-collapsed > :is(.dd-palette, .studio-resizer.is-palette),
+.dd-workspace.inspector-collapsed > :is(.dd-inspector, .studio-resizer.is-inspector) {
     display: none;
 }
+.dd-workspace > .dd-palette { grid-column: 1; }
+.dd-workspace > .dd-canvas-wrap { grid-column: 2; }
+.dd-workspace > .dd-inspector { grid-column: 3; }
+.dd-workspace > * { grid-row: 1; }
 
-.dd-workspace.inspector-collapsed .dd-inspector {
-    display: none;
+.studio-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 25;
+    width: 7px;
+    cursor: col-resize;
+    touch-action: none;
 }
+.studio-resizer.is-palette { left: calc(var(--studio-palette) - 4px); }
+.studio-resizer.is-inspector { right: calc(var(--studio-inspector) - 4px); }
+.studio-resizer::after {
+    content: "";
+    position: absolute;
+    inset: 0 3px;
+    background: transparent;
+    transition: background 0.12s;
+}
+.studio-resizer:hover::after,
+.studio-resizer:active::after { background: #64748b; }
+.studio-resizer:focus-visible { outline: none; }
+.studio-resizer:focus-visible::after { background: var(--dd-accent); }
 
 .dd-inspector-collapse-btn {
     width: 24px;
@@ -437,6 +454,8 @@
 .dd-expand-palette-pill {
     left: 14px;
 }
+.dd-dock-side > .dd-expand-palette-pill { top: 4px; left: 0; }
+.dd-dock-side > .dd-expand-inspector-pill { top: 4px; right: 0; }
 
 .dd-expand-inspector-pill {
     right: 14px;
@@ -470,11 +489,11 @@
 }
 
 .dd-palette-header {
-    padding: 12px 12px 10px;
+    padding: 9px 10px;
     border-bottom: 1px solid var(--dd-border);
     display: flex;
     flex-direction: column;
-    gap: 9px;
+    gap: 7px;
     flex-shrink: 0;
 }
 
@@ -484,16 +503,18 @@
     align-items: center;
 }
 
-.dd-palette-search i {
+.dd-palette-search .material-symbols-outlined {
     position: absolute;
-    left: 11px;
-    font-size: 0.75rem;
-    color: #64748b;
+    left: 8px;
+    pointer-events: none;
+    font-size: 16px;
+    color: var(--text-muted);
 }
 
 .dd-palette-search input {
     width: 100%;
-    padding: 8px 10px 8px 31px;
+    min-width: 0;
+    padding: 7px 8px 7px 29px;
     border-radius: 8px;
     border: 1px solid var(--dd-border);
     background: #060910;
@@ -507,7 +528,19 @@
     border-color: rgba(255, 204, 0, 0.55);
 }
 
-/* Discipline Filter Pills */
+.dd-palette-header .dd-font-select-top {
+    width: 100%;
+    max-width: none;
+}
+.dd-palette-empty {
+    margin: 0;
+    padding: 20px;
+    color: #8b9bb4;
+    font-size: 0.76rem;
+    text-align: center;
+}
+
+/* Filter pills (map regions) */
 .dd-cat-pills {
     display: flex;
     flex-wrap: wrap;
@@ -541,78 +574,50 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 10px;
+    padding: 6px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 2px;
 }
 
-/* CRITICAL FIX: flex-shrink: 0 prevents categories from squishing & clipping items! */
-.dd-cat-group {
-    flex-shrink: 0;
-    border: 1px solid var(--dd-border);
-    border-radius: 9px;
-    background: #070b12;
-}
-
+/* flex-shrink: 0 keeps an open category from being squeezed */
+.dd-cat-group { flex-shrink: 0; }
 .dd-cat-header {
     width: 100%;
-    padding: 9px 11px;
-    background: rgba(255, 255, 255, 0.02);
-    border: 0;
-    border-radius: 8px;
-    color: #e2e8f0;
-    font: 600 0.75rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    cursor: pointer;
+    gap: 6px;
+    padding: 7px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #cbd5e1;
+    font: 600 0.74rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
     text-align: left;
-    transition: background 0.12s;
+    cursor: pointer;
 }
-
-.dd-cat-header:hover {
-    background: rgba(255, 255, 255, 0.045);
-}
-
-.dd-cat-header-left {
+.dd-cat-header:hover { background: rgba(255, 255, 255, 0.045); }
+.dd-cat-header-left,
+.dd-cat-name {
     display: flex;
     align-items: center;
     gap: 8px;
     min-width: 0;
+    flex: 1;
 }
+.dd-cat-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.dd-cat-caret { font-size: 16px; color: var(--text-muted); transition: transform 0.12s; }
+.dd-cat-count { color: #8b9bb4; font-size: 0.68rem; font-weight: 500; }
+.dd-cat-group.collapsed .dd-cat-caret { transform: rotate(-90deg); }
+.dd-cat-group.collapsed :is(.dd-cat-items, .dd-tile-grid) { display: none; }
+.dd-cat-items { display: flex; flex-direction: column; gap: 2px; padding: 4px; }
 
-.dd-cat-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    flex-shrink: 0;
-}
-
-.dd-cat-count {
-    font: 600 0.64rem/1 'IBM Plex Mono', monospace;
-    color: #64748b;
-    padding: 2px 6px;
-    border-radius: 4px;
-    background: rgba(255, 255, 255, 0.04);
-    margin-left: auto;
-    margin-right: 6px;
-}
-
-.dd-cat-items {
+.dd-palette-top-row {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 6px;
-    border-top: 1px solid var(--dd-border);
-}
-
-.dd-cat-group.collapsed .dd-cat-items {
-    display: none;
-}
-
-.dd-cat-group.collapsed .dd-cat-caret {
-    transform: rotate(-90deg);
+    align-items: center;
+    justify-content: space-between;
+    font: 600 0.78rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
+    color: #e2e8f0;
 }
 
 .dd-asset-item {
@@ -668,81 +673,50 @@
 
 .dd-asset-sub {
     font: 400 0.65rem/1.2 'IBM Plex Mono', monospace;
-    color: #64748b;
+    color: var(--text-muted);
 }
 
-.dd-palette-top-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font: 600 0.78rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
-    color: #e2e8f0;
-}
-
-/* Process Flow 2-Column Shape Tile Grid (NetDraw Style) */
-.dd-flow-grid {
+/* Shape tiles: drag onto the canvas or click to add */
+.dd-tile-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    padding: 8px;
-    border-top: 1px solid var(--dd-border);
+    grid-template-columns: repeat(auto-fill, minmax(66px, 1fr));
+    gap: 3px;
+    padding: 2px 0 8px;
 }
-
-.dd-cat-group.collapsed .dd-flow-grid {
-    display: none;
-}
-
-.dd-flow-tile {
+.dd-tile {
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 12px 8px 10px;
-    border-radius: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.065);
-    background: rgba(15, 22, 36, 0.85);
-    color: #cbd5e1;
+    gap: 3px;
+    min-width: 0;
+    padding: 6px 3px 5px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: #a9b6c9;
     cursor: grab;
-    transition: all 0.14s ease;
 }
-
-.dd-flow-tile:hover {
-    background: rgba(24, 34, 54, 0.95);
-    border-color: rgba(255, 255, 255, 0.16);
-    color: #ffffff;
-    transform: translateY(-1px);
-}
-
-.dd-flow-tile:active {
-    cursor: grabbing;
-}
-
-.dd-flow-tile-icon {
-    width: 44px;
-    height: 44px;
-    border-radius: 11px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-
-.dd-flow-tile-icon svg {
-    width: 24px;
-    height: 24px;
-    display: block;
-}
-
-.dd-flow-tile-label {
-    font: 600 0.74rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
-    color: #cbd5e1;
+.dd-tile:hover { background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.1); color: #f8fafc; }
+.dd-tile:active { cursor: grabbing; }
+.dd-tile-icon { height: 22px; display: grid; place-items: center; }
+.dd-tile-icon .material-symbols-outlined { font-size: 20px; }
+.dd-tile-icon svg { width: 22px; height: 22px; display: block; }
+.dd-tile-label {
+    width: 100%;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font: 500 0.66rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
     text-align: center;
+    overflow-wrap: anywhere;
 }
 
 /* ==========================================================================
    4. Center Interactive Canvas & Floating Figma-Style Tool Dock
    ========================================================================== */
 .dd-canvas-wrap {
+    container: studio-canvas / inline-size;
     position: relative;
     overflow: hidden;
     display: flex;
@@ -772,6 +746,8 @@
     background-size: 20px 20px;
     background-position: 0 0, 0 10px, 10px -10px, -10px 0;
 }
+
+.dd-canvas-wrap.no-grid:not(.theme-transparent) { background-image: none; }
 
 .dd-canvas-wrap.drag-over::after {
     content: "Drop Image, Icon, or .mantis-draw Project File onto Canvas";
@@ -818,7 +794,7 @@
     right: 16px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: center;
     pointer-events: none;
     z-index: 20;
     gap: 10px;
@@ -865,7 +841,7 @@
     padding: 2px 4px;
     border-radius: 4px;
     background: rgba(255, 255, 255, 0.05);
-    color: #64748b;
+    color: var(--text-muted);
 }
 
 .dd-dock-btn:hover:not(:disabled) {
@@ -889,6 +865,27 @@
     color: #fca5a5;
 }
 
+/* The dock never leaves the canvas: shortcuts go first, then labels. */
+@container studio-canvas (max-width: 860px) {
+    .dd-dock-btn kbd { display: none; }
+}
+@container studio-canvas (max-width: 700px) {
+    .dd-dock-btn { gap: 4px; padding: 0 7px; }
+    .dd-dock-btn.icon-only { width: 29px; }
+}
+/* A closed panel leaves its button next to the dock, which then needs the room of the labels. */
+@container studio-canvas (max-width: 880px) {
+    .dd-workspace:is(.palette-collapsed, .inspector-collapsed) .dd-dock-btn > span:not(.material-symbols-outlined) { display: none; }
+}
+@container studio-canvas (max-width: 630px) {
+    .dd-dock-btn > span:not(.material-symbols-outlined) { display: none; }
+    .dd-dock-btn, .dd-dock-btn.icon-only { width: 32px; padding: 0; }
+    :is(.dd-expand-palette-pill, .dd-expand-inspector-pill) > span:not(.material-symbols-outlined) { display: none; }
+}
+@container studio-canvas (max-width: 480px) {
+    .dd-floating-dock-wrap { top: 56px; }
+}
+
 /* Bottom Canvas HUD */
 .dd-canvas-hud-bottom {
     position: absolute;
@@ -897,10 +894,34 @@
     right: 16px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
+    gap: 8px;
     pointer-events: none;
     z-index: 20;
 }
+
+@container studio-canvas (max-width: 700px) {
+    .dd-hud-keys { display: none; }
+}
+.dd-canvas-hud-bottom > .dd-canvas-hud-pill { margin-right: auto; }
+
+.dd-snap-btn {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--dd-border-strong);
+    border-radius: 8px;
+    background: rgba(13, 19, 31, 0.9);
+    color: #94a3b8;
+    font: 600 0.71rem 'Plus Jakarta Sans', system-ui, sans-serif;
+    cursor: pointer;
+}
+.dd-snap-btn .material-symbols-outlined { font-size: 16px; }
+.dd-snap-btn:hover { color: #f8fafc; }
+.dd-snap-btn[aria-pressed="true"] { color: var(--dd-accent); border-color: rgba(255, 204, 0, 0.4); }
 
 .dd-canvas-hud-pill {
     pointer-events: auto;
@@ -977,10 +998,22 @@
     color: #ffffff;
 }
 
+.dd-canvas-hud-bottom > .dd-zoom-controls { margin-left: auto; }
+.dd-floating-dock > .dd-font-select-top { max-width: 190px; }
+
+button.dd-zoom-readout { cursor: pointer; }
+button.dd-zoom-readout:hover { background: rgba(255, 255, 255, 0.08); }
+.dd-zoom-btn.dd-zoom-fit { width: auto; padding: 0 9px; font: 600 0.72rem 'Plus Jakarta Sans', system-ui, sans-serif; }
+
 .dd-zoom-readout {
     font: 600 0.7rem/1 'IBM Plex Mono', monospace;
     color: #e2e8f0;
-    min-width: 44px;
+    min-width: 46px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
     text-align: center;
 }
 
@@ -1198,7 +1231,7 @@
 .dd-color-swatches {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 4px;
 }
 
 .dd-color-swatch {
@@ -1218,6 +1251,16 @@
     border-color: #ffffff;
     box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22);
 }
+
+.dd-align-row { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
+.dd-align-row .dd-style-toggle { width: 100%; height: 28px; }
+.dd-style-toggle:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
+.dd-style-toggle:disabled { opacity: 0.35; cursor: not-allowed; }
+.dd-insp-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.dd-insp-actions > button { flex: 1; }
+.dd-insp-actions > .dd-dock-btn-danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.22); }
+.dd-insp-check { display: flex; align-items: center; gap: 7px; color: #cbd5e1; font-size: 0.74rem; cursor: pointer; }
+.dd-insp-check input { margin: 0; accent-color: var(--dd-accent); }
 
 /* Compact Inline Summary Pill */
 .dd-summary-pill {
@@ -1309,7 +1352,7 @@
 }
 
 .dd-url-input::placeholder {
-    color: #64748b;
+    color: var(--text-muted);
     font-size: 0.74rem;
 }
 
@@ -1388,6 +1431,7 @@
 /* Toast notification */
 .dd-toast {
     position: fixed;
+    pointer-events: none; /* never blocks the buttons beneath it */
     bottom: 20px;
     right: 20px;
     z-index: 200;
@@ -1454,7 +1498,7 @@
 .dd-stat-label {
     font-size: 0.62rem;
     font-weight: 700;
-    color: #64748b;
+    color: var(--text-muted);
     letter-spacing: 0.08em;
     text-transform: uppercase;
     margin-top: 4px;
@@ -1488,8 +1532,35 @@
     flex-shrink: 0;
 }
 
-@media (max-width: 1180px) {
-    .dd-workspace {
-        grid-template-columns: 235px minmax(0, 1fr) 250px;
+/* Room is short: the controls of the top bar keep their icons and lose their labels. */
+@media (max-width: 1100px) {
+    .dd-pane .mviz-ws-btn > span:not(.material-symbols-outlined) { display: none; }
+}
+/* These three also carry view tabs or export choices, so the document name needs the room sooner. */
+@media (max-width: 1520px) {
+    :is(.mmd-top, .md-top, .cc-toolbar) .mviz-ws-btn > span:not(.material-symbols-outlined),
+    :is(.mmd-logo, .md-logo) { display: none !important; }
+}
+@media (max-width: 900px) {
+    .dd-brand-icon, .dd-btn-label { display: none; }
+    .dd-topbar { gap: 8px; padding: 0 8px; }
+
+    /* Side panels float over the canvas, one at a time. */
+    .dd-workspace { grid-template-columns: minmax(0, 1fr); }
+    .dd-workspace > .dd-canvas-wrap { grid-column: 1; }
+    .dd-workspace > .studio-resizer { display: none !important; }
+    .dd-workspace > :is(.dd-palette, .dd-inspector) {
+        display: none;
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        z-index: 40;
+        width: min(280px, 86%);
+        box-shadow: 0 8px 32px #0008;
     }
+    .dd-workspace[data-narrow-panel="palette"] > .dd-palette { display: flex; left: 0; }
+    .dd-workspace[data-narrow-panel="inspector"] > .dd-inspector { display: flex; right: 0; }
+    .dd-workspace :is(.dd-expand-palette-pill, .dd-expand-inspector-pill) { display: inline-flex; }
+    .dd-dock-btn > span:not(.material-symbols-outlined) { display: none; }
+    .dd-dock-btn, .dd-dock-btn.icon-only { width: 32px; padding: 0; }
 }

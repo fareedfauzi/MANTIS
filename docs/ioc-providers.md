@@ -4,7 +4,7 @@ What MANTIS uses from its providers, what it leaves out, and which reputation fe
 
 All lookups are passive. MANTIS does not scan, submit samples or contact addresses that a provider mentions.
 
-**API keys**: a source is locked only when no key is available in the browser, in your account or as a shared key of the server. A refused key shows a warning and stays selectable. The states are in [Getting Started](getting-started.md#5-add-api-keys).
+**API keys**: a source is locked only when no key is available in the browser, in your account or as a shared key of the server. A refused key shows a warning and stays selectable. The states are in [Configuration](getting-started/configuration.md#state-of-a-key).
 
 **Saved answers**: successful answers of ThreatBook, Pulsedive, GreyNoise, SANS ISC, MalwareBazaar, YARAify, MalShare, Triage and Hybrid Analysis also survive a restart of MANTIS, until they expire after 24 hours at most. They are in `backend/data/intelligence_snapshots/provider_answers`, without API keys. Errors and rate limits are never saved. Triage and Hybrid Analysis answers belong to the API key that requested them, and private Triage analyses stay in memory only. Pulsedive, ThreatBook, GreyNoise and abuse.ch publish no rule about caching.
 
@@ -188,7 +188,7 @@ MANTIS uses `lookup_hash` of the [YARAify API](https://yaraify.abuse.ch/api/) fo
 - **Local rules that name this hash**: rules in the YARA Rule Explorer whose metadata has the hash, for example in `yarahub_reference_md5`. The author names a sample there. It does not prove that the rule matches the file or that YARAify has scanned it, so it is never counted as a detection.
 - **No record**: YARAify has no scan of the file. This does not mean that the file is clean, and no local rule was run against it.
 - **Quota**: no number is published. Answers are kept for six hours, "no record" for one hour.
-- **License and sharing level** of the rules: see [YARA](yara.md#license-and-sharing).
+- **License and sharing level** of the rules: see [YARA](features/yara.md#find-a-rule).
 
 | Function | Purpose and limits | State in MANTIS |
 | --- | --- | --- |
@@ -262,7 +262,7 @@ MANTIS uses the public search of the forum, `GET https://malware.news/search.jso
 
 MANTIS uses the [GitHub REST search](https://docs.github.com/en/rest/search/search) with your token. It only reads: nothing is cloned, downloaded or run, and links found in files are never opened.
 
-- **GitHub** searches public code, or repositories for repository searches. **GitHub Threat Intel Repos** searches only the repositories in **Settings -> GitHub**, at most ten of them.
+- **GitHub** searches public code, or repositories for repository searches. **GitHub Intel Sources** searches only the repositories in **Settings -> GitHub Intel Sources**, at most ten of them.
 - **Order**: as GitHub sends it. GitHub does not define its score, so MANTIS does not show it.
 - **Exact text** means that your search term appears in the excerpt or path. A **general match** can be unrelated: a search for Lazarus also finds the Lazarus IDE. No result says anything about the repository or its owner.
 - **Text references** are found in excerpts by pattern. They are not verified indicators.
@@ -464,7 +464,7 @@ These ten sources read databases on this computer. A lookup never contacts the i
 
 | Group | Sources | Rule |
 |---|---|---|
-| Strictly withheld | FOFA, ZoomEye, Kaspersky TIP, Censys, Silent Push, Validin and others with clear or unclear restrictions | Never sent to the AI, and removed from copies, exports and case evidence |
+| Strictly withheld | CrowdStrike, Recorded Future, Google Threat Intelligence, FOFA, ZoomEye, Kaspersky TIP, Censys, Silent Push, Validin and others with clear or unclear restrictions | Never sent to the AI, and removed from copies, exports and case evidence |
 | Withheld until confirmed | VirusTotal, AlienVault OTX, AbuseIPDB, GreyNoise, Shodan, Pulsedive, ThreatBook Community, Hybrid Analysis, Triage Sandbox, MalShare, GitHub, SANS ISC, Malware.News, ThreatFox, MalwareBazaar, YARAify, X Monitor, CTI Articles, Local RSS, Local Yara Rules | Sent only when an administrator names them in `MANTIS_AI_TERMS_CONFIRMED` |
 | Allowed | The remaining sources | Sent |
 
@@ -524,6 +524,74 @@ Free accounts that are not vetted have the level "restricted". It covers everyth
 
 Hashes, IP addresses, domains, web addresses and keywords, with a commercial token. A lookup sends two requests, a keyword search one. Answers stay in memory for one hour and are not sent to MANTIS AI. [Kaspersky TIP](kaspersky-tip.md) has the fields, limits, license questions and a table of all ten APIs.
 
+## Enterprise providers
+
+CrowdStrike Falcon Intelligence, Recorded Future and Google Threat Intelligence. They are optional and need your own subscription. MANTIS was tested only with invented answers, not with a real account.
+
+**Set up**: open **Settings -> API Keys -> Enterprise Intelligence**, enter the credentials and click **Verify**. Saving sends no request. Google Threat Intelligence can use your VirusTotal key. On a Team Server, an administrator can save shared credentials if the license covers the accounts of the server.
+
+| State | Meaning |
+|---|---|
+| Not configured | No credentials. The provider is not shown on other pages |
+| Ready to verify | Credentials are saved, but no provider has answered yet |
+| Connected | The provider accepted the credentials |
+| Limited access | The provider refused at least one capability. Open **Capabilities** |
+| Authentication failed | The provider rejected the credentials |
+| Rate limited | MANTIS waits for the time that the provider gives |
+| Unavailable | No usable answer |
+
+| Page | What you get |
+|---|---|
+| IOC Search | Score, evidence and relations of the provider, more on a click |
+| Threat Actors, Malware & Tools | **Look Up** in the dossier. Similar names are listed separately and never merged |
+| Vulnerability Intel | A tab with the ratings of the provider, apart from CVSS, EPSS and KEV |
+| Malware Analysis | **External Intelligence**: lookup by SHA-256. Nothing is uploaded |
+| CTI Articles | **Enterprise Reports**: titles, dates and links |
+| Today's Intelligence | Records you loaded in the last 24 hours. It sends no request |
+| Case Manager | A reference. The assessment only if you confirm that your license allows it |
+
+Answers stay in memory for 10 minutes and belong to your account. They are never sent to MANTIS AI or Hermes and are left out of exports. MANTIS does not collect from these providers in the background.
+
+Not supported: data feeds, detection rules, report files and uploads.
+
+| Route under `/api/enterprise` | Use |
+|---|---|
+| `GET /providers/status` | Connection and capabilities, without credentials |
+| `PUT`, `DELETE /{provider}/credentials` | Own credentials |
+| `PUT`, `DELETE /{provider}/shared-credentials` | Shared credentials, administrators only |
+| `POST /{provider}/probe` | Verify |
+| `POST /{provider}/lookup`, `/pivot` | IOC Search |
+| `POST /{provider}/profile`, `/related`, `/reports` | Actors, malware, CVEs, files and report references |
+| `GET /opened` | Records loaded in the last 24 hours |
+
+## Infrastructure and exposure providers
+
+Seven optional providers with their own cards in **Settings -> API Keys**. MANTIS was tested only with invented answers, not with a real account.
+
+| Provider | Group | What you get | Where |
+|---|---|---|---|
+| SecurityTrails | Infrastructure Intelligence | Current DNS records of a domain, and the history of each record type on a click | IOC Search, Infra Search |
+| Snusbase | Exposure Intelligence | Number of matches of an own domain, and for each source | [Exposure Management](features/exposure-management.md#provider-checks) |
+| LeakRadar | Exposure Intelligence | Figures from stealer logs and from combolists, apart | Exposure Management |
+| HackCheck | Exposure Intelligence | Whether an own domain is in the index | Exposure Management |
+| GrayhatWarfare | Exposure Intelligence | Whether an own storage bucket is in the index, and its number of files | Exposure Management |
+| GitGuardian | Exposure Intelligence | Incidents of own repositories, without the secret | Exposure Management |
+| Intruder | Vulnerability and Assessment Intelligence | Issues of completed scans | Exposure Management |
+
+- The server keeps the key encrypted. The browser never gets it back. An administrator can save a shared key if the contract covers the accounts of the server.
+- Saving sends no request. **Verify** sends one or two. For Snusbase and HackCheck this uses one request of your plan.
+- Every other request follows a click too. MANTIS only reads: it changes nothing at a provider and starts no scan.
+- MANTIS never asks for leaked records, passwords, secrets, file names or file content. If a leak index sends a record anyway, the whole answer is thrown away.
+- Answers are never sent to MANTIS AI or Hermes and are left out of exports.
+
+| State | Meaning |
+|---|---|
+| Configured, not verified | The key is saved, but the provider has not answered yet |
+| Available | The provider accepted the key |
+| Temporarily unavailable | No usable answer. An earlier result stays |
+
+Other states name the reason, such as a rejected key, missing access or a used-up limit. HackCheck also refuses a key when the address of the MANTIS computer is not authorized there. GitGuardian needs a token with `incidents:read` and `sources:read`, and the region of your workspace. Intruder needs a token of an administrator.
+
 ## ThreatMiner
 
 Retired on 25 December 2026. Its API and website have answered with HTTP 522 in every saved attempt since the end of October 2026. No shutdown notice was found. Saved ThreatMiner results and case evidence stay readable.
@@ -550,7 +618,8 @@ MANTIS checks hourly which feeds are due. Each feed keeps its last good copy whe
 | StevenBlack hosts | Domain | Hosts file, own parser | 24 h | 91,971 | MIT | Keep as context, also lists advertising |
 | C2IntelFeeds | IP, domain | CSV, own parser | 12 h | 273 | Not stated | Keep |
 | Destroylist | Domain | JSON, own parser | 1 h | 247,247 | Not stated | Repaired: the format changed. 13 of 247,260 entries have an internationalized ending that MANTIS does not accept |
-| ThreatBook ARTEX, CyberStrikeAI | IP | Text, own parser | 6 h | 747, 378 | Not stated | Keep |
+| ThreatBook ARTEX | IP | Text, own parser | 6 h | 747 | Not stated | Keep |
+| ThreatBook CyberStrikeAI | IP | Text, own parser | – | – | Not stated | Unavailable: the only known address has no HTTPS, and ThreatBook documents no other |
 | Exposed AI Agents (offensive.agency) | IP, domain | JSON, own parser | 6 h | 28,771 | Credit required | Keep |
 | AOF Intelligence | IP, domain, URL | JSON, own parser | 24 h | 18,785 | Not stated | Keep as context |
 | NetAPI active IPs, domains | IP, domain | JSON, own parser | 1 h, 24 h | 32,320, 286,305 | CC BY 4.0 | Keep; historical lists are searched by the NetAPI source |

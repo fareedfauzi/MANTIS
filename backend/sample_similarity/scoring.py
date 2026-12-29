@@ -48,7 +48,7 @@ FEATURE_LABELS = {
     "imports": "Imports",
     "api_behaviour": "APIs reached from code",
     "vt": "VirusTotal labels (external)",
-    "floss": "Obfuscation-aware strings (FLOSS)",
+    "floss": "Strings found by FLOSS (static stage)",
     "go_symbols": "Go symbols and modules (GoReSym)",
     "lang_symbols": "C++/Rust exported names (demangled)",
     "py_modules": "Python modules bundled (PyInstaller)",
@@ -195,6 +195,9 @@ def young_family_caveat(status: str, n: int) -> str:
                 f"{MIN_FAMILIES_FOR_LIBRARY} samples, shared library and runtime code cannot be "
                 "separated from family code, so a WEAK call may include an unrelated sample.")
     return ""
+
+
+LABEL_ORDER = ("STRONG", "LIKELY", "WEAK", "NO MATCH", "INSUFFICIENT EVIDENCE")
 
 
 def label_for(evidence: float, features: Dict[str, dict], status: str, coverage: float) -> str:

@@ -29,13 +29,6 @@
 @media (min-width: 1200px) { #ti-cases-pane .page-header { flex-wrap: nowrap; } #ti-cases-pane .page-header-actions { flex: none; } }
 .cm-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 6px; color: #94a3b8; font-size: 0.78rem; }
 #ti-cases-pane .page-header-title { overflow-wrap: anywhere; }
-.cm-tabs { display: flex; gap: var(--space-1); margin-bottom: 20px; overflow-x: auto; border-bottom: 1px solid #1e293b; scrollbar-width: none; }
-.cm-tabs button { display: inline-flex; align-items: center; gap: 7px; flex: none; padding: var(--tab-padding); border: 0; background: none; color: #94a3b8; font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; border-radius: var(--control-radius); }
-.cm-tabs button:hover { color: #e2e8f0; }
-.cm-tabs button.active { color: var(--accent); background: var(--accent-tint); }
-.cm-tabs button:focus-visible { outline: 2px solid #94a3b8; outline-offset: -2px; }
-.cm-tabs .material-symbols-outlined { font-size: 18px; }
-.cm-tabs small { color: #94a3b8; font-weight: 500; }
 .cm-head { align-items: flex-start; margin-bottom: 16px; }
 .cm-head h2 { margin: 0; color: #f1f5f9; font-size: 1.02rem; font-weight: 600; }
 .cm-head p { margin: 4px 0 0; }
@@ -59,7 +52,6 @@
 
 /* Notes */
 .cm-tools { margin-bottom: 10px; }
-.cm-tools .ti-switch, .cm-form .ti-switch { margin-bottom: 0; }
 .cm-tools > div:first-child { display: flex; flex-wrap: wrap; gap: 4px; }
 .cm-editor { display: grid; grid-template-columns: minmax(0, 1fr); height: 480px; gap: 12px; }
 .cm-editor.is-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -80,7 +72,7 @@
 .cm-field.cm-inline { flex-direction: row; }
 .cm-field + .cm-field, .hd-fold > .cm-field, [data-pane] > .cm-field + .cm-field { margin-top: 12px; }
 .cm-form > .cm-field, .cm-form [data-meta] > .cm-field, .cm-pair > .cm-field { margin-top: 0; }
-.cm-label { color: #cbd5e1; font-size: 0.8rem; font-weight: 600; }
+.cm-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-2); color: #cbd5e1; font-size: 0.8rem; font-weight: 600; }
 .cm-label small, .cm-field > small { color: #94a3b8; font-weight: 400; }
 .cm-field > small.cm-invalid { color: #fca5a5; }
 .cm-field :is(input, textarea, select).hd-input, .cm-field > select { box-sizing: border-box; width: 100%; }
