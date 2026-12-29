@@ -1,6 +1,6 @@
 // Ransomware Intelligence: seven tabs over one consolidated set of claims (backend/ransomware_intel.py).
 (function () {
-    const { escapeHtml: esc, icon, badge, formatDate, safeUrl, copyText, openModal, stateHtml, getJson, menuHtml, flag, rankList: rank, shareText: share } = window.MantisUtils;
+    const { escapeHtml: esc, icon, badge, formatDate, safeUrl, copyText, openModal, stateHtml, getJson, menuHtml, country: countryHtml, countryOption, COUNTRY_SELECT, rankList: rank, shareText: share } = window.MantisUtils;
     const $ = id => document.getElementById(id);
     const number = value => value === null || value === undefined ? '–' : Number(value).toLocaleString();
     const plural = (n, one, many = `${one}s`) => `${number(n)} ${Number(n) === 1 ? one : many}`;
@@ -23,7 +23,7 @@
     const muted = text => `<span class="hd-muted">${esc(text)}</span>`;
     const day = value => value ? formatDate(String(value).slice(0, 10)) : '';
     const stamp = value => value ? formatDate(value) : '';
-    const country = r => r.country ? `<span class="ri-country">${flag(r.country_code)}${esc(r.country)}</span>` : muted('Unknown');
+    const country = r => r.country ? countryHtml(r.country, r.country_code) : muted('Unknown');
     const link = (url, text) => safeUrl(url) ? `<a class="tgm-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)} ${icon('open_in_new')}</a>` : esc(text);
     const groupLink = (key, name) => `<button type="button" class="ti-linkbtn" data-ri-group="${esc(key)}">${esc(name)}</button>`;
     const button = (label, glyph, attrs, kind = 'secondary') => `<button type="button" class="sigma-btn-${kind} hd-small" ${attrs}>${glyph ? icon(glyph) : ''} ${esc(label)}</button>`;
@@ -39,7 +39,7 @@
     const change = (n, percent) => `<span class="${n > 0 ? 'ri-up' : 'ri-down'}">${n > 0 ? '+' : ''}${number(n)}${percent === undefined ? '' : percent === null ? '' : ` (${n > 0 ? '+' : ''}${percent}%)`}</span>`;
     const CLAIM = 'Victims are named by the ransomware groups themselves. They are claims, not verified incidents.';
 
-    const countryName = c => `${flag(c.country_code)}<span>${esc(c.name)}</span>`;
+    const countryName = c => countryHtml(c.name, c.country_code);
     const none = text => `<p class="hd-muted ri-none">${esc(text)}</p>`;
 
     /** Daily values as days, weeks or 30-day blocks, counted from the first day of the period. */
@@ -63,7 +63,7 @@
                 <p class="page-header-description">Victims claimed by ransomware groups, the groups behind them, and their notes and wallets.</p></div>
                 <div class="page-header-actions"><select id="ri-range" class="sigma-filter-select" aria-label="Time range">${Object.entries(RANGES).map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
                     <button type="button" id="ri-refresh" class="sigma-btn-secondary">${icon('refresh')} Refresh</button></div></header>
-            <div class="sigma-header-nav ti-nav"><div class="sigma-nav-tabs">${Object.entries(TABS).map(([id, [label, glyph]]) => `<button type="button" class="sigma-nav-tab" data-ri-tab="${id}">${icon(glyph)} <span>${esc(label)}</span></button>`).join('')}</div>
+            <div class="sigma-header-nav ti-nav"><div class="mantis-tabs sigma-nav-tabs">${Object.entries(TABS).map(([id, [label, glyph]]) => `<button type="button" class="sigma-nav-tab" data-ri-tab="${id}">${icon(glyph)} <span>${esc(label)}</span></button>`).join('')}</div>
                 <button type="button" id="ri-health" class="ti-health" aria-expanded="false" aria-controls="ri-sources" hidden></button></div>
             <div class="sigma-content-area"><div id="ri-sources" class="sigma-panel ri-sources" hidden></div><div id="ri-toolbar"></div><div id="ri-content"></div>
                 <div id="ri-pager" class="sigma-pagination-bar tgm-pager" style="display: none;"><span class="sigma-pagination-info"></span><label class="ri-size">Rows <select id="ri-size" class="sigma-filter-select">${[15, 20, 25, 50, 100].map(n => `<option>${n}</option>`).join('')}</select></label><div class="sigma-pagination-controls"></div></div></div>`;
@@ -205,8 +205,8 @@
         const bad = data.sources.filter(s => s.status !== 'ok');
         $('ri-health').hidden = false;
         $('ri-health').innerHTML = `${icon(bad.length ? 'error' : 'check_circle', bad.length ? 'ti-warn' : 'ti-ok')} ${bad.length ? `${plural(bad.length, 'source')} need${bad.length === 1 ? 's' : ''} attention` : `${plural(data.sources.length, 'source')} up to date`} ${icon('keyboard_arrow_down')}`;
-        $('ri-sources').innerHTML = data.sources.map(s => `<div class="ri-source"><strong>${esc(s.provider)}</strong>${badge(STATUS[s.status]?.[1] || 'neutral', STATUS[s.status]?.[0] || s.status)}<span>${plural(s.records, s.unit.replace(/s$/, ''), s.unit)}</span>
-            <span>${s.fetched_at ? `Synchronized ${esc(stamp(s.fetched_at))}` : 'Stored in MANTIS'}</span>${s.message ? `<span>${esc(s.message)}</span>` : ''}${s.missing_key ? button('API Settings', 'settings', 'data-ri-keys') : ''}</div>`).join('');
+        $('ri-sources').innerHTML = data.sources.map(s => `<div class="ri-source"><strong>${esc(s.provider)}</strong>${badge(STATUS[s.status]?.[1] || 'neutral', STATUS[s.status]?.[0] || s.status)}${s.fetched_at || s.records ? `<span>${plural(s.records, s.unit.replace(/s$/, ''), s.unit)}</span>
+            <span>${s.fetched_at ? `Synchronized ${esc(stamp(s.fetched_at))}` : 'Stored in MANTIS'}</span>` : ''}${s.restricted ? `<span>${s.access === 'shared' ? 'Uses the key that your administrator shares' : 'Uses your API key'}. Commercial source: not sent to AI services.</span>` : ''}${s.message ? `<span>${esc(s.message)}</span>` : ''}${s.missing_key || s.auth_error ? button('API Settings', 'settings', 'data-ri-keys') : ''}</div>`).join('');
     }
     function pager(data) {
         const p = data.pagination, bar = $('ri-pager');
@@ -216,8 +216,8 @@
     }
 
     // ---- Filters ----
-    const option = (value, label, chosen) => `<option value="${esc(value)}" ${String(value) === String(chosen || '') ? 'selected' : ''}>${esc(label)}</option>`;
-    const pick = (field, label, all, rows) => `<select class="sigma-filter-select" data-ri-filter="${field}" aria-label="${esc(label)}">${option('', all, view().filters[field])}${rows.map(r => option(r.value, r.count === undefined ? r.label : `${r.label} (${number(r.count)})`, view().filters[field])).join('')}</select>`;
+    const option = (value, label, chosen, html = esc) => `<option value="${esc(value)}" ${String(value) === String(chosen || '') ? 'selected' : ''}>${html(label)}</option>`;
+    const pick = (field, label, all, rows) => `<select class="sigma-filter-select${field === 'country' ? ' country-select' : ''}" data-ri-filter="${field}" aria-label="${esc(label)}">${field === 'country' ? COUNTRY_SELECT : ''}${option('', all, view().filters[field])}${rows.map(r => option(r.value, r.count === undefined ? r.label : `${r.label} (${number(r.count)})`, view().filters[field], field === 'country' ? countryOption : esc)).join('')}</select>`;
     const search = (placeholder) => `<div class="sigma-search-wrap">${icon('search')}<input type="text" class="sigma-search-input" data-ri-filter="q" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" value="${esc(view().filters.q || '')}"></div>`;
     const plain = values => values.map(v => ({ value: v, label: v }));
     const clear = () => Object.keys(view().filters).length ? button('Clear filters', 'close', 'data-ri-clear') : '';
@@ -262,7 +262,7 @@
         const missing = data.sources.find(s => s.provider === 'Ransomware.live')?.missing_key;
         return `<p class="hd-muted ri-note">Country is known for ${number(c.country)} of ${number(c.total)} claims (${share(c.country, c.total)}) and sector for ${number(c.sector)} (${share(c.sector, c.total)}). RansomLook does not publish either.${missing ? ` ${button('Add a Ransomware.live key', 'settings', 'data-ri-keys')}` : ''}</p>`;
     }
-    const victimRow = v => `<button type="button" class="ti-row" data-ri-victim="${esc(v.id)}"><span class="ti-row-main"><strong>${esc(v.name)}</strong><small>${esc([v.group, v.country, v.sector].filter(Boolean).join(', '))}</small></span><span class="ti-row-side hd-muted">${esc(day(v.reported_at))}</span></button>`;
+    const victimRow = v => `<button type="button" class="ti-row" data-ri-victim="${esc(v.id)}"><span class="ti-row-main"><strong>${esc(v.name)}</strong><small>${[esc(v.group || ''), countryHtml(v.country, v.country_code), esc(v.sector || '')].filter(Boolean).join(', ')}</small></span><span class="ti-row-side hd-muted">${esc(day(v.reported_at))}</span></button>`;
 
     function overview(d) {
         const m = d.metrics, c = d.coverage, diff = m.victims - m.previous_victims;
@@ -322,7 +322,7 @@
             kpi('Active groups observed', number(m.active_groups), `${number(m.previous_groups)} in the previous period`, 'ransom-groups'),
             kpi('Newly observed groups', number(m.new_groups), 'First claim in this period', '', 'These groups appeared in the sources for the first time. They can be older, or a new name for a known group.')])}
             <p class="hd-muted ri-note">${esc(period(d.period))} against ${esc(period({ start: d.period.previous_start, end: d.period.previous_end }))}. Dates show when a claim was published, not when the attack happened. Recent claims can still arrive late.</p>
-            <section class="sigma-panel dc-panel"><div class="ti-panel-head"><h4>Claimed victims, current and previous period</h4><div class="ti-switch ri-units" id="ri-units"></div></div>${chartBox('ri-timeline', 'dc-tall')}</section>
+            <section class="sigma-panel dc-panel"><div class="ti-panel-head"><h4>Claimed victims, current and previous period</h4><div class="mantis-tabs ti-switch ri-units" id="ri-units"></div></div>${chartBox('ri-timeline', 'dc-tall')}</section>
             <div class="ri-three">${panel('Most active groups', chartBox('ri-top'), { tab: 'ransom-groups' })}${panel('Largest increases', movers(d.increases, 'No group published more claims.'))}${panel('Largest decreases', movers(d.decreases, 'No group published fewer claims.'))}</div>
             <div class="ri-two">${panel('Affected countries', d.countries.length ? rank(d.countries, { name: countryName, attrs: r => `data-ri-victims='${esc(JSON.stringify({ country: r.country_code || r.name }))}'`, denominator: d.coverage.country }) : none('No claim in this period names a country.'), { tab: 'ransom-regions', all: 'Regions & Countries', note: `Known for ${share(d.coverage.country, d.coverage.total)} of claims` })}
                 ${panel('Affected sectors', d.sectors.length ? rank(d.sectors, { name: s => `<span>${esc(s.name)}</span>`, denominator: d.coverage.sector }) : none('No claim in this period names a sector.'), { note: `Known for ${share(d.coverage.sector, d.coverage.total)} of claims` })}</div>
@@ -345,7 +345,7 @@
     function regions(d) {
         const c = d.coverage, top = d.countries[0], s = d.selected;
         $('ri-content').innerHTML = `${kpis([kpi('Affected countries', number(d.countries.length), 'Named in at least one claim'), kpi('Affected regions', number(d.regions.length), 'With at least one claim'),
-            kpi('Most affected country', top ? `<span class="ri-top-country">${flag(top.country_code)}${esc(top.name)}</span>` : '–', top ? `${plural(top.count, 'claim')}, ${share(top.count, c.country)} of located claims` : 'No country known'),
+            kpi('Most affected country', top ? `<span class="ri-top-country">${countryHtml(top.name, top.country_code)}</span>` : '–', top ? `${plural(top.count, 'claim')}, ${share(top.count, c.country)} of located claims` : 'No country known'),
             kpi('Geographic coverage', share(c.country, c.total), `${number(c.country)} of ${number(c.total)} claims`, '', 'Claims with a known country, divided by all claims in the period. The others are unknown, not zero.')])}
             <p class="hd-muted ri-note">${esc(period(d.period))}. Percentages use the ${number(c.country)} claims with a known country. ${CLAIM}</p>
             <section class="sigma-panel dc-panel"><div class="ti-panel-head"><h4>Claimed victims by country</h4>${d.countries.some(r => /^[A-Z]{2}$/.test(r.country_code || '')) && window.MantisStudio ? button('Create Map Chart', 'map', 'data-ri-map') : ''}</div><div id="ri-map"></div></section>
@@ -395,7 +395,7 @@
     }
     function selection(s) {
         const filters = s.country ? { country: s.country_code || s.country } : { region: s.region };
-        return `<section class="sigma-panel ri-selection"><div class="ti-panel-head"><h4>${flag(s.country_code)} ${esc(s.country || s.region)}</h4><div class="hd-action-row">${button('View All Victims', 'domain', `data-ri-victims='${esc(JSON.stringify(filters))}'`)}${button('Clear selection', 'close', 'data-ri-region=""')}</div></div>
+        return `<section class="sigma-panel ri-selection"><div class="ti-panel-head"><h4>${s.country ? countryHtml(s.country, s.country_code) : esc(s.region)}</h4><div class="hd-action-row">${button('View All Victims', 'domain', `data-ri-victims='${esc(JSON.stringify(filters))}'`)}${button('Clear selection', 'close', 'data-ri-region=""')}</div></div>
             <p class="hd-muted ri-note">${plural(s.total, 'claim')}, ${share(s.share, 1)} of located claims. Sector is known for ${number(s.coverage.sector)}, evidence for ${number(s.coverage.evidence)}.</p>
             <div class="ri-three"><div><h5>Most active groups</h5>${rank(s.groups, { name: g => `<span>${esc(g.name)}</span>`, attrs: g => `data-ri-group="${esc(g.key)}"`, denominator: s.total })}</div><div><h5>Most affected sectors</h5>${s.sectors.length ? rank(s.sectors, { name: x => `<span>${esc(x.name)}</span>`, denominator: s.coverage.sector }) : none('No sector is known.')}</div>
                 <div><h5>Recent victims</h5>${s.recent.map(victimRow).join('') || none('No claims in this period.')}</div></div></section>`;
@@ -405,7 +405,7 @@
     function notes(d) {
         toolbar(d.facets);
         $('ri-content').innerHTML = `<p class="hd-muted ri-note">${plural(d.total, 'different note')}. ${d.copies ? `${plural(d.copies, 'identical copy', 'identical copies')} from other sources ${d.copies === 1 ? 'is' : 'are'} listed once with every source.` : ''}</p>${d.notes.length ? table([['Filename', 'name', '', 'asc'], ['Ransomware Group', 'group', '', 'asc'], ['Content Preview'], ['Source', 'source', '', 'asc'], ['Date Added', 'date'], ['Actions']], d.notes.map(n => {
-            const id = esc(n.id), more = menuItem('Copy content', 'content_copy', `data-ri-download="copy:${id}"`) + menuItem('Download as text', 'download', `data-ri-download="file:${id}"`) + (n.is_custom ? menuItem('Edit', 'edit', `data-ri-edit="${id}"`) + `<button type="button" class="danger" data-ri-delete="${id}" data-ri-name="${esc(n.filename)}">${icon('delete')} Delete</button>` : '');
+            const id = esc(n.id), more = menuItem('Copy content', 'content_copy', `data-ri-download="copy:${id}"`) + menuItem('Download as text', 'download', `data-ri-download="file:${id}"`) + (editable(n) ? menuItem('Edit', 'edit', `data-ri-edit="${id}"`) + `<button type="button" class="danger" data-ri-delete="${id}" data-ri-name="${esc(n.filename)}">${icon('delete')} Delete</button>` : '');
             return `<tr><td><button type="button" class="ti-linkbtn hd-mono" data-ri-note="${id}">${esc(n.filename)}</button></td><td>${noteGroups(n)}</td><td><p class="vi-summary ri-preview">${n.preview ? esc(n.preview) : 'No text available'}</p></td><td>${esc(n.sources.join(', '))}</td>
                 <td>${n.date ? `<span class="ri-date" title="${esc(n.date_kind)}">${esc(day(n.date))}</span>` : muted('Not published')}</td>${actions(button('Inspect', 'visibility', `data-ri-note="${id}"`), more)}</tr>`;
         }), 'ri-notes') : nothing('ransom notes')}`;
@@ -415,7 +415,7 @@
     const short = a => a.length > 24 ? `${a.slice(0, 12)}…${a.slice(-10)}` : a;
     function wallets(d) {
         toolbar(d.facets);
-        $('ri-content').innerHTML = `<p class="hd-muted ri-note">${number(d.total)} wallets that public sources associate with ransomware groups. An association does not prove who controls a wallet.</p>${d.wallets.length ? table([['Cryptocurrency', 'currency', '', 'asc'], ['Wallet Address'], ['Ransomware Group', 'group', '', 'asc'], ['Transactions', 'transactions', 'hd-num'], ['Last Activity', 'last'], ['Source', 'source', '', 'asc'], ['Actions']], d.wallets.map(w => `<tr>
+        $('ri-content').innerHTML = `<p class="hd-muted ri-note">${plural(d.total, 'wallet')} that public sources associate with ransomware groups. An association does not prove who controls a wallet.</p>${d.wallets.length ? table([['Cryptocurrency', 'currency', '', 'asc'], ['Wallet Address'], ['Ransomware Group', 'group', '', 'asc'], ['Transactions', 'transactions', 'hd-num'], ['Last Activity', 'last'], ['Source', 'source', '', 'asc'], ['Actions']], d.wallets.map(w => `<tr>
             <td><span class="ri-country">${coin(w)}${esc(w.currency)}</span></td><td><span class="ri-address"><code title="${esc(w.address)}">${esc(short(w.address))}</code><button type="button" class="sgm-icon-btn" data-ri-copy="${esc(w.address)}" title="Copy address" aria-label="Copy address">${icon('content_copy')}</button></span></td>
             <td>${noteGroups(w)}</td><td class="hd-num">${w.transactions === null ? muted('Unavailable') : number(w.transactions)}</td><td><span class="ri-date">${w.last_transaction ? esc(day(w.last_transaction)) : muted(w.transactions === 0 ? 'No transactions' : 'Unknown')}</span></td><td>${esc(w.sources.join(', '))}</td>
             ${actions(button('Inspect', 'visibility', `data-ri-wallet="${esc(w.id)}"`), menuItem('Copy address', 'content_copy', `data-ri-copy="${esc(w.address)}"`) + (safeUrl(w.explorer) ? `<a href="${esc(w.explorer)}" target="_blank" rel="noopener noreferrer">${icon('open_in_new')} Open blockchain explorer</a>` : ''))}</tr>`)) : nothing('wallets')}`;
@@ -494,12 +494,15 @@
     }).then(modal => modal?.querySelector('[data-ri-notes]')?.addEventListener('click', event => { event.stopPropagation(); open('ransom-notes', { group: event.currentTarget.dataset.riNotes }); }));
     const getProfile = group => post('group-profile', { group });
 
+    // The administrator and the author change an own note, everyone reads it.
+    const mine = n => !window.MantisAuth?.isServerMode() || n.custom?.author === window.MantisAuth.getUser()?.username;
+    const editable = n => n.is_custom && (mine(n) || window.MantisAuth.isAdmin());
     const noteCache = new Map();
     const getNote = async id => { if (!noteCache.has(id)) { const d = await post('ransom-notes', { id }); if (d.note.is_custom) return d; noteCache.set(id, d); } return noteCache.get(id); };
     const inspectNote = id => loadDialog('Ransom note', () => getNote(id), ({ note: n, variants }) => {
         const c = n.custom || {}, own = Object.entries({ family: 'Family', contact_email: 'Contact email', contact_onion: 'Negotiation site', contact_matrix: 'Other contact', ransom_amount: 'Demand', crypto_wallet: 'Wallet', analyst_notes: 'Your notes' }).map(([k, label]) => [label, c[k] ? esc(c[k]) : '']);
         toCase = () => ({ kind: 'reference', title: `Ransom note ${n.filename}`, source: (n.sources || []).join(', ') || 'Ransomware Intelligence', record_id: String(n.id), url: (n.references || []).map(r => r.url).find(safeUrl) || '', published_at: n.date || '', snapshot: snapshot({ evidence_type: 'ransom_note', filename: n.filename, groups: (n.groups || []).map(g => g.name), sha256: n.sha256, size: n.size, sources: n.sources || [], verification: 'Source-archived ransom note metadata' }) });
-        return { heading: n.filename, tag: badge('neutral', n.is_custom ? 'Added by you' : n.sources.join(', ')), footer: `${button('Add to Case', 'add', 'data-ri-case')}${n.is_custom ? button('Edit', 'edit', `data-ri-edit="${esc(n.id)}"`) : ''}${button('Copy', 'content_copy', `data-ri-download="copy:${esc(n.id)}"`)}${button('Download as text', 'download', `data-ri-download="file:${esc(n.id)}"`)}`, body: `
+        return { heading: n.filename, tag: badge('neutral', n.is_custom ? (mine(n) ? 'Added by you' : `Added by ${n.custom?.author}`) : n.sources.join(', ')), footer: `${button('Add to Case', 'add', 'data-ri-case')}${editable(n) ? button('Edit', 'edit', `data-ri-edit="${esc(n.id)}"`) : ''}${button('Copy', 'content_copy', `data-ri-download="copy:${esc(n.id)}"`)}${button('Download as text', 'download', `data-ri-download="file:${esc(n.id)}"`)}`, body: `
             ${facts([['Ransomware group', noteGroups(n)], ['Other filenames', esc(n.filenames.slice(1).join(', '))], [n.date_kind || 'Date', n.date ? esc(stamp(n.date)) : muted('Not published by the source')], ['Size', `${number(n.size)} bytes`], ['SHA-256 of the text', n.sha256 ? `<span class="hd-mono">${esc(n.sha256)}</span>` : ''], ...own])}
             <div class="ti-list-head"><h4>Content</h4><label class="ri-wrap"><input type="checkbox" id="ri-wrap" checked> Wrap lines</label></div>
             ${n.content ? `<pre class="ri-note-text wrap" id="ri-note-text" tabindex="0">${esc(n.content)}</pre>` : none('The source did not publish the text.')}

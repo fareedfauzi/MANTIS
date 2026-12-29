@@ -24,12 +24,12 @@ def _app_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _wait_and_open_browser(port: int, timeout_s: float = 30.0) -> None:
-    url = f"http://127.0.0.1:{port}"
+def _wait_and_open_browser(host: str, port: int, timeout_s: float = 30.0) -> None:
+    url = f"http://{host}:{port}"
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            with socket.create_connection((host, port), timeout=0.5):
                 webbrowser.open(url)
                 return
         except OSError:
@@ -54,10 +54,35 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     mode_group.add_argument("-s", "--server", action="store_true", help="Run in Team Server mode")
     mode_group.add_argument("-w", "--workstation", action="store_true", help="Run in Workstation mode (default)")
     parser.add_argument("--setup", "--reconfigure", dest="reconfigure", action="store_true", help="Prompt for deployment mode")
-    parser.add_argument("--host", default=os.environ.get("MANTIS_HOST", "0.0.0.0"), help="Bind host (default: 0.0.0.0)")
+    parser.add_argument("--host", default=None, help="Bind host (default: MANTIS_HOST, else 127.0.0.1 for Workstation and 0.0.0.0 for Team Server)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("MANTIS_PORT", "9999")), help="Bind port (default: 9999)")
     parser.add_argument("--no-browser", action="store_true", help="Do not open the browser automatically")
     return parser.parse_args(argv)
+
+
+def _run_as_python(argv: list[str]) -> bool:
+    """Similarity, Static Triage and the parser check start sys.executable in a process of its own, so that a damaged file cannot stop MANTIS.
+    In the package that is this program, so it runs the module, script or code as Python would."""
+    rest = [a for a in argv]
+    while rest and rest[0] in ("-I", "-S"):
+        rest.pop(0)
+    if len(rest) < 2 and not (rest and rest[0].lower().endswith(".py")):
+        return False
+    import runpy
+    if rest[0] == "-c":
+        sys.argv = ["-c", *rest[2:]]
+        exec(compile(rest[1], "<string>", "exec"), {"__name__": "__main__"})
+    elif rest[0] == "-m":
+        sys.path[:0] = [os.getcwd(), *filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep))]
+        sys.argv = rest[1:]
+        runpy.run_module(rest[1], run_name="__main__", alter_sys=True)
+    elif rest[0].lower().endswith(".py"):
+        sys.path.insert(0, str(Path(rest[0]).resolve().parent))
+        sys.argv = rest
+        runpy.run_path(rest[0], run_name="__main__")
+    else:
+        return False
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -100,16 +125,20 @@ def main(argv: list[str] | None = None) -> int:
                 has_env_mode = False
         mode = deployment_config.get_deployment_mode() if has_env_mode else deployment_config.set_deployment_mode("workstation")
 
+    host = args.host or deployment_config.get_bind_host(mode)
+    os.environ["MANTIS_HOST"], os.environ["MANTIS_PORT"] = host, str(args.port)
+    open_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+
     print(f"[MANTIS] Root: {root}")
     print(f"[MANTIS] Frontend: {frontend_dir}")
     print(f"[MANTIS] Active Deployment Mode: [{mode}]")
 
     if mode == "server":
-        print(f"[MANTIS] Running in TEAM SERVER mode: http://{args.host}:{args.port}")
+        print(f"[MANTIS] Running in TEAM SERVER mode: http://{open_host}:{args.port}")
     else:
-        print(f"[MANTIS] Workstation URL: http://127.0.0.1:{args.port}")
+        print(f"[MANTIS] Workstation URL: http://{open_host}:{args.port}")
         if not args.no_browser:
-            threading.Thread(target=_wait_and_open_browser, args=(args.port,), daemon=True).start()
+            threading.Thread(target=_wait_and_open_browser, args=(open_host, args.port), daemon=True).start()
 
     print("[MANTIS] Press Ctrl+C to stop the server...")
 
@@ -118,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
 
     uvicorn.run(
         mantis_main.app,
-        host=args.host,
+        host=host,
         port=args.port,
         log_level="info",
     )
@@ -126,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if getattr(sys, "frozen", False) and _run_as_python(sys.argv[1:]):
+        raise SystemExit(0)
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:

@@ -21,10 +21,11 @@
     };
 
     const studioRegistry = new Map(); // toolType -> { getTitle, getPayload, applyDocument, localStorageKey, activeDocId, lastUpdatedAt, dirty, isSaving, pendingResave, suppressAutosave, statusEl, autosaveTimer }
-    const DRAFT_USER_MARKER = '::user::';
+    const DRAFT_USER_MARKER = '::user::', OPEN_MARKER = '::open';
+    const TITLE_INPUTS = { diagram: 'dd-diagram-title-input', flowchart: 'fc-diagram-title-input', mindmap: 'mm-title-input', mapchart: 'map-title-input', mermaid: 'mmd-title-input', chart: 'cc-title', markdown: 'md-title-input' };
 
     function getAuthScope() {
-        const isServer = typeof window.isServerMode === 'function' ? Boolean(window.isServerMode()) : false;
+        const isServer = Boolean(window.isServerMode?.() || window.MantisAuth?.isServerMode?.());
         const user = window.MantisAuth && typeof window.MantisAuth.getUser === 'function'
             ? window.MantisAuth.getUser()
             : null;
@@ -74,14 +75,54 @@
     function clearUserDrafts(usernameOverride) {
         try {
             const targetUser = usernameOverride || getAuthScope().username;
-            const suffix = targetUser ? `${DRAFT_USER_MARKER}${targetUser}` : DRAFT_USER_MARKER;
+            const suffix = targetUser ? `${DRAFT_USER_MARKER}${targetUser}` : DRAFT_USER_MARKER, ofUser = (k) => (targetUser ? k.endsWith(suffix) || k.endsWith(suffix + OPEN_MARKER) : k.includes(suffix));
             const toDelete = [];
             for (let i = 0; i < localStorage.length; i++) {
                 const k = localStorage.key(i);
-                if (k && k.includes(suffix)) toDelete.push(k);
+                if (k && ofUser(k)) toDelete.push(k);
             }
             toDelete.forEach((k) => localStorage.removeItem(k));
         } catch (_) { /* ignore */ }
+    }
+
+    /** Remembers beside the draft which saved document is open, so a reload does not turn it into a second document. */
+    function rememberOpen(entry) {
+        const key = getScopedDraftKey(entry.localStorageKey);
+        if (!key) return;
+        try {
+            if (entry.activeDocId) localStorage.setItem(key + OPEN_MARKER, JSON.stringify({ id: entry.activeDocId, updated_at: entry.lastUpdatedAt, dirty: entry.dirty, title: entry.getTitle?.() }));
+            else localStorage.removeItem(key + OPEN_MARKER);
+        } catch (_) { /* the draft itself is kept */ }
+    }
+
+    async function reopenLast(entry) {
+        const key = getScopedDraftKey(entry.localStorageKey);
+        let last = null;
+        try { last = JSON.parse(localStorage.getItem((key || '') + OPEN_MARKER) || 'null'); } catch (_) { /* no document */ }
+        if (!key || !last?.id) return;
+        if (last.dirty) { // the draft is newer than the saved document
+            if (last.title !== entry.getTitle?.()) return;
+            entry.activeDocId = last.id;
+            entry.lastUpdatedAt = last.updated_at;
+            scheduleAutosave(entry.toolType);
+            return;
+        }
+        try {
+            const doc = await api.get(last.id);
+            if (!entry.activeDocId && !entry.dirty) applyLoadedDocument(entry, doc);
+        } catch (_) { /* deleted or not reachable: the draft stays */ }
+    }
+
+    /** Shows a new name in the studio without marking the document as changed. */
+    function showTitle(entry, title) {
+        const input = document.getElementById(TITLE_INPUTS[entry.toolType]);
+        if (!input) return;
+        const before = entry.suppressAutosave;
+        entry.suppressAutosave = true;
+        input.value = title;
+        for (const type of ['input', 'change']) input.dispatchEvent(new Event(type, { bubbles: true }));
+        entry.suppressAutosave = before;
+        if (entry.localStorageKey) writeLocalDraft(entry.localStorageKey, entry.getPayload());
     }
 
     function esc(v) {
@@ -284,13 +325,16 @@
                 if (entry.lastUpdatedAt) {
                     body.expected_updated_at = entry.lastUpdatedAt;
                 }
-                savedDoc = await api.update(entry.activeDocId, body);
+                const id = entry.activeDocId;
+                savedDoc = await api.update(id, body);
+                if (entry.activeDocId !== id) return true; // another document was opened meanwhile
             } else {
                 savedDoc = await api.create({ tool_type: entry.toolType, title, payload: revision });
                 entry.activeDocId = savedDoc.id;
             }
             entry.lastUpdatedAt = savedDoc.updated_at || entry.lastUpdatedAt;
             entry.dirty = false;
+            rememberOpen(entry);
             updateStatusBadge(entry, 'Saved', 'saved');
             if (!isAutosave) {
                 notify(`Saved "${title}" to workspace`);
@@ -304,6 +348,7 @@
             } else if (err && err.status === 404) {
                 entry.activeDocId = null;
                 entry.lastUpdatedAt = null;
+                rememberOpen(entry);
                 updateStatusBadge(entry, 'Local draft', 'error', 'Server document was deleted. Click Save to create a new copy.');
                 notify('Server document was removed; your local draft is preserved. Click Save to recreate.', 'error');
             } else {
@@ -328,6 +373,7 @@
         entry.dirty = true;
         if (entry.localStorageKey && entry.getPayload) {
             writeLocalDraft(entry.localStorageKey, entry.getPayload());
+            rememberOpen(entry);
         }
         updateStatusBadge(
             entry,
@@ -363,6 +409,8 @@
         } finally {
             entry.suppressAutosave = false;
         }
+        if (entry.localStorageKey && entry.getPayload) writeLocalDraft(entry.localStorageKey, entry.getPayload());
+        rememberOpen(entry);
         if (own) updateStatusBadge(entry, 'Saved', 'saved');
         else updateStatusBadge(entry, 'Shared, read only', 'saved', `Owned by ${doc.owner_id}. Save to keep your own copy.`);
     }
@@ -399,7 +447,7 @@
             dirty: false,
         };
         studioRegistry.set(toolType, entry);
-        window.MantisCanvasCore?.attachNarrowPanels(toolType);
+        window.MantisCanvasCore?.attachStudioPanels(toolType);
 
         if (container.querySelector(`[data-mviz-bar="${toolType}"]`)) {
             entry.statusEl = container.querySelector(`[data-mviz-status="${toolType}"]`);
@@ -411,17 +459,18 @@
         bar.dataset.mvizBar = toolType;
         bar.innerHTML = `
             <span class="mviz-status-pill is-saved" data-mviz-status="${esc(toolType)}" title="Document persistence status">Local draft</span>
-            <button type="button" class="mviz-ws-btn" data-mviz-save="${esc(toolType)}" title="Save current document to MANTIS Workspace">
+            <button type="button" class="mviz-ws-btn" data-mviz-save="${esc(toolType)}" title="Save to MANTIS Workspace (Ctrl+S)" aria-label="Save to Workspace">
                 <span class="material-symbols-outlined ms-sm" aria-hidden="true">save</span>
                 <span>Save</span>
             </button>
-            <button type="button" class="mviz-ws-btn" data-mviz-open-drawer="${esc(toolType)}" title="Open Workspace documents, migrate local drafts, or link to a Case">
+            <button type="button" class="mviz-ws-btn" data-mviz-open-drawer="${esc(toolType)}" title="Open saved documents, migrate local drafts, or link to a case" aria-label="Open Workspace">
                 <span class="material-symbols-outlined ms-sm" aria-hidden="true">folder_managed</span>
                 <span>Workspace</span>
             </button>
         `;
         container.insertBefore(bar, container.firstChild);
         entry.statusEl = bar.querySelector(`[data-mviz-status="${toolType}"]`);
+        window.MantisCanvasCore?.attachFocusButton(container);
 
         bar.querySelector(`[data-mviz-save="${toolType}"]`).addEventListener('click', () => {
             clearTimeout(entry.autosaveTimer);
@@ -439,7 +488,46 @@
             openWorkspaceDrawer(entry);
         });
 
+        reopenLast(entry);
         return entry;
+    }
+
+    const saveNow = (toolType) => {
+        const entry = studioRegistry.get(toolType);
+        clearTimeout(entry?.autosaveTimer);
+        return saveEntryNow(entry);
+    };
+
+    // Ctrl+S saves the open studio to the Workspace, wherever the cursor is.
+    window.addEventListener('keydown', (ev) => {
+        if (!(ev.ctrlKey || ev.metaKey) || ev.shiftKey || ev.altKey || ev.key.toLowerCase() !== 's') return;
+        const open = [...studioRegistry.values()].find((entry) => entry.statusEl?.getClientRects().length);
+        if (!open) return;
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (!ev.repeat) saveNow(open.toolType);
+    }, true);
+
+    /**
+     * Call before a template, blank canvas or project file replaces what is on screen: the saved
+     * document is brought up to date and closed, so autosave cannot write the new content over it.
+     */
+    function startNewDocument(toolType) {
+        const entry = studioRegistry.get(toolType);
+        if (!entry?.activeDocId) return;
+        clearTimeout(entry.autosaveTimer);
+        if (entry.dirty) {
+            const id = entry.activeDocId;
+            const title = entry.getTitle();
+            const body = { title, ...(entry.lastUpdatedAt && { expected_updated_at: entry.lastUpdatedAt }) };
+            payloadWithFigure(entry, entry.getPayload())
+                .then((payload) => api.update(id, { ...body, payload }))
+                .catch((err) => notify(`The last changes to "${title}" could not be saved: ${err.message}`, 'error'));
+        }
+        entry.activeDocId = null;
+        entry.lastUpdatedAt = null;
+        entry.dirty = false;
+        rememberOpen(entry);
     }
 
     async function openWorkspaceDrawer(opts) {
@@ -492,7 +580,14 @@
         `;
         document.body.appendChild(modal);
 
-        const close = () => modal.remove();
+        const back = document.activeElement;
+        const release = window.MantisUtils.keepFocus(modal, () => close());
+        const close = () => {
+            release();
+            modal.remove();
+            if (back?.isConnected) back.focus();
+        };
+        modal.querySelector('#mviz-close').focus();
         modal.querySelector('#mviz-close').addEventListener('click', close);
         modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
 
@@ -541,9 +636,12 @@
                     payload: await payloadWithFigure(entry, getPayload ? getPayload() : {}),
                     case_id: caseVal ? Number(caseVal) : null,
                 });
+                clearTimeout(entry.autosaveTimer);
                 entry.activeDocId = created.id;
                 entry.lastUpdatedAt = created.updated_at || null;
                 entry.dirty = false;
+                showTitle(entry, created.title);
+                rememberOpen(entry);
                 updateStatusBadge(entry, 'Saved', 'saved');
                 notify('Saved to workspace');
                 refreshList();
@@ -565,6 +663,8 @@
                 entry.activeDocId = created.id;
                 entry.lastUpdatedAt = created.updated_at || null;
                 entry.dirty = false;
+                showTitle(entry, created.title);
+                rememberOpen(entry);
                 updateStatusBadge(entry, 'Migrated', 'saved');
                 notify('Local draft migrated to workspace (local copy preserved)');
                 refreshList();
@@ -616,7 +716,12 @@
                 const next = window.prompt('Rename document:', renBtn.dataset.mvizTitle || '');
                 if (next && next.trim()) {
                     try {
-                        await api.update(renBtn.dataset.mvizRename, { title: next.trim() });
+                        const doc = await api.update(renBtn.dataset.mvizRename, { title: next.trim() });
+                        if (entry.activeDocId === doc.id) {
+                            entry.lastUpdatedAt = doc.updated_at;
+                            showTitle(entry, doc.title);
+                            rememberOpen(entry);
+                        }
                         refreshList();
                     } catch (err) {
                         notify('Rename failed: ' + err.message, 'error');
@@ -648,6 +753,7 @@
                         clearTimeout(entry.autosaveTimer);
                         entry.activeDocId = null;
                         entry.lastUpdatedAt = null;
+                        rememberOpen(entry);
                         updateStatusBadge(entry, 'Local draft', 'dirty');
                     }
                     notify('Document deleted');
@@ -687,7 +793,31 @@
         return doc;
     }
 
+    /** Opens a studio when the account is known: the drafts belong to an account, and a studio reads its draft only once. */
+    let waiting = '';
+    function open(name) {
+        if (window.MantisAuth?.getUser()) return void window[name]?.();
+        if (!waiting) document.addEventListener('mantis:user-ready', () => { const next = waiting; waiting = ''; window[next]?.(); }, { once: true });
+        waiting = name;
+    }
+    // The canvas of the person before must not reach the next one.
+    document.addEventListener('mantis:user-changed', () => {
+        if (!studioRegistry.size) return;
+        studioRegistry.forEach((entry) => { clearTimeout(entry.autosaveTimer); entry.suppressAutosave = true; entry.localStorageKey = null; });
+        window.location.reload();
+    });
+
+    /** Text of an opened file, or null with a message when it holds no readable text. The open document stays. */
+    function fileText(value) {
+        const text = String(value || '');
+        if (text.trim() && !text.includes('\0')) return text;
+        notify('This file holds no readable text. The open document was not changed.', 'error');
+        return null;
+    }
+
     window.MantisStudio = {
+        fileText,
+        open,
         esc,
         safeColor,
         slugTitle,
@@ -699,6 +829,8 @@
         attachWorkspaceControls,
         scheduleAutosave,
         saveEntryNow,
+        saveNow,
+        startNewDocument,
         openWorkspaceDrawer,
         openDocumentInStudio,
         openWithGeneratedDocument,

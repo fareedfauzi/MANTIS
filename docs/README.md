@@ -1,64 +1,97 @@
-# MANTIS Documentation
+# MANTIS documentation
 
-MANTIS is a self-hosted threat-intelligence workbench. The web UI is one page with a sidebar of workbenches; the backend is a FastAPI service that queries intelligence providers, runs local engines (YARA, Similarity, Binary Lab, Infrastructure Hunt) and hosts the MANTIS AI case tools.
+Start with [Installation](getting-started/installation.md), then pick the guide for the feature you want to use.
 
-Start with the guide that matches your task. Each feature guide has the same layout: what it is, the screens, a step-by-step tutorial, and troubleshooting.
+## Getting started
 
-## Start here
+- [Installation](getting-started/installation.md): requirements, first start, updates and backups
+- [Configuration](getting-started/configuration.md): API keys, settings and environment variables
+- [First steps](getting-started/first-steps.md): the interface and a first lookup
 
-| Guide | Read it when |
-| --- | --- |
-| [Getting Started](getting-started.md) | You are installing MANTIS, choosing a deployment mode, or setting up API keys and admin access. |
-| [Interface Tour](interface-tour.md) | You want the map of every sidebar group and tab. |
+## Deployment
 
-## Investigation
+- [Workstation](deployment/workstation.md): one analyst, one computer
+- [Team Server](deployment/team-server.md): several analysts on a shared server
 
-| Guide | Sidebar group | Covers |
-| --- | --- | --- |
-| [IOC Search](ioc-search.md) | IOC Intelligence | Hash, domain, IP, URL, keyword lookups; source selection; pivots; history; data feeds. |
-| [Kaspersky TIP](kaspersky-tip.md) | IOC Intelligence | Lookups, quota, license questions and a table of all ten APIs. |
-| [IOC Search Providers](ioc-providers.md) | IOC Intelligence | Provider coverage, reputation feed list and limits. |
-| [IOC Search closure](ioc-search-closure.md) | IOC Intelligence | Refinement completed, live validation outstanding. State of all 55 sources, corrected findings, permissions and remaining limitations. |
-| [Offensive AI Intelligence](offensive-ai-intelligence.md) | IOC and infrastructure intelligence | Keyless framework infrastructure, curated incidents, snapshots, case evidence, and AI retrieval. |
-| [MANTIS AI](mantis-ai.md) | Panel (all pages) | Chat, pivot recommendations, agent runs, case sync, attribution, reports, AI workspace export. |
-| [Infrastructure Hunting](infrastructure-hunting.md) | IOC Intelligence | Seed fingerprinting, C2 playbooks, multi-engine searches, relationship evidence, saved hunts, OpenDir Hunt with Evidence Collection. |
-| [Threat Intelligence](threat-intelligence.md) | Threat Intelligence | Today's Intelligence, CTI Articles, Ransomware Monitor, Intel Reports, PoC Index, OSV. |
-| [Threat Knowledge](threat-knowledge.md) | Threat Knowledge | Threat Actors, Malware & Tools, Hunting Library. |
-| [Sigma Rules](sigma-rules.md) | Threat Knowledge | Rules Explorer, Stats, Emerging Threats, MITRE ATT&CK, Convert, Manager. |
-| [YARA](yara.md) | Threat Knowledge | Rule Explorer, Sample Scanner, Rule Workbench. |
-| [Similarity](similarity.md) | Threat Knowledge | Families, reference samples, multi-format extraction, comparison and score bands. |
+## Workflows
 
-## Monitoring and collection
+- [Investigation workflows](workflows/investigation.md): an indicator, infrastructure, a research topic, an organization and a report
+- [Malware and detection workflows](workflows/malware-and-detection.md): analyzing a sample, comparing samples, writing detections, agentic analysis
 
-| Guide | Sidebar group | Covers |
-| --- | --- | --- |
-| [Exposure Management](exposure-management.md) | Investigation | Organization profiles, assets, imported assessment results, CVE applicability, findings and relevant threats. |
-| [Monitoring](monitoring.md) | Monitor | X Monitor, Breach Monitoring, Stealer Intelligence. |
-| [Telegram Toolkit](telegram-toolkit.md) | Telegram Toolkit | Account login, channel monitoring, targets, bots, message dumps, Discord C2 dump. |
-| [Sample Downloader](vt_bulk_downloader.md) | Sample Downloader | Check hashes and download samples from VirusTotal or MalwareBazaar. |
+## Feature guides
 
-## Reverse engineering and drawing
+**Investigation**
 
-| Guide | Sidebar group | Covers |
-| --- | --- | --- |
-| [AI Binary Analysis Lab](ai_binary_lab.md) | Reverse Engineering | IDA/Ghidra analysis, .NET and Go support, renaming, AI workspace, reports. |
-| [Malware Repository](threat-knowledge.md#malware-repository) | Reverse Engineering | Local sample store, staging and downloads. |
-| [Drawing Tools](drawing-tools.md) | Drawer and Viewer | Diagrams, flowcharts, mind maps, maps, charts, Mermaid, Markdown. |
+- [IOC Search](features/ioc-search.md) and lookup history
+- [Infra Search](features/infra-search.md) and Infra History
+- [OpenDir Hunt](features/opendir-hunt.md) and Evidence Collection
+- [C2 & Tool Exposure](features/c2-and-tool-exposure.md) and Reference Queries
+- [Data Feeds](features/data-feeds.md)
+- [Case Manager](features/case-manager.md), IOC Registry and reports
+- [Exposure Management](features/exposure-management.md)
 
-## Reference
+**Threat Intelligence**
 
-| Guide | Covers |
-| --- | --- |
-| [API Reference](api-reference.md) | Endpoint families and what each does. |
-| [Data and Storage](data-and-storage.md) | Where MANTIS writes databases, caches, reports and uploads. |
+- [Today's Intelligence](features/todays-intelligence.md)
+- [Ransomware Intelligence](features/ransomware-intelligence.md)
+- [CTI Articles](features/cti-articles.md) and Structured Intelligence
+- [Country Threat Landscape](features/country-threat-landscape.md) and industries
+- [Vulnerability Intel](features/vulnerability-intelligence.md)
+- [AOF Intelligence](features/aof-intelligence.md)
+- [Malicious Packages](features/malicious-packages.md)
+- [Knowledge Base](features/knowledge-base.md): Threat Actors, Malware & Tools
 
-## Conventions used in these guides
+**Threat Monitoring**
 
-- **Bold labels** are buttons or tabs as they appear in the UI.
-- `code` is a field name, endpoint, file or environment variable.
-- Examples use documentation indicators (RFC 5737 IPs, `example.com`). Replace them with your own.
-- Several features call external services. Check the provider key status in **Settings -> API Keys** before a run.
+- [Telegram](features/telegram-monitoring.md)
+- [X Monitoring](features/x-monitoring.md)
+- [Breach Monitoring](features/breach-monitoring.md)
 
-## Safety
+**Malware Lab**
 
-MANTIS is built for passive, read-only collection. Some features still contact third parties: provider APIs, Telegram, URLScan, and AI providers. The Binary Lab and Similarity tools analyse files statically and do not execute submitted samples, but uploaded files stay on the server until you delete them. Handle live malware in an isolated environment.
+- [Malware Analysis](features/malware-analysis.md)
+- [Reverse Engineering Utilities](features/reverse-engineering.md)
+- [Malware Repository](features/malware-repository.md)
+- [Sample Downloader](features/sample-downloader.md)
+- [Malware Similarity](features/malware-similarity.md)
+
+**Hunting & Detection**
+
+- [Threat Hunting Library](features/threat-hunting-library.md)
+- [SIGMA](features/sigma.md)
+- [YARA](features/yara.md)
+- [Stealer Intelligence](features/stealer-intelligence.md)
+
+**Specialized Tools**
+
+- [Telegram Toolkit](features/telegram-toolkit.md)
+- [Discord Intelligence](features/discord-intelligence.md)
+- [Visualization Tools](features/visualization-tools.md)
+
+**AI**
+
+- [MANTIS AI](features/mantis-ai.md)
+- [Agentic AI](features/agentic-ai.md) (experimental)
+
+## Integrations
+
+- [API providers](integrations/api-providers.md): what each provider supplies and how to set it up
+- [Enterprise Intelligence](integrations/enterprise-intelligence.md): Google Threat Intelligence, CrowdStrike, Recorded Future
+- [Provider reference](ioc-providers.md): fields, limits, feeds and data rules in detail
+- [Kaspersky TIP](kaspersky-tip.md)
+
+## Help
+
+- [Troubleshooting](troubleshooting/README.md)
+- [Known limitations](troubleshooting/known-limitations.md)
+- [Security and privacy](deployment/security-and-privacy.md)
+- [Data and storage](data-and-storage.md)
+- [Upgrading](../UPGRADE.md)
+
+## Development
+
+- [API reference](api-reference.md) and [endpoints by feature](development/api-by-feature.md)
+- [Hermes bridge](hermes_bridge/README.md): MCP server and tools for external agents
+- [Deferred security debt](security-debt.md)
+
+The screenshots in these guides show invented data, except for public datasets such as MISP Galaxy, SigmaHQ and OSV.

@@ -652,6 +652,9 @@ Use:
 - **Malicious:** Implements a clearly identified malicious operation.
 - **Suspicious:** Contains potentially relevant behaviour requiring further investigation.
 - **Core Functionality:** Supports important execution logic without being inherently malicious.
+- **Unknown:** The evidence does not decide. This is the default.
+
+One API, import or string alone never makes a function suspicious or malicious. Name the evidence for every classification. Every address must exist in the exported workspace.
 
 Do not classify standard library routines as suspicious merely because malware calls them.
 

@@ -6,7 +6,7 @@ MANTIS keeps everything local: a set of SQLite databases and folders under `back
 
 | Path | Holds |
 | --- | --- |
-| `backend/data/users.db` | Users, roles, password hashes and encrypted API keys. Answers of enterprise providers are kept in memory only. |
+| `backend/data/users.db` | Users, roles, password hashes and encrypted API keys. Answers of [enterprise providers](ioc-providers.md#enterprise-providers) are kept in memory for 10 minutes. A case can keep a reference and, after a confirmation, a short assessment. |
 | `backend/data/cti_articles.db` | CTI articles and sources. |
 | `backend/data/pocindex/` | Vulnerability data, exploit links and the malicious package index. |
 | `backend/data/infra_hunts.db` | Infra hunts. |
@@ -21,16 +21,19 @@ MANTIS keeps everything local: a set of SQLite databases and folders under `back
 | `backend/data/sample_similarity.db` | Similarity families, sample features and past comparisons. Uploaded samples are not kept. |
 | `backend/data/malware_db.db` | Malware repository index. |
 | `backend/data/ti_cases.db` | Case Manager: cases, shared indicators, evidence records, links and history. New tables are added at start, existing records are not changed. |
-| `backend/data/aem.db` | Exposure Management: profiles, assets, software, findings and the log of changes. Shows weak points of an organization, so protect it and its backups. |
+| `backend/data/aem.db` | Exposure Management: profiles, assets, software, findings, references to leaks, figures of external providers, daily figures and the log of changes. Holds no password. Shows weak points of an organization, so protect it and its backups. |
 | `backend/data/threat_hunting.db` | Threat hunting library data. |
 | `backend/data/mantis_ai.db` | MANTIS AI chat history and settings. |
 | `backend/data/mantis_ai_cases.db` | AI case records. |
 | `backend/data/yara-rules/` | YARA rule corpus. |
 | `backend/data/c2_hunting_rules/` | C2 hunting rule files. |
 | `backend/data/binary_lab/` | AI Binary Analysis Lab working files. |
+| `backend/data/hermes/` | Optional Hermes Agent connection: settings, analyses with the evidence that was sent, changed skills and `home/`, the Hermes folder of MANTIS. Hermes keeps the login of your provider there, so protect the folder and its backups. `MANTIS_HERMES_HOME` moves `home/`. |
 | `backend/data/reports/` | Generated reports. |
 | `backend/data/cti_images/` | Cached article covers and publisher logos. Safe to clear. |
-| `backend/data/state/` | Settings and lists that MANTIS writes itself, such as update intervals and removed YARA rules. |
+| `backend/data/state/` | Settings and lists that MANTIS writes itself, such as update intervals and removed YARA rules. `hibp_breaches.json` holds names, domains and dates of the public breach list of Have I Been Pwned (CC BY 4.0), without accounts. |
+| `backend/data/ransomware_snapshots/restricted/`, `backend/data/intelligence_snapshots/vulncheck_kev/` | Records read with a commercial key, in a folder for each account and key. MANTIS removes them when the key changes, when access is refused, and after 7 or 30 days without use. |
+| `backend/data/logs/` | Server log `mantis.log` with startup timings, background messages, warnings and errors. Up to 5 MiB, and three older files. Passwords, keys, tokens, cookies and the query of addresses are removed. Safe to delete while MANTIS is stopped. |
 | `backend/data/backups/` | Copies of databases made before an update changes them. See [UPGRADE.md](../UPGRADE.md). |
 | `backend/data/archive/` | Copies of databases of removed features. MANTIS does not open them. |
 | `backend/data/temp/` | Temporary files; safe to clear when no job is running. |
@@ -117,7 +120,7 @@ An earlier version of MANTIS should also open the changed database, because the 
 
 - `users.db` stores password hashes, not passwords. Restrict access to the file.
 - The Credential Stealer and Telegram stores hold personal or sensitive data. Restrict who can read them and delete sources you no longer need.
-- API keys live in **Settings -> API Keys** and in `.env`. See [Getting Started](getting-started.md#personal-key-vault).
+- API keys live in **Settings -> API Keys** and in `.env`. See [Team Server](deployment/team-server.md#api-keys-on-a-server).
 
 ## Resetting data
 

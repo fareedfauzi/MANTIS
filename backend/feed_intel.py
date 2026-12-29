@@ -72,7 +72,46 @@ def _run_feed_refresh(source_id: str, name: str, run) -> dict:
 
 
 def kaspersky_token(token: str = "") -> str:
-    return token.strip() or os.environ.get("TIP_API_KEY", "").strip()
+    """The token for the Kaspersky feeds. Everybody on a Team Server reads the same feeds, so there only the token that the administrator shares counts."""
+    import deployment_config
+    import intel_query
+    server = intel_query.provider_server_key("tip", intel_query.TIP_KEY_ENVS)
+    return server if deployment_config.is_server_mode() else token.strip() or server
+
+
+def kaspersky_locked_reason() -> str:
+    import deployment_config
+    if deployment_config.is_server_mode():
+        return "Everybody on this server reads the same Kaspersky feeds, so a personal token does not load them. An administrator can share the token of the server with MANTIS_TIP_SHARED_KEY."
+    return "Add a Kaspersky TIP token with feed access in Settings, API Keys."
+
+
+def _kaspersky_scope(token: str) -> str:
+    import auth_service
+    return auth_service.credential_scope("shared", "tip", token)
+
+
+def _kaspersky_marks() -> Dict[str, str]:
+    """Which credential loaded the records of each feed, or "denied" when Kaspersky refused the last request."""
+    import persistent_snapshot
+    return (persistent_snapshot.load("kaspersky_feeds", "access") or {}).get("data") or {}
+
+
+def _mark_kaspersky(source: str, mark: str) -> None:
+    import persistent_snapshot
+    marks = _kaspersky_marks()
+    if marks.get(source) != mark:
+        persistent_snapshot.save("kaspersky_feeds", "access", {**marks, source: mark}, daily=False)
+
+
+def kaspersky_sources(token: str = "") -> set[str]:
+    """The Kaspersky feeds whose stored records may be read. On a Team Server only what the shared token loaded; records of an earlier token stay hidden."""
+    import deployment_config
+    token = kaspersky_token(token)
+    if not token:
+        return set()
+    marks, server = _kaspersky_marks(), deployment_config.is_server_mode()
+    return {s for s in KASPERSKY_FEEDS if (marks.get(s) == _kaspersky_scope(token) if server else marks.get(s) != "denied")}
 
 
 def _kaspersky_url(endpoint: str) -> str:
@@ -91,7 +130,9 @@ BROKEN_FEEDS = {
     "dyn_threatmon_url": ("https://github.com/ThreatMon/ThreatMon-Daily-C2-Feeds", "unavailable", "ThreatMon refuses automated downloads (HTTP 403)"),
     "dyn_botvrij.eu_md5": ("https://www.botvrij.eu/data/ioclist.md5", "unavailable", "The publisher's list contains no indicators"),
     "dyn_botvrij.eu_sha1": ("https://www.botvrij.eu/data/ioclist.md5", "unavailable", "The publisher's SHA-1 list contains no indicators, and the feed directory links to the MD5 list"),
+    "threatbook_csai": ("http://threatbook.io/hubfs/Feeds/CSAI.txt", "unavailable", "ThreatBook does not document an HTTPS address for this list, and MANTIS does not load it over an unprotected connection"),
 }
+UNSAFE_FEEDS = {"threatbook_csai"}  # stay off until the publisher documents a protected address
 SCHEMA_VERSION = 3
 
 SCHEMA = """
@@ -197,7 +238,7 @@ DEFAULT_BUILTIN_SOURCES = [
     ("destroylist", "Destroylist Phishing", "https://api.destroy.tools/v1/feed/primary", 1, 0, "domain", "Phishing and malicious domain feed"),
     ("c2intel", "C2 Intel Feeds", "https://raw.githubusercontent.com/drb-ra/C2IntelFeeds/master/feeds/", 1, 0, "ip,domain", "Active Command & Control (C2) IPs and domains tracker"),
     ("threatbook_artex", "ThreatBook ARTEX", "https://threatbook.io/hubfs/Feeds/ARTEX.txt", 1, 0, "ip", "ThreatBook ARTEX high-confidence malicious and C2 IP feed"),
-    ("threatbook_csai", "ThreatBook CyberStrikeAI", "http://threatbook.io/hubfs/Feeds/CSAI.txt", 1, 0, "ip", "ThreatBook CyberStrikeAI ip:port infrastructure feed"),
+    ("threatbook_csai", "ThreatBook CyberStrikeAI", "http://threatbook.io/hubfs/Feeds/CSAI.txt", 0, 0, "ip", "ThreatBook CyberStrikeAI ip:port infrastructure feed"),
     ("offensive_agency", "offensive.agency — Exposed AI Agents", "https://www.offensive.agency/api", 1, 0, "ip,domain", "Internet-exposed offensive AI agent consoles (ARTEX, CyberStrikeAI, PentAGI, HexStrike, Hermes Agent, ...) tracked by offensive.agency, data by ONYPHE"),
     ("netapi_ip_active", "NetAPI Nightwatch — Active Attacking IPs", "https://netapi.com/api2/?method=compromised&dataset_type=ip&format=jsonl", 1, 0, "ip", "Active honeypot attacking IPs (rolling 48h, hourly, CC BY 4.0) by NetAPI Nightwatch"),
     ("netapi_ip_historical", "NetAPI Nightwatch — Historical Attacking IPs", "https://netapi.com/api2/?method=compromised&dataset_type=ip-all&format=jsonl", 1, 0, "ip", "Historical honeypot attacking IPs (up to 30 days, hourly, CC BY 4.0) by NetAPI Nightwatch"),
@@ -284,6 +325,8 @@ def init_db(path: str = "") -> str:
             "VALUES (?, ?, 'feed', ?, ?, 'ready', ?, ?, ?)",
             DEFAULT_BUILTIN_SOURCES
         )
+        conn.executemany("UPDATE feed_sources SET enabled = 0, disabled_kind = ? WHERE id = ? AND source_url = ? AND (enabled = 1 OR COALESCE(disabled_kind, '') = '')",
+                         [(BROKEN_FEEDS[fid][1], fid, BROKEN_FEEDS[fid][0]) for fid in UNSAFE_FEEDS])
         conn.executemany(
             "UPDATE feed_sources SET name = ? WHERE id = ? AND name <> ?",
             [(name, sid, name) for sid, name in BUILTIN_NAMES.items()],
@@ -1110,8 +1153,7 @@ def _rows_match_ip(conn, ip: str):
 
 def _enabled_match_sources(conn, tip_key: str = "") -> set[str]:
     enabled = {row[0] for row in conn.execute("SELECT id FROM feed_sources WHERE enabled = 1")}
-    if not kaspersky_token(tip_key):
-        enabled.difference_update(KASPERSKY_FEEDS)
+    enabled.difference_update(set(KASPERSKY_FEEDS) - kaspersky_sources(tip_key))
     import phish_feeds
     if not phish_feeds.permission()["allowed"]:
         enabled.difference_update(r["id"] for r in _openphish_rows(conn))
@@ -1307,11 +1349,12 @@ def coverage(kind: str, *, tip_key: str = "", conn=None) -> Dict[str, Any]:
     feeds = []
     import phish_feeds
     openphish = phish_feeds.permission()
+    readable = kaspersky_sources(tip_key)
     for r in rows:
         blocked = "" if openphish["allowed"] or not phish_feeds.is_openphish_url(r["source_url"]) else openphish["note"]
         fid, kinds, age = r["id"], _feed_kinds(r["id"], r["indicator_type"] or ""), _age_hours(r["last_success"])
         failed = (r["status"] or "") in {"error", "validation-failed"}
-        records = r["record_count"] or 0
+        records = 0 if fid in KASPERSKY_FEEDS and fid not in readable else r["record_count"] or 0
         if fid in SEPARATE_FEEDS:
             state = "separate"
         elif fid in KASPERSKY_FEEDS and not kaspersky_token(tip_key):
@@ -1511,8 +1554,7 @@ def refresh_threatbook_artex(force: bool = False) -> dict:
 
 
 def refresh_threatbook_csai(force: bool = False) -> dict:
-    return _refresh_threatbook_ip("threatbook_csai", "ThreatBook CyberStrikeAI",
-                                  "http://threatbook.io/hubfs/Feeds/CSAI.txt", force)
+    return {"ok": False, "status": 409, "reason": BROKEN_FEEDS["threatbook_csai"][2] + "."}  # no request, see UNSAFE_FEEDS
 
 
 def refresh_offensive_agency(force: bool = False) -> dict:
@@ -1678,7 +1720,7 @@ def refresh_kaspersky_feeds(token: str = "", force: bool = False) -> dict:
         finally:
             conn.close()
         for source, (label, endpoint, kind) in KASPERSKY_FEEDS.items():
-            if source not in enabled or (not force and not _due(source, 3600)):
+            if source not in enabled or (not force and not _due(source, 3600) and source in kaspersky_sources(token)):
                 continue
             name = f"Kaspersky · {label}"
             results[source] = _run_feed_refresh(
@@ -1704,8 +1746,13 @@ def _refresh_kaspersky_feed(source: str, name: str, endpoint: str, kind: str, to
         if values:
             metadata = {"Feed synced (UTC)": now_iso() + "Z"}
             indicators = [(kind, value, value, "", "", "", "", metadata) for value in values]
-            return _replace_dataset(source, name, url, indicators, [])
+            result = _replace_dataset(source, name, url, indicators, [])
+            if result.get("ok"):
+                _mark_kaspersky(source, _kaspersky_scope(token))
+            return result
         data = "Feed contained no valid indicators"
+    if data in ("HTTP 401", "HTTP 403"):  # the stored records end with the access
+        _mark_kaspersky(source, "denied")
     _mark_failed(source, name, str(data))
     return {"ok": False, "reason": data}
 
@@ -1835,8 +1882,11 @@ def browse_indicators(
     until: str = "",
     limit: int = 50,
     offset: int = 0,
+    tip_key: str = "",
 ) -> dict:
     """Local-only paginated browser over reputation_feeds.db (feed_indicators + feed_networks)."""
+    hidden = sorted(set(KASPERSKY_FEEDS) - kaspersky_sources(tip_key))
+    not_hidden = f" AND source NOT IN ({','.join('?' for _ in hidden)})" if hidden else ""
     conn = connect()
     try:
         if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
@@ -1855,6 +1905,9 @@ def browse_indicators(
         if q_clean:
             clauses.append("(instr(lower(u.indicator), ?) > 0 OR instr(lower(u.normalized_value), ?) > 0 OR instr(lower(u.category), ?) > 0 OR instr(lower(u.source_name), ?) > 0)")
             args.extend([q_clean] * 4)
+        if hidden:
+            clauses.append(f"u.source NOT IN ({','.join('?' for _ in hidden)})")
+            args.extend(hidden)
         if src_clean:
             clauses.append("u.source = ?")
             args.append(src_clean)
@@ -1905,12 +1958,12 @@ def browse_indicators(
             ph = ",".join("?" for _ in norm_vals)
             for r in conn.execute(
                 f"""SELECT normalized_value, COUNT(DISTINCT source) AS cnt FROM (
-                        SELECT normalized_value, source FROM feed_indicators WHERE normalized_value IN ({ph})
+                        SELECT normalized_value, source FROM feed_indicators WHERE normalized_value IN ({ph}){not_hidden}
                         UNION ALL
                         SELECT lower(COALESCE(NULLIF(cidr, ''), asn)) AS normalized_value, source FROM feed_networks
                         WHERE lower(COALESCE(NULLIF(cidr, ''), asn)) IN ({ph})
                     ) GROUP BY normalized_value""",
-                norm_vals + norm_vals,
+                norm_vals + hidden + norm_vals,
             ).fetchall():
                 feed_counts[r["normalized_value"]] = int(r["cnt"])
 
@@ -1951,13 +2004,12 @@ def browse_indicators(
         conn.close()
 
 
-def indicator_detail(value: str) -> dict:
+def indicator_detail(value: str, tip_key: str = "") -> dict:
     """Return all per-source rows for a normalized indicator without collapsing conflicting classifications."""
     norm = (value or "").strip().lower()
     if not norm:
         return {"indicator": "", "sources": [], "feed_count": 0}
-    res = browse_indicators(q="", limit=200, offset=0)
-    # Direct exact normalized lookup
+    hidden = set(KASPERSKY_FEEDS) - kaspersky_sources(tip_key)
     conn = connect()
     try:
         if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
@@ -1978,6 +2030,7 @@ def indicator_detail(value: str) -> dict:
                WHERE lower(COALESCE(NULLIF(n.cidr, ''), n.asn)) = ?""",
             (norm, norm),
         ).fetchall()
+        rows = [r for r in rows if r["source"] not in hidden]
     finally:
         conn.close()
     import phish_feeds

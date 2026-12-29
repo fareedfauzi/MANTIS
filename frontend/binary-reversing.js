@@ -1,620 +1,531 @@
-/* MANTIS manual reversing workspace. Uses Binary Lab's existing extraction jobs. */
+/**
+ * Reverse Engineering Utilities: Binary Reversing, AI Workspace Exporter and IDA Database Enrichment.
+ *
+ * All three use the jobs of Malware Analysis and its form parts (window.BinaryLab.parts).
+ * The panes stay in the page, so selected files, filters and the open function survive a change of tab.
+ */
 (function () {
+    'use strict';
+
     const pane = document.getElementById('binary-reversing-pane');
     if (!pane) return;
-    const state = { jobs: [], job: '', index: 0, data: null, address: '', code: null, view: 'functions', query: '', revision: 0, pollTimer: null, engineStatus: {}, engine: '', utility: 'reversing' };
-    const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+    const { icon, stateHtml, menuHtml, formatDate, copyText } = window.MantisUtils;
+    const L = window.BinaryLab.parts, { request, paint, button, copyButton, stateWord, alertHtml, option, section, count } = L;
+    const $ = id => document.getElementById(id);
+    const esc = value => escapeHtml(value == null ? '' : String(value));
+    const toast = (text, tone) => showNotification(text, tone);
     const addr = fn => String(fn.address || fn.entry_point || '');
     const key = value => String(value || '').toLowerCase().replace(/^0x/, '');
-    const base = () => `/api/binary-reversing/jobs/${encodeURIComponent(state.job)}/samples/${state.index}`;
-    const json = async (url, options) => {
-        const response = await fetch(url, options);
-        const body = await response.json();
-        if (!response.ok) throw new Error(body.detail || `Request failed (${response.status})`);
-        return body;
+    const goTo = tab => document.querySelector(`.nav-item[data-tab="${tab}"]`)?.click();
+    const loading = text => stateHtml('loading', text);
+    const LISTS = { functions: 'Functions', strings: 'Strings', imports: 'Imports' };
+    const CODE = { source: 'Decompiled', assembly: 'Assembly', both: 'Side by side' };
+    const ROWS = 50, NAMES = 1500;
+
+    const fresh = () => ({
+        util: 'reversing', view: 'history', jobs: null, ready: false, error: '', query: '', limit: ROWS,
+        job: '', index: 0, data: null, failed: '', back: null, revision: 0,
+        list: 'functions', filter: '', address: '', code: null, codeError: '', show: 'source', drafts: new Map(),
+        engine: {}, starting: '',
+    });
+    let state = fresh(), poller = null, polling = false, listTicket = 0;
+
+    // ---- The three forms. Extraction and export make the same local workspace. ----
+    const FORMS = {
+        extract: { prefix: 'br-new', util: 'reversing', start: 'Start Extraction', title: 'What you get' },
+        export: { prefix: 'br-ws', util: 'workspace', start: 'Export Workspace', title: 'What you get', mode: 'workspace_export', recent: 'Recent exports', none: 'Exported workspaces appear here.' },
+        enrich: { prefix: 'br-ida', util: 'ida-enrich', start: 'Enrich Database', title: 'What will run', mode: 'ida_enrichment', recent: 'Recent enrichments', none: 'Enriched databases appear here.' },
     };
-    const message = text => { const el = pane.querySelector('.br-message'); if (el) el.textContent = text || ''; };
-    const active = job => ['queued', 'running', 'cancelling'].includes(job?.status);
-    const formatTime = value => {
-        if (!value) return 'Unknown time';
-        const date = new Date(value);
-        return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
-    };
-    const clearPoll = () => { if (state.pollTimer) clearTimeout(state.pollTimer); state.pollTimer = null; };
-    function shell() {
-        pane.innerHTML = `<div class="br-shell">
-            ${window.MantisPageHeader ? window.MantisPageHeader.render({ tab: "binary-reversing", title: "Reverse Engineering Utilities" }) : `<header class="page-header"><div class="page-header-main"><div class="page-header-title-row"><span class="material-symbols-outlined page-header-icon" aria-hidden="true">code</span><h1 class="page-header-title">Reverse Engineering Utilities</h1></div><p class="page-header-description">Standalone reverse engineering utilities independent of automated malware report generation.</p></div></header>`}
-            <nav class="br-util-tabs" role="tablist" aria-label="Reverse Engineering Utilities">
-                <button type="button" class="br-util-tab active" role="tab" data-br-util="reversing" aria-selected="true"><span class="material-symbols-outlined" aria-hidden="true">code</span> Binary Reversing</button>
-                <button type="button" class="br-util-tab" role="tab" data-br-util="workspace" aria-selected="false"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> AI Workspace Exporter</button>
-                <button type="button" class="br-util-tab" role="tab" data-br-util="ida-enrich" aria-selected="false"><span class="material-symbols-outlined" aria-hidden="true">deployed_code</span> IDA Database Enrichment</button>
-            </nav>
+    for (const [id, form] of Object.entries(FORMS)) {
+        form.picker = L.samplePicker(form.prefix, { onChange: () => syncForm(id), ...(id === 'enrich' ? { hint: 'IDA databases (.i64, .idb), PE, ELF, Mach-O, or a ZIP of them' } : {}) });
+    }
+    const engineOf = id => id === 'enrich' ? (L.engineReady('ida') ? 'ida' : '') : L.engineReady(state.engine[id]) ? state.engine[id] : L.defaultEngine();
+    const picked = name => !!$(`br-ida-${name}`)?.checked;
 
-            <div id="br-util-reversing">
-                <div class="br-toolbar">
-                    <section class="br-start-option" aria-label="Existing analysis">
-                        <div class="br-option-heading"><span class="br-option-icon"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span></span><div><h3>Open an analysis</h3><p>Continue from a Malware Analysis or Workspace job</p></div></div>
-                        <div class="br-selects"><label for="br-jobs">Analysis job<select id="br-jobs" class="br-jobs" aria-label="Analysis job"></select></label><label for="br-samples">Sample<select id="br-samples" class="br-samples" aria-label="Sample"></select></label></div>
-                    </section>
-                    <form class="br-upload" aria-label="New extraction">
-                        <div class="br-option-heading"><span class="br-option-icon"><span class="material-symbols-outlined" aria-hidden="true">code</span></span><div><h3>Extract a new binary</h3><p>Prepare a workspace for manual reversing</p></div></div>
-                        <label class="br-engine-field" for="br-engine"><span>Analysis engine</span><select id="br-engine" class="br-engine" aria-label="Analysis engine" disabled><option value="">Checking installed engines…</option></select><small class="br-engine-hint">Checking IDA and Ghidra availability…</small></label>
-                        <div class="br-upload-actions"><label class="br-file-trigger"><input type="file" name="files" required><span class="material-symbols-outlined" aria-hidden="true">upload</span><span class="br-picked">Choose a binary file</span></label><button class="br-extract" type="submit" disabled>Start extraction <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button></div>
-                    </form>
-                </div>
-                <div class="br-message" role="status" aria-live="polite"></div>
-                <div class="br-content"></div>
-            </div>
+    function formHtml(id) {
+        const form = FORMS[id], s = L.settings();
+        const options = id !== 'enrich' ? section('Engine', '', `<div id="${form.prefix}-engines"></div>`)
+            : section('Engine', '', '<div class="bl-ai-line" id="br-ida-engine"></div>') + section('AI provider', '', '<div class="bl-ai-line" id="br-ida-ai"></div>')
+                + section('Names', '', `${option('br-ida-functions', 'Name functions with AI', 'Replaces names such as sub_401000.', true)}
+                    <div class="bl-child">${option('br-ida-address', 'Keep the address in the name', 'For example parse_config_401000.', s.rename_functions_with_address)}</div>
+                    ${option('br-ida-variables', 'Name variables with AI', 'Replaces names such as v4 in the decompiled code.', true)}
+                    <div id="br-ida-cache-row">${option('br-ida-cache', 'Reuse names from earlier samples', 'Saves AI requests for functions that MANTIS already named.', s.use_rename_cache !== false)}</div>`);
+        return `<div class="bl-new"><div class="bl-panel">${section('Samples', '', form.picker.html())}${options}</div>
+            <aside class="bl-plan" aria-label="${form.title}"><h2>${form.title}</h2><div id="${form.prefix}-plan"></div>
+                <button type="button" class="sigma-btn-primary bl-start" id="${form.prefix}-start" data-br="start" data-form="${id}">${icon('play_arrow')} <span>${form.start}</span></button></aside></div>
+            ${form.mode ? `<section class="br-recent"><h2>${form.recent}</h2><div id="${form.prefix}-recent"></div></section>` : ''}`;
+    }
 
-            <div id="br-util-workspace" class="br-util-panel" hidden>
-                <div class="br-util-card">
-                    <div class="br-util-head">
-                        <div>
-                            <h3>AI Workspace Exporter</h3>
-                            <p>Export a portable reverse engineering workspace (decompiled code, disassembly, catalogs, and <code>AGENTS.md</code>) for external AI coding assistants such as Claude Code, Codex, or Antigravity. <strong>Zero LLM calls or external uploads are performed.</strong></p>
-                        </div>
-                        <span class="br-util-badge">100% Local · No AI Required</span>
-                    </div>
-                    <form id="br-ws-form" class="br-util-form">
-                        <div class="br-util-grid">
-                            <label class="br-util-field"><span>Binary or archive</span><input type="file" id="br-ws-file" name="files" multiple></label>
-                            <label class="br-util-field"><span>Or local host path</span><input type="text" id="br-ws-path" placeholder="C:\\Samples\\sample.exe or /opt/samples"></label>
-                            <label class="br-util-field"><span>Disassembler / Pipeline</span><select id="br-ws-engine"><option value="ida">IDA Pro (Headless)</option><option value="ghidra">Ghidra (Headless)</option><option value="auto">.NET Pipeline / Auto-detect</option></select></label>
-                            <label class="br-util-field"><span>ZIP password (optional)</span><input type="text" id="br-ws-pw" placeholder="infected and common passwords tried automatically" autocomplete="off"></label>
-                        </div>
-                        <div class="br-util-actions">
-                            <button type="submit" class="btn-primary" id="br-ws-submit"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span> Export AI Workspace</button>
-                            <span id="br-ws-status" class="br-util-status" role="status"></span>
-                        </div>
-                    </form>
-                </div>
-            </div>
-
-            <div id="br-util-ida-enrich" class="br-util-panel" hidden>
-                <div class="br-util-card">
-                    <div class="br-util-head">
-                        <div>
-                            <h3>IDA Database Enrichment</h3>
-                            <p>AI-assisted function and variable renaming for IDA Pro databases. Preserves both <code>original.i64</code> and enriched <code>analyzed.i64</code> in Deliverables without generating a full malware analysis report.</p>
-                        </div>
-                        <span class="br-util-badge warn" id="br-ida-badge">IDA Pro Only</span>
-                    </div>
-                    <div id="br-ida-unavail" class="hd-alert" hidden>
-                        <span class="material-symbols-outlined" aria-hidden="true">warning</span>
-                        <span>IDA Pro is not configured. Configure <code>idat</code> / <code>idat64</code> in Settings (Analysis Tools) to use IDA Database Enrichment. Ghidra and .NET do not support in-database IDA renaming.</span>
-                    </div>
-                    <form id="br-ida-form" class="br-util-form">
-                        <div class="br-util-grid">
-                            <label class="br-util-field"><span>Binary or existing .i64 / .idb</span><input type="file" id="br-ida-file" name="files" multiple></label>
-                            <label class="br-util-field"><span>Or local host path</span><input type="text" id="br-ida-path" placeholder="C:\\Samples\\sample.i64"></label>
-                        </div>
-                        <div class="br-util-checks">
-                            <label><input type="checkbox" id="br-ida-fn" checked> <span><strong>Function renaming</strong> — LLM-assisted naming of <code>sub_*</code> functions</span></label>
-                            <label><input type="checkbox" id="br-ida-var" checked> <span><strong>Variable renaming</strong> — Recover meaningful Hex-Rays local variable names</span></label>
-                            <label><input type="checkbox" id="br-ida-addr"> <span><strong>Include original addresses</strong> — Append <code>_0xADDR</code> suffix to renamed functions</span></label>
-                            <label><input type="checkbox" id="br-ida-cache" checked> <span><strong>Use rename cache</strong> — Reuse cross-sample consensus renames</span></label>
-                        </div>
-                        <div class="br-util-actions">
-                            <button type="submit" class="btn-primary" id="br-ida-submit"><span class="material-symbols-outlined" aria-hidden="true">deployed_code</span> Enrich IDA Database</button>
-                            <span id="br-ida-status" class="br-util-status" role="status"></span>
-                        </div>
-                    </form>
-                </div>
-            </div>
-        </div>`;
-
-        const switchUtil = target => {
-            state.utility = target;
-            pane.querySelectorAll('[data-br-util]').forEach(btn => {
-                const on = btn.dataset.brUtil === target;
-                btn.classList.toggle('active', on);
-                btn.setAttribute('aria-selected', String(on));
+    /** What a form will do, what leaves this computer, and what is missing. */
+    function plan(id) {
+        const { picker } = FORMS[id], engine = engineOf(id), { kinds, chosen } = picker, enrich = id === 'enrich';
+        const managed = kinds.filter(kind => kind === 'dotnet').length, onlyManaged = managed > 0 && managed === kinds.length;
+        const native = kinds.some(kind => ['native', 'ida', 'ghidra'].includes(kind));
+        const setup = '<button type="button" class="bl-link" data-br="engine-settings">Set up an engine</button>', problems = [];
+        const settings = { analyze_workspace: false, autonomous_investigation: false, threat_attribution_lookup: false, rename_functions: false, rename_variables: false, generate_workspace: true, dotnet_mode: 'decompile' };
+        if (enrich) {
+            const functions = picked('functions'), variables = picked('variables'), ai = L.aiState('bl-set');
+            if (!engine) problems.push(['error', 'IDA Pro is not set up. Ghidra cannot write names into an IDA database.', '<button type="button" class="bl-link" data-br="engine-settings">Set up IDA Pro</button>']);
+            if (!functions && !variables) problems.push(['error', 'Choose at least one kind of name.', '']);
+            else if (!ai.ok) problems.push(['error', `The AI provider cannot be used: ${ai.note.toLowerCase()}.`, '<button type="button" class="bl-link" data-br="ai-settings">Set up AI</button>']);
+            if (managed || kinds.includes('ghidra')) problems.push([managed + kinds.filter(kind => kind === 'ghidra').length === kinds.length ? 'error' : 'warn', '.NET files and Ghidra archives have no IDA database to enrich.', '']);
+            const steps = ['Open the sample in IDA Pro and save the original database', functions && 'Name functions with AI', variables && 'Name variables with AI', 'Export the workspace'].filter(Boolean);
+            return problemsOf({
+                settings: { ...settings, workflow_mode: 'ida_enrichment', disassembler: 'ida', rename_functions: functions, rename_variables: variables, rename_functions_with_address: functions && picked('address'), use_rename_cache: picked('cache') },
+                html: `<ol class="bl-plan-steps">${steps.map(text => `<li>${esc(text)}</li>`).join('')}</ol>
+                    <h3>What you get</h3><ul class="bl-plan-leaves"><li>The original database, unchanged (<code>original</code>)</li><li>A copy with the new names (<code>analyzed</code>)</li><li>A workspace for Binary Reversing</li></ul>
+                    <h3>Leaves this computer</h3>${functions || variables ? `<ul class="bl-plan-leaves"><li>${ai.local ? `Decompiled code, to your own AI server (${esc(ai.label)})` : `Decompiled code, to ${esc(ai.label || 'the AI provider')}`}</li></ul>` : '<p class="hd-muted">Nothing.</p>'}`,
             });
-            pane.querySelector('#br-util-reversing').hidden = target !== 'reversing';
-            pane.querySelector('#br-util-workspace').hidden = target !== 'workspace';
-            pane.querySelector('#br-util-ida-enrich').hidden = target !== 'ida-enrich';
-            syncUtilAvailability();
-        };
-        const syncUtilAvailability = () => {
-            const idaOk = Boolean(state.engineStatus?.ida_available);
-            const unavail = pane.querySelector('#br-ida-unavail');
-            const submit = pane.querySelector('#br-ida-submit');
-            const badge = pane.querySelector('#br-ida-badge');
-            if (unavail) unavail.hidden = idaOk;
-            if (submit) submit.disabled = !idaOk;
-            if (badge) {
-                badge.textContent = idaOk ? 'IDA Pro Ready' : 'IDA Pro Required';
-                badge.classList.toggle('ok', idaOk);
-                badge.classList.toggle('warn', !idaOk);
-            }
-        };
-        pane.querySelectorAll('[data-br-util]').forEach(btn => btn.addEventListener('click', () => switchUtil(btn.dataset.brUtil)));
-
-        const launchUtilityJob = async (files, hostPath, config, statusEl, submitBtn) => {
-            if ((!files || !files.length) && !hostPath) {
-                statusEl.textContent = 'Select a binary file or enter a local host path.';
-                return;
-            }
-            submitBtn.disabled = true;
-            statusEl.textContent = 'Starting job…';
-            try {
-                let job;
-                if (files && files.length) {
-                    const form = new FormData();
-                    [...files].forEach(f => form.append('files', f));
-                    form.append('config', JSON.stringify(config));
-                    job = await json('/api/binary-lab/jobs/upload', { method: 'POST', body: form });
-                } else {
-                    job = await json('/api/binary-lab/jobs/path', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ paths: [hostPath], config }),
-                    });
-                }
-                statusEl.textContent = `Job ${job.job_id} started. Opening job deliverables…`;
-                document.querySelector('.nav-item[data-tab="binary-lab"]')?.click();
-                setTimeout(() => window.BinaryLab?.openJob?.(job.job_id), 250);
-            } catch (err) {
-                statusEl.textContent = err.message || 'Could not start job.';
-            } finally {
-                submitBtn.disabled = false;
-                syncUtilAvailability();
-            }
-        };
-
-        pane.querySelector('#br-ws-form')?.addEventListener('submit', ev => {
-            ev.preventDefault();
-            launchUtilityJob(
-                pane.querySelector('#br-ws-file')?.files,
-                pane.querySelector('#br-ws-path')?.value.trim(),
-                {
-                    workflow_mode: 'workspace_export',
-                    disassembler: pane.querySelector('#br-ws-engine')?.value || 'auto',
-                    generate_workspace: true,
-                    analyze_workspace: false,
-                    autonomous_investigation: false,
-                    rename_functions: false,
-                    rename_variables: false,
-                    threat_attribution_lookup: false,
-                    archive_password: pane.querySelector('#br-ws-pw')?.value || '',
-                },
-                pane.querySelector('#br-ws-status'),
-                pane.querySelector('#br-ws-submit'),
-            );
+        }
+        if (native && !managed && !engine) problems.push(['error', 'These samples need IDA Pro or Ghidra. Neither is set up.', setup]);
+        else if (!engine && !onlyManaged) problems.push(['warn', 'Without IDA Pro or Ghidra, only .NET files can be used.', setup]);
+        if (kinds.includes('ida') && engine === 'ghidra') problems.push(['warn', 'An IDA database needs IDA Pro.', '']);
+        if (kinds.includes('ghidra') && engine && engine !== 'ghidra') problems.push(['warn', 'A Ghidra archive needs Ghidra.', L.engineReady('ghidra') ? '' : setup]);
+        if (id === 'extract' && managed) problems.push(['warn', 'A .NET workspace has files, strings and imports, but no function list.', '']);
+        const gives = [
+            onlyManaged ? 'C# code and CIL' : engine === 'ghidra' ? 'Decompiled code of each function' : 'Decompiled code and assembly of each function',
+            onlyManaged ? 'Lists of types, strings and imports' : 'Lists of functions, strings and imports',
+            id === 'export' && '<code>AGENTS.md</code> with instructions for coding assistants such as Claude Code or Codex',
+            !onlyManaged && engine && (engine === 'ghidra' ? 'The Ghidra project' : 'The IDA database'),
+        ].filter(Boolean);
+        return problemsOf({
+            settings: { ...settings, ...(id === 'export' ? { workflow_mode: 'workspace_export' } : { use_mantis_ai: false }), disassembler: engine || L.settings().disassembler || 'ida' },
+            html: `<ul class="bl-plan-leaves">${gives.map(text => `<li>${text}</li>`).join('')}</ul><h3>Leaves this computer</h3><p class="hd-muted">Nothing. No AI is used.</p>`,
         });
-
-        pane.querySelector('#br-ida-form')?.addEventListener('submit', ev => {
-            ev.preventDefault();
-            launchUtilityJob(
-                pane.querySelector('#br-ida-file')?.files,
-                pane.querySelector('#br-ida-path')?.value.trim(),
-                {
-                    workflow_mode: 'ida_enrichment',
-                    disassembler: 'ida',
-                    rename_functions: Boolean(pane.querySelector('#br-ida-fn')?.checked),
-                    rename_variables: Boolean(pane.querySelector('#br-ida-var')?.checked),
-                    rename_functions_with_address: Boolean(pane.querySelector('#br-ida-addr')?.checked),
-                    use_rename_cache: Boolean(pane.querySelector('#br-ida-cache')?.checked),
-                    generate_workspace: true,
-                    analyze_workspace: false,
-                    autonomous_investigation: false,
-                },
-                pane.querySelector('#br-ida-status'),
-                pane.querySelector('#br-ida-submit'),
-            );
-        });
-        pane.querySelector('.br-jobs').addEventListener('change', event => {
-            state.job = event.target.value;
-            state.index = 0;
-            if (state.job) openWorkspace();
-            else { clearPoll(); state.revision += 1; state.data = null; renderHistory(); }
-        });
-        pane.querySelector('.br-samples').addEventListener('change', event => { state.index = Number(event.target.value); openWorkspace(); });
-        pane.querySelector('.br-upload').addEventListener('submit', upload);
-        pane.querySelector('.br-engine').addEventListener('change', event => {
-            state.engine = event.target.value;
-            updateExtractState();
-        });
-        pane.querySelector('.br-content').addEventListener('click', async event => {
-            if (event.target.closest('.br-history-refresh')) {
-                try { await loadJobs(); renderHistory(); } catch (error) { message(error.message); }
-                return;
-            }
-            const deleteButton = event.target.closest('[data-br-delete-job]');
-            if (deleteButton) {
-                await deleteAnalysis(deleteButton.dataset.brDeleteJob, deleteButton.dataset.brSampleName || 'this analysis');
-                return;
-            }
-            const button = event.target.closest('[data-br-open-job]');
-            if (button) {
-                state.job = button.dataset.brOpenJob;
-                state.index = Number(button.dataset.brSampleIndex || 0);
-                pane.querySelector('.br-jobs').value = state.job;
-                populateSamples();
-                openWorkspace();
-                return;
-            }
-            if (event.target.closest('.br-back-history')) {
-                clearPoll();
-                state.revision += 1;
-                state.job = '';
-                state.data = null;
-                state.code = null;
-                state.address = '';
-                pane.querySelector('.br-jobs').value = '';
-                populateSamples();
-                renderHistory();
-            }
-        });
-        pane.querySelector('.br-upload input').addEventListener('change', event => {
-            const file = event.target.files[0];
-            pane.querySelector('.br-picked').textContent = file?.name || 'Choose a binary file';
-            pane.querySelector('.br-file-trigger').classList.toggle('has-file', !!file);
-            updateExtractState();
-        });
-    }
-
-    function updateExtractState() {
-        const file = pane.querySelector('.br-upload input')?.files[0];
-        const submit = pane.querySelector('.br-extract');
-        if (submit) submit.disabled = !file || !state.engine;
-    }
-
-    async function loadEngineStatus() {
-        const status = await json('/api/binary-lab/status');
-        state.engineStatus = status;
-        const idaReady = !!status.ida_available;
-        const ghidraReady = !!status.ghidra_available;
-        const anyReady = idaReady || ghidraReady;
-        const preferred = String(status.disassembler || '').toLowerCase();
-        state.engine = preferred === 'auto' && anyReady ? 'auto'
-            : preferred === 'ida' && idaReady ? 'ida'
-            : preferred === 'ghidra' && ghidraReady ? 'ghidra'
-            : idaReady ? 'ida'
-            : ghidraReady ? 'ghidra'
-            : '';
-        const select = pane.querySelector('.br-engine');
-        select.innerHTML = `<option value="auto" ${anyReady ? '' : 'disabled'}>Auto (best available)${anyReady ? '' : ' — unavailable'}</option>
-            <option value="ida" ${idaReady ? '' : 'disabled'}>IDA Pro (Headless)${idaReady ? '' : ' — not configured'}</option>
-            <option value="ghidra" ${ghidraReady ? '' : 'disabled'}>Ghidra (Headless)${ghidraReady ? '' : ' — not configured'}</option>`;
-        select.disabled = !anyReady;
-        select.value = state.engine;
-        const ready = [idaReady ? 'IDA Pro' : '', ghidraReady ? 'Ghidra' : ''].filter(Boolean);
-        pane.querySelector('.br-engine-hint').textContent = ready.length
-            ? `${ready.join(' and ')} ${ready.length > 1 ? 'are' : 'is'} ready.`
-            : 'No analysis engine is configured. Configure IDA or Ghidra in Binary Lab settings.';
-        updateExtractState();
-    }
-
-    async function upload(event) {
-        event.preventDefault();
-        const file = pane.querySelector('.br-upload input').files[0];
-        if (!file || !state.engine) return;
-        const form = new FormData();
-        form.append('files', file);
-        form.append('config', JSON.stringify({disassembler: state.engine, generate_workspace: true, analyze_workspace: false, autonomous_investigation: false, threat_attribution_lookup: false, rename_functions: false, rename_variables: false, use_mantis_ai: false}));
-        const submit = pane.querySelector('.br-extract');
-        submit.disabled = true;
-        renderUploadProgress(file.name, 0, 'Uploading sample…');
-        try {
-            const job = await uploadJob(form, file.name);
-            state.job = job.job_id;
-            state.index = 0;
-            pane.querySelector('.br-upload input').value = '';
-            pane.querySelector('.br-picked').textContent = 'Choose a binary file';
-            pane.querySelector('.br-file-trigger').classList.remove('has-file');
-            state.jobs = [job, ...state.jobs.filter(row => row.job_id !== job.job_id)];
-            renderJobControls();
-            await openWorkspace();
-        } catch (error) { message(error.message); }
-        finally { updateExtractState(); }
-    }
-
-    function uploadJob(form, filename) {
-        return new Promise((resolve, reject) => {
-            const request = new XMLHttpRequest();
-            request.open('POST', '/api/binary-lab/jobs/upload');
-            request.responseType = 'json';
-            request.upload.addEventListener('progress', event => {
-                if (!event.lengthComputable) return;
-                const percent = Math.max(0, Math.min(100, Math.round(100 * event.loaded / event.total)));
-                renderUploadProgress(filename, percent, percent >= 100 ? 'Upload complete. Starting extraction…' : 'Uploading sample…');
-            });
-            request.addEventListener('load', () => {
-                const body = request.response || {};
-                if (request.status >= 200 && request.status < 300) resolve(body);
-                else reject(new Error(body.detail || `Upload failed (${request.status})`));
-            });
-            request.addEventListener('error', () => reject(new Error('Upload failed because the server connection was interrupted.')));
-            request.addEventListener('abort', () => reject(new Error('Upload was cancelled.')));
-            request.send(form);
-        });
-    }
-
-    function renderUploadProgress(filename, percent, label) {
-        message('');
-        pane.querySelector('.br-content').innerHTML = `<section class="br-progress-card" aria-live="polite">
-            <div class="br-progress-top"><div><span class="br-progress-kicker">NEW EXTRACTION</span><h3>${esc(filename)}</h3></div><span class="br-status is-running">Uploading</span></div>
-            <div class="br-progress-bar">${MantisUtils.progressHtml({ percent: percent >= 100 ? null : percent, label })}</div>
-            <p>The sample is being transferred to MANTIS. Analysis progress will appear here when the job starts.</p>
-        </section>`;
-    }
-
-    async function loadJobs() {
-        const response = await json('/api/binary-lab/jobs?limit=100');
-        state.jobs = response.jobs || [];
-        renderJobControls();
-    }
-
-    function renderJobControls() {
-        const select = pane.querySelector('.br-jobs');
-        if (state.job && !state.jobs.some(job => job.job_id === state.job)) state.job = '';
-        select.innerHTML = `<option value="">${state.jobs.length ? 'Select an analysis' : 'No analyses available'}</option>` + state.jobs.map(job => `<option value="${esc(job.job_id)}">${esc((job.samples || []).map(sample => sample.name).join(', ') || job.job_id)} · ${esc(job.status)}</option>`).join('');
-        select.value = state.job;
-        populateSamples();
-    }
-
-    function renderHistory() {
-        const target = pane.querySelector('.br-content');
-        if (!target) return;
-        const rows = state.jobs.flatMap(job => (job.samples || []).map((sample, index) => ({job, sample, index})));
-        const historyRows = rows.length ? rows.map(({job, sample, index}) => {
-            const status = sample.status || job.status || 'unknown';
-            const stage = sample.stage || job.current_stage || status;
-            const detail = sample.message || job.stage_message || '';
-            const engine = job.settings?.disassembler || 'auto';
-            const isActive = active(job);
-            return `<article class="br-history-row">
-                <div class="br-history-file"><strong title="${esc(sample.name || '')}">${esc(sample.name || 'Unnamed sample')}</strong><small title="${esc(sample.sha256 || '')}">${esc((sample.sha256 || '').slice(0, 16))}${sample.sha256 ? '…' : ''}</small></div>
-                <div class="br-history-meta"><span>${esc(engine.toUpperCase())}</span><span>${esc(formatTime(job.created_at))}</span><span>${esc(stage)}</span></div>
-                <div class="br-history-state"><span class="br-status is-${esc(status)}">${esc(status)}</span>${detail ? `<small title="${esc(detail)}">${esc(detail)}</small>` : ''}</div>
-                <div class="br-history-actions"><button type="button" class="br-history-open" data-br-open-job="${esc(job.job_id)}" data-br-sample-index="${index}">${isActive ? 'View progress' : status === 'complete' ? 'Open analysis' : 'View details'} <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button><button type="button" class="br-history-delete" data-br-delete-job="${esc(job.job_id)}" data-br-sample-name="${esc(sample.name || 'this analysis')}" ${isActive ? 'disabled title="Stop the analysis before deleting it"' : 'title="Delete analysis"'} aria-label="Delete analysis for ${esc(sample.name || 'sample')}"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button></div>
-            </article>`;
-        }).join('') : '<div class="br-history-empty">No analyzed files yet. Upload a binary to start the first extraction.</div>';
-        target.innerHTML = `<section class="br-history br-history-home" aria-label="Analysis history">
-            <div class="br-history-head"><div><span>ANALYSIS HISTORY</span><h2>Previously analyzed files</h2><p>Select a completed sample to open its reversing workspace.</p></div><button type="button" class="br-history-refresh"><span class="material-symbols-outlined" aria-hidden="true">refresh</span> Refresh</button></div>
-            <div class="br-history-list">${historyRows}</div>
-        </section>`;
-    }
-
-    async function deleteAnalysis(jobId, sampleName) {
-        const confirmed = window.mantisConfirm
-            ? await window.mantisConfirm({
-                title: 'Delete binary analysis',
-                message: `Permanently delete ${sampleName}? This removes the extracted workspace, reports, uploaded job copy, and analyst notes. This cannot be undone.`,
-                confirmText: 'Delete analysis',
-                danger: true,
-            })
-            : window.confirm(`Permanently delete ${sampleName}? This cannot be undone.`);
-        if (!confirmed) return;
-        try {
-            await json(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}`, {method: 'DELETE'});
-            state.jobs = state.jobs.filter(job => job.job_id !== jobId);
-            if (state.job === jobId) {
-                clearPoll();
-                state.revision += 1;
-                state.job = '';
-                state.data = null;
-            }
-            renderJobControls();
-            renderHistory();
-            message(`${sampleName} was deleted.`);
-        } catch (error) {
-            message(`Delete failed: ${error.message}`);
+        function problemsOf(result) {
+            if (picker.source === 'path' && /\.zip$/i.test(picker.path)) problems.push(['error', 'A ZIP archive must be uploaded. It is not opened from a path or the shared storage.', '']);
+            if (L.settings().engine_available === false) problems.push(['error', 'The analysis engine of MANTIS is not installed.', '']);
+            return { ...result, problems, blocked: !chosen || problems.some(p => p[0] === 'error') };
         }
     }
 
-    function populateSamples() {
-        const job = state.jobs.find(row => row.job_id === state.job);
-        const samples = job?.samples || [];
-        if (state.index >= samples.length) state.index = 0;
-        const select = pane.querySelector('.br-samples');
-        select.innerHTML = samples.length ? samples.map((sample, i) => `<option value="${i}">${esc(sample.name)}</option>`).join('') : '<option value="">Select a job first</option>';
-        select.disabled = !samples.length;
-        if (samples.length) select.value = String(state.index);
+    function syncForm(id) {
+        const form = FORMS[id], box = $(`${form.prefix}-plan`), start = $(`${form.prefix}-start`);
+        if (!box) return;
+        if (id === 'enrich') {
+            const ai = L.aiState('bl-set'), ready = L.engineReady('ida');
+            paint($('br-ida-engine'), `<strong>IDA Pro</strong>${ready ? L.readiness('ida') : stateWord('warn', 'Not set up')}<button type="button" class="bl-link" data-br="engine-settings">Engine Settings</button>`);
+            paint($('br-ida-ai'), `<span>${ai.label ? `<strong>${esc(ai.label)}</strong>${ai.model ? ` <code>${esc(ai.model)}</code>` : ''}` : '<strong>No AI provider</strong>'}</span>${stateWord(ai.ok ? 'ok' : 'warn', ai.note)}<span class="hd-muted">${ai.inherited ? 'From MANTIS AI Settings' : 'From Malware Analysis'}</span><button type="button" class="bl-link" data-br="${ai.inherited ? 'ai-settings' : 'engine-settings'}">Change</button>`);
+            $('br-ida-address').closest('.bl-child').hidden = !picked('functions');
+            $('br-ida-cache-row').hidden = !picked('functions') && !picked('variables');
+        } else paint($(`${form.prefix}-engines`), L.enginesHtml(`${form.prefix}-engine`, engineOf(id), 'Decompiler and assembly'));
+        const p = plan(id), busy = state.starting === id;
+        paint(box, `${form.picker.summary()}${p.html}${p.problems.map(([tone, text, action]) => alertHtml(tone, esc(text), action)).join('')}`);
+        start.disabled = !!state.starting || p.blocked;
+        start.title = !form.picker.chosen ? 'Add a sample first' : p.blocked ? 'Solve the problem above first' : '';
+        start.querySelector('span:last-child').textContent = busy ? (form.picker.upload ? 'Uploading' : 'Starting') : form.start;
     }
 
-    async function openWorkspace() {
-        clearPoll();
-        const revision = ++state.revision;
-        state.data = null; state.code = null; state.address = ''; state.query = ''; state.view = 'functions';
-        populateSamples();
-        if (!state.job) {
-            renderHistory();
+    async function startForm(id) {
+        const p = plan(id);
+        if (p.blocked || state.starting) return;
+        state.starting = id;
+        syncForm(id);
+        try {
+            const job = await FORMS[id].picker.start(p.settings);
+            state.jobs = [job, ...(state.jobs || []).filter(row => row.job_id !== job.job_id)];
+            if (id === 'extract') openSample(job.job_id, 0);
+            toast(`${{ extract: 'Extraction', export: 'Export', enrich: 'Enrichment' }[id]} started.`, 'success');
+        } catch (error) { toast(error.message, 'error'); }
+        state.starting = '';
+        syncForm(id);
+        renderRecent();
+        refreshJobs();
+    }
+
+    // ---- Jobs that came from a form, with their files ----
+    const jobMenu = (job, index, extra = '') => menuHtml(`${extra}<button type="button" data-br="job" data-job="${esc(job.job_id)}" data-index="${index}">${icon('memory')} Open in Malware Analysis</button>
+        <button type="button" data-br="zip" data-job="${esc(job.job_id)}" ${L.isActive(job) ? 'disabled title="Available when the job has ended"' : ''}>${icon('folder_zip')} Download ${L.jobMore(job) ? 'whole job' : 'files'} as ZIP</button>
+        ${L.isAdmin() ? `<button type="button" class="danger" data-br="delete" data-job="${esc(job.job_id)}" ${L.isActive(job) ? 'disabled title="Stop the job first"' : ''}>${icon('delete')} Delete job</button>` : ''}`);
+    const problemText = job => (job.samples || []).find(s => s.status === 'failed')?.message || '';
+
+    function renderRecent() {
+        for (const form of Object.values(FORMS)) {
+            const box = form.mode && $(`${form.prefix}-recent`);
+            if (!box) continue;
+            if (!state.jobs) { paint(box, state.error ? alertHtml('error', esc(state.error), button('Try Again', '', 'none', { data: 'data-br="refresh"' })) : loading('Loading jobs')); continue; }
+            const jobs = byDate(state.jobs.filter(job => job.settings?.workflow_mode === form.mode)).slice(0, 10);
+            const running = jobs.filter(L.isActive), done = jobs.filter(job => !L.isActive(job));
+            if (!box.querySelector('[data-done]')) { box.blHtml = null; box.innerHTML = '<div data-running></div><div data-done></div>'; }
+            const live = box.firstElementChild, ids = running.map(job => job.job_id).join();
+            if (live.dataset.ids !== ids) {
+                live.dataset.ids = ids;
+                live.innerHTML = running.map(job => `<article class="bl-panel br-live"><div class="br-live-head"><strong>${esc(names(job))}</strong>${button('Stop', 'stop', 'none', { data: `data-br="stop" data-job="${esc(job.job_id)}"` })}</div><div data-live="${esc(job.job_id)}"></div></article>`).join('');
+            }
+            running.forEach(job => {
+                const at = Math.max(0, job.samples.findIndex(s => s.status === 'running'));
+                L.renderProgress(job, live.querySelector(`[data-live="${job.job_id}"]`), at);
+                live.querySelector(`[data-job="${job.job_id}"]`).disabled = job.status === 'cancelling';
+            });
+            paint(box.lastElementChild, done.length ? `<div class="hd-table-wrap"><table class="hd-table br-table"><thead><tr><th>Sample</th><th>Engine</th><th>Date</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${done.map(job => {
+                const good = job.samples.findIndex(L.hasWorkspace), why = problemText(job);
+                return `<tr><td><strong class="br-name">${esc(names(job))}</strong>${result(job)}</td><td>${esc(L.engineName(job, job.samples.length === 1 ? job.samples[0] : null))}</td><td class="bl-nowrap"><time title="${esc(formatDate(L.jobDate(job)))}">${esc(L.shortDate(L.jobDate(job)))}</time></td>
+                    <td>${L.statusHtml(job)}${why ? `<small>${esc(why)}</small>` : ''}</td>
+                    <td><span class="br-row-actions">${good >= 0 ? button('Open Files', 'folder_open', 'none', { data: `data-br="files" data-job="${esc(job.job_id)}" data-index="${good}"` }) : button('Show Log', '', 'none', { data: `data-br="log" data-job="${esc(job.job_id)}"` })}
+                        ${jobMenu(job, Math.max(0, good), good >= 0 ? `<button type="button" data-br="open" data-job="${esc(job.job_id)}" data-index="${good}">${icon('code')} Open in Binary Reversing</button>` : '')}</span></td></tr>`;
+            }).join('')}</tbody></table></div>` : running.length ? '' : `<p class="hd-muted">${form.none}</p>`);
+        }
+    }
+    const byDate = jobs => [...jobs].sort((a, b) => L.jobDate(b).localeCompare(L.jobDate(a)));
+    const names = job => `${L.jobName(job)}${L.jobMore(job) ? ` and ${count(L.jobMore(job), 'more sample')}` : ''}`;
+    /** What the job states about new names. Missing values are not shown as zero. */
+    function result(job) {
+        if (job.settings?.workflow_mode !== 'ida_enrichment') return '';
+        const sum = (field, ...keys) => job.samples.reduce((all, s) => { const x = s.result?.[field], n = x && keys.map(k => x[k]).find(v => v != null); return n == null ? all : (all || 0) + Number(n); }, null);
+        const functions = sum('function_rename', 'renamed'), variables = sum('variable_rename', 'variables_renamed', 'renamed');
+        const text = [functions != null && `${count(functions, 'function')} named`, variables != null && `${count(variables, 'variable')} named`].filter(Boolean).join(', ');
+        return text ? `<small>${text}</small>` : '';
+    }
+
+    // ---- Page ----
+    function shell() {
+        pane.innerHTML = `<div class="bl-shell br-shell">
+            <header class="page-header"><div class="page-header-main">
+                <div class="page-header-title-row"><span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="binary-reversing" aria-hidden="true">code</span><h1 class="page-header-title">Reverse Engineering Utilities</h1></div>
+                <p class="page-header-description">Read code by hand, export a workspace, or add names to an IDA database.</p>
+            </div></header>
+            <nav class="mantis-tabs br-util-tabs" role="tablist" aria-label="Reverse Engineering Utilities">
+                <button type="button" role="tab" data-br-util="reversing">Binary Reversing</button>
+                <button type="button" role="tab" data-br-util="workspace">AI Workspace Exporter</button>
+                <button type="button" role="tab" data-br-util="ida-enrich">IDA Database Enrichment</button>
+            </nav>
+            <div data-br-pane="reversing"><div data-br-view="history"></div><div data-br-view="new"></div><div data-br-view="sample"></div></div>
+            <div data-br-pane="workspace"></div><div data-br-pane="ida-enrich"></div></div>`;
+        viewOf('history').innerHTML = `<div class="bl-bar"><input type="search" class="hd-input" id="br-filter" placeholder="Filter by file, hash, engine or status" aria-label="Filter samples" autocomplete="off"><span class="hd-muted" id="br-count" role="status"></span><span class="bl-gap"></span>
+            <button type="button" class="bl-icon-btn" data-br="refresh" title="Refresh" aria-label="Refresh samples">${icon('refresh')}</button><button type="button" class="sigma-btn-primary" data-br="new">${icon('add')} New Extraction</button></div><div id="br-history"></div>`;
+        viewOf('new').innerHTML = `<div class="br-top">${button('All Samples', 'arrow_back', 'none', { data: 'data-br="home"' })}</div><div data-br-form="extract">${loading('Loading engines')}</div>`;
+        paneOf('workspace').innerHTML = `<div data-br-form="export">${loading('Loading engines')}</div>`;
+        paneOf('ida-enrich').innerHTML = `<div data-br-form="enrich">${loading('Loading engines')}</div>`;
+        show();
+    }
+    const paneOf = id => pane.querySelector(`[data-br-pane="${id}"]`), viewOf = id => pane.querySelector(`[data-br-view="${id}"]`);
+
+    function show(values = {}) {
+        Object.assign(state, values);
+        pane.querySelectorAll('[data-br-util]').forEach(el => { const on = el.dataset.brUtil === state.util; el.classList.toggle('active', on); el.setAttribute('aria-selected', String(on)); });
+        pane.querySelectorAll('[data-br-pane]').forEach(el => { el.hidden = el.dataset.brPane !== state.util; });
+        pane.querySelectorAll('[data-br-view]').forEach(el => { el.hidden = el.dataset.brView !== state.view; });
+        if (state.view === 'history') renderHistory();
+        renderRecent();
+    }
+
+    async function loadForms() {
+        try { await L.readSettings(); } catch (error) {
+            if (!state.ready) pane.querySelectorAll('[data-br-form]').forEach(el => { el.innerHTML = stateHtml('error', 'The engines could not be read', esc(error.message), button('Try Again', '', 'none', { data: 'data-br="forms"' })); });
             return;
         }
-        message('Loading extracted workspace…');
-        try {
-            const data = await json(base());
-            if (revision !== state.revision) return;
-            state.data = data;
-            message('');
-            render();
-            if (data.functions.length) await openFunction(addr(data.functions[0]));
-        } catch (error) {
-            if (revision !== state.revision) return;
-            const job = state.jobs.find(row => row.job_id === state.job);
-            message('');
-            if (active(job)) {
-                renderAnalysisProgress(job);
-                scheduleProgressPoll(revision, job.job_id);
-            } else {
-                pane.querySelector('.br-content').innerHTML = `<div class="br-empty br-empty-status"><div class="br-empty-icon"><span class="material-symbols-outlined" aria-hidden="true">error</span></div><h3>Workspace unavailable</h3><p>${esc(error.message)}</p><button type="button" class="br-retry">Refresh workspace</button></div>`;
-                pane.querySelector('.br-retry').addEventListener('click', openWorkspace);
-            }
+        if (!state.ready) {
+            pane.querySelectorAll('[data-br-form]').forEach(el => { el.innerHTML = formHtml(el.dataset.brForm); FORMS[el.dataset.brForm].picker.mount(); });
+            state.ready = true;
+            window.DeploymentMode?.enhanceFeatureViews?.();
         }
+        Object.keys(FORMS).forEach(syncForm);
+        renderRecent();
     }
 
-    function progressValue(job) {
-        const progress = job?.progress || {};
-        const direct = Number(progress.percent);
-        if (Number.isFinite(direct)) return Math.max(0, Math.min(100, direct));
-        const current = Number(progress.current);
-        const total = Number(progress.total);
-        if (Number.isFinite(current) && Number.isFinite(total) && total > 0) return Math.max(0, Math.min(100, 100 * current / total));
-        const samples = job?.samples || [];
-        const finished = samples.filter(sample => ['complete', 'failed', 'cancelled'].includes(sample.status)).length;
-        return samples.length && finished ? Math.round(100 * finished / samples.length) : null;
+    // ---- Samples ----
+    function renderHistory() {
+        const box = $('br-history');
+        if (!box) return;
+        if (!state.jobs) return paint(box, state.error ? stateHtml('error', 'The samples could not be loaded', esc(state.error), button('Try Again', '', 'none', { data: 'data-br="refresh"' })) : loading('Loading samples'));
+        const words = state.query.trim().toLowerCase();
+        const all = byDate(state.jobs).flatMap(job => (job.samples || []).map((sample, index) => ({ job, sample, index, engine: L.engineName(job, sample), item: L.isActive(job) && !['complete', 'failed'].includes(sample.status) ? job : sample })));
+        const rows = all.filter(r => !words || [r.sample.name, r.sample.sha256, r.engine, L.statusOf(r.item)[0], r.job.job_id].join(' ').toLowerCase().includes(words));
+        $('br-count').textContent = all.length ? (words ? `${rows.length} of ${count(all.length, 'sample')}` : count(all.length, 'sample')) : '';
+        paint(box, !all.length ? stateHtml('empty', 'No samples yet', 'Extract a binary to read its functions and code.', `<button type="button" class="sigma-btn-primary" data-br="new">New Extraction</button>`)
+            : !rows.length ? stateHtml('empty', 'No sample matches the filter')
+            : `<div class="hd-table-wrap"><table class="hd-table br-table br-samples"><thead><tr><th>Sample</th><th>SHA-256</th><th>Engine</th><th>Date</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows.slice(0, state.limit).map(({ job, sample, index, engine, item }) => {
+                const ready = L.hasWorkspace(sample), on = L.isActive(job);
+                return `<tr><td><button type="button" class="bl-link br-name" data-br="open" data-job="${esc(job.job_id)}" data-index="${index}">${esc(sample.name || 'Unnamed sample')}</button>${job.samples.length > 1 ? `<small>Sample ${index + 1} of ${job.samples.length} in one job</small>` : ''}</td>
+                    <td class="hd-mono"><span title="${esc(sample.sha256)}">${esc((sample.sha256 || '').slice(0, 12))}${sample.sha256 ? '…' : ''}</span></td><td>${esc(engine)}</td>
+                    <td class="bl-nowrap"><time title="${esc(formatDate(L.jobDate(job)))}">${esc(L.shortDate(L.jobDate(job)))}</time></td><td>${L.statusHtml(item)}</td>
+                    <td><span class="br-row-actions">${button(ready ? 'Open' : on ? 'Progress' : 'Details', '', 'none', { data: `data-br="open" data-job="${esc(job.job_id)}" data-index="${index}"` })}
+                        ${jobMenu(job, index, sample.sha256 ? `<button type="button" data-br="copy" data-value="${esc(sample.sha256)}" data-what="SHA-256">${icon('content_copy')} Copy SHA-256</button>` : '')}</span></td></tr>`;
+            }).join('')}</tbody></table></div>${rows.length > state.limit ? `<p class="bl-center">${button(`Show ${Math.min(ROWS, rows.length - state.limit)} More`, '', 'none', { data: 'data-br="more"' })}</p>` : ''}`);
     }
 
-    function renderAnalysisProgress(job) {
-        const sample = (job.samples || [])[state.index] || (job.samples || [])[0] || {};
-        const progress = job.progress || {};
-        const percent = progressValue(job);
-        const stage = sample.stage || progress.stage || job.current_stage || job.status || 'Preparing';
-        const detail = sample.message || progress.message || job.stage_message || 'Waiting for the analysis engine to report its next step.';
-        const events = (job.events || []).filter(event => event.message || event.stage).slice(-4).reverse();
-        pane.querySelector('.br-content').innerHTML = `<section class="br-progress-card" aria-live="polite">
-            <div class="br-progress-top"><div><span class="br-progress-kicker">ANALYZING SAMPLE</span><h3>${esc(sample.name || job.job_id)}</h3></div><span class="br-status is-${esc(job.status)}">${esc(job.status)}</span></div>
-            <div class="br-progress-bar">${MantisUtils.progressHtml({ percent, label: stage })}</div>
-            <p>${esc(detail)}</p>
-            <div class="br-progress-facts"><span><span class="material-symbols-outlined" aria-hidden="true">memory</span> ${esc((job.settings?.disassembler || 'auto').toUpperCase())}</span><span><span class="material-symbols-outlined" aria-hidden="true">schedule</span> Started ${esc(formatTime(job.started_at || job.created_at))}</span></div>
-            ${events.length ? `<ol class="br-progress-events">${events.map(event => `<li><time>${esc(formatTime(event.time))}</time><span>${esc(event.message || event.stage || event.kind)}</span></li>`).join('')}</ol>` : ''}
-        </section>`;
+    async function refreshJobs(ask = false) {
+        const ticket = ++listTicket;
+        try {
+            const found = await request('/api/binary-lab/jobs?limit=100');
+            if (ticket !== listTicket) return;
+            const known = new Map((state.jobs || []).map(job => [job.job_id, job]));
+            state.jobs = found.jobs || [];
+            // The history has no events, and the steps of a running job are read from them.
+            await Promise.all(state.jobs.map(async (job, at) => { if (L.isActive(job)) state.jobs[at] = await request(L.jobUrl(job.job_id)).catch(() => known.get(job.job_id) || job); }));
+            // An older job that is open is not in the list.
+            if (state.job && known.has(state.job) && !state.jobs.some(job => job.job_id === state.job)) state.jobs.push(known.get(state.job));
+            state.error = '';
+        } catch (error) {
+            state.error = error.message;
+            if (ask && state.jobs) toast(`The samples could not be loaded: ${error.message}`, 'error');
+        }
+        if (!pane.firstElementChild) return;
+        if (state.view === 'history') renderHistory();
+        renderRecent();
+        if (state.view === 'sample' && !state.data) { if (L.hasWorkspace(sample()) && !state.loading) loadSample(); else renderWaiting(); }
     }
 
-    function scheduleProgressPoll(revision, jobId) {
-        clearPoll();
-        state.pollTimer = setTimeout(async () => {
-            if (revision !== state.revision || jobId !== state.job) return;
-            try {
-                const job = await json(`/api/binary-lab/jobs/${encodeURIComponent(jobId)}`);
-                const index = state.jobs.findIndex(row => row.job_id === jobId);
-                if (index >= 0) state.jobs[index] = job;
-                else state.jobs.unshift(job);
-                const select = pane.querySelector('.br-jobs');
-                const option = Array.from(select?.options || []).find(item => item.value === jobId);
-                if (option) option.textContent = `${(job.samples || []).map(sample => sample.name).join(', ') || job.job_id} · ${job.status}`;
-                if (active(job)) {
-                    renderAnalysisProgress(job);
-                    scheduleProgressPoll(revision, jobId);
-                } else {
-                    await loadJobs();
-                    if (revision === state.revision && jobId === state.job) openWorkspace();
-                }
-            } catch (error) {
-                message(`Progress update failed: ${error.message}. Retrying…`);
-                scheduleProgressPoll(revision, jobId);
-            }
-        }, 1500);
+    // ---- One sample ----
+    const current = () => (state.jobs || []).find(job => job.job_id === state.job);
+    const sample = () => current()?.samples?.[state.index];
+    const base = () => `/api/binary-reversing/jobs/${encodeURIComponent(state.job)}/samples/${state.index}`;
+    const functionAt = address => state.data?.functions.find(fn => key(addr(fn)) === key(address));
+
+    async function openSample(job, index, { address = '', back = null } = {}) {
+        if (state.job !== job || state.index !== index || !state.data) Object.assign(state, { data: null, failed: '', address: '', code: null, filter: '', list: 'functions' });
+        show({ util: 'reversing', view: 'sample', job, index, back });
+        if (state.data) { renderSample(); openFirst(address); return; }
+        await loadSample(address);
     }
 
-    function render() {
-        if (!state.data) return;
-        const data = state.data;
-        const view = state.view;
-        pane.querySelector('.br-content').innerHTML = `<div class="br-analysis-nav"><button type="button" class="br-back-history"><span class="material-symbols-outlined" aria-hidden="true">arrow_back</span> Analysis history</button><button type="button" class="br-back-history" data-br-case><span class="material-symbols-outlined" aria-hidden="true">add</span> Add to Case</button></div>
-            <div class="br-summary"><strong>${esc(data.sample.name)}</strong><span class="br-hash" title="SHA256">${esc(data.sample.sha256 || '')}</span><span>${esc(data.engine.toUpperCase())}</span><span>${data.functions.length} functions</span><span>${data.strings.length} strings</span><span>${data.imports.length} imports</span></div>
-            <div class="br-workbench"><aside class="br-sidebar"><div class="br-tabs">${['functions','strings','imports'].map(tab => `<button type="button" class="${view === tab ? 'active' : ''}" data-view="${tab}">${tab}</button>`).join('')}</div>
-            <input class="br-search" type="search" aria-label="Filter ${view}" placeholder="Filter ${view}…" value="${esc(state.query)}">
-            <div class="br-list dark-scroll"></div></aside>
-            <section class="br-main"><div class="br-function"></div></section></div>`;
-        pane.querySelector('[data-br-case]').addEventListener('click', event => { event.stopPropagation(); window.addAnalysisToCase(state.job, state.index); });
-        pane.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => { state.view = button.dataset.view; state.query = ''; render(); }));
-        pane.querySelector('.br-search').addEventListener('input', event => { state.query = event.target.value; renderList(); });
-        renderList(); renderFunction();
+    async function loadSample(address = '') {
+        const revision = ++state.revision;
+        state.loading = true;
+        renderWaiting();
+        try {
+            if (!current()) { const job = await request(L.jobUrl(state.job)); if (revision !== state.revision) return; state.jobs = [...(state.jobs || []), job]; }
+            if (L.isActive(current()) && !L.hasWorkspace(sample())) throw new Error('');
+            const data = await request(base());
+            if (revision !== state.revision) return;
+            Object.assign(state, { data, failed: '' });
+        } catch (error) { if (revision !== state.revision) return; state.failed = error.message; }
+        state.loading = false;
+        if (!state.data) return renderWaiting();
+        renderSample();
+        openFirst(address);
     }
+
+    /** The asked function, else the one that was open, else the first. */
+    function openFirst(address) {
+        if (address && !functionAt(address)) toast(`The function ${address} is not in this workspace.`, 'warning');
+        openFunction([address, state.address].find(value => value && functionAt(value)) || addr(state.data.functions[0] || {}));
+    }
+
+    function headHtml() {
+        const job = current(), one = sample(), total = job?.samples?.length || 0, on = L.isActive(job);
+        return `<div class="bl-head-row br-head"><div class="br-top">${state.back ? button(state.back.label, 'arrow_back', 'none', { data: 'data-br="back"' }) : ''}${button('All Samples', state.back ? '' : 'arrow_back', 'none', { data: 'data-br="home"' })}</div>
+            <div class="bl-head-main"><h2>${esc(one?.name || 'Sample')}</h2><p class="bl-facts">${job ? `${L.statusHtml(one && !on ? one : job)}<span>${esc(L.engineName(job, one))}</span><time>${esc(formatDate(L.jobDate(job)))}</time>` : ''}${one?.sha256 ? `<span class="br-hash"><code title="${esc(one.sha256)}">${esc(one.sha256)}</code>${copyButton(one.sha256, 'SHA-256').replace('data-bl-act', 'data-br')}</span>` : ''}</p></div>
+            <div class="bl-actions">${total > 1 ? `<select class="hd-input" id="br-sample" aria-label="Sample of this job">${job.samples.map((s, i) => `<option value="${i}" ${i === state.index ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}
+                ${on ? button(job.status === 'cancelling' ? 'Stopping' : 'Stop', 'stop', 'none', { data: `data-br="stop" data-job="${esc(job.job_id)}"`, off: job.status === 'cancelling' ? 'The current step ends first' : '' }) : ''}
+                ${state.data && !on ? button('Add to Case', 'add', 'none', { data: 'data-br="case"' }) : ''}
+                ${job ? jobMenu(job, state.index, state.data ? `<button type="button" data-br="files" data-job="${esc(job.job_id)}" data-index="${state.index}">${icon('folder_open')} Show all files</button>` : '') : ''}</div></div>`;
+    }
+
+    /** A sample without a workspace: it is loading, still running, or it failed. */
+    function renderWaiting() {
+        const box = viewOf('sample'), job = current(), one = sample();
+        if (!box || state.view !== 'sample' || state.data) return;
+        if (!box.querySelector('[data-wait]')) { box.innerHTML = '<div data-head></div><div class="bl-panel br-waiting"><div data-progress></div><div data-wait></div></div>'; }
+        paint(box.querySelector('[data-head]'), headHtml());
+        const running = job && L.isActive(job);
+        L.renderProgress(running ? job : {}, box.querySelector('[data-progress]'), state.index);
+        const files = button('Show Log', '', 'none', { data: `data-br="log" data-job="${esc(state.job)}"` });
+        paint(box.querySelector('[data-wait]'), running ? '<p class="hd-muted">The code opens here when the workspace is ready. You can leave this page.</p>'
+            : state.loading ? loading('Loading the workspace')
+            : one?.status === 'failed' ? alertHtml('error', `<strong>The extraction of this sample failed.</strong> ${esc(one.message || 'No reason was recorded.')}`, files)
+            : one?.status === 'cancelled' ? alertHtml('', '<strong>This job was stopped</strong> before a workspace existed.', files)
+            : alertHtml('error', `<strong>There is no workspace to read.</strong> ${esc(state.failed)}`, `${button('Try Again', '', 'none', { data: 'data-br="reload"' })} ${files}`));
+    }
+
+    function renderSample() {
+        const box = viewOf('sample'), data = state.data;
+        box.innerHTML = `<div data-head></div><div class="br-work"><aside class="bl-panel br-side" aria-label="Contents of the workspace">
+                <div class="br-side-top"><div class="mantis-tabs br-tabs" role="tablist" aria-label="Lists">${Object.entries(LISTS).map(([id, label]) => `<button type="button" role="tab" data-br="list" data-list="${id}">${label}</button>`).join('')}</div>
+                <input class="hd-input" id="br-search" type="search" autocomplete="off"><span class="hd-muted" id="br-list-note" role="status"></span></div><div class="br-list dark-scroll" id="br-list"></div></aside>
+            <section class="bl-panel br-main" id="br-main"></section></div>`;
+        paint(box.querySelector('[data-head]'), headHtml());
+        renderList();
+        if (!data.functions.length) $('br-main').innerHTML = stateHtml('empty', 'No functions in this workspace', L.isDotnet(sample()) ? 'The code of a .NET file is in its files. Strings and imports are in the lists.' : 'The engine exported no function.', button('Show All Files', '', 'none', { data: `data-br="files" data-job="${esc(state.job)}" data-index="${state.index}"` }));
+    }
+
+    const textOf = row => row.text || row.value || row.string || '';
+    const refLinks = refs => refs.length ? `<span class="br-refs">${refs.slice(0, 5).map(ref => functionLink(ref)).join('')}${refs.length > 5 ? `<small>+${refs.length - 5}</small>` : ''}</span>` : '';
+    const functionLink = ref => { const fn = functionAt(ref); return fn ? `<button type="button" class="bl-link hd-mono" data-br="function" data-address="${esc(addr(fn))}" title="${esc(addr(fn))}">${esc(fn.name || ref)}</button>` : `<code title="This function was not exported">${esc(ref)}</code>`; };
 
     function renderList() {
-        const list = pane.querySelector('.br-list');
-        if (!list || !state.data) return;
-        const q = state.query.toLowerCase();
-        const rows = state.data[state.view].filter(row => JSON.stringify(row).toLowerCase().includes(q));
-        list.innerHTML = rows.slice(0, 1500).map(row => {
-            if (state.view === 'functions') return `<button type="button" class="br-row ${key(state.address) === key(addr(row)) ? 'active' : ''}" data-address="${esc(addr(row))}"><strong>${esc(row.name)}</strong><small>${esc(addr(row))} · ${esc(row.size || 0)} bytes${row.triage_score ? ` · score ${esc(row.triage_score)}` : ''}</small></button>`;
-            if (state.view === 'strings') return `<div class="br-row"><strong class="br-wrap">${esc(row.text || row.value || row.string || '')}</strong><small>${esc(row.address || '')}</small>${(row.referenced_by || []).slice(0, 5).map(ref => `<button class="br-ref" type="button" data-address="${esc(ref)}">${esc(ref)}</button>`).join('')}</div>`;
-            return `<div class="br-row"><strong>${esc(row.name || row.function || '')}</strong><small>${esc(row.module || row.library || '')}</small>${(row.called_by || []).slice(0, 5).map(ref => `<button class="br-ref" type="button" data-address="${esc(ref)}">${esc(ref)}</button>`).join('')}</div>`;
-        }).join('') || '<div class="br-list-empty">No matches.</div>';
-        if (rows.length > 1500) list.insertAdjacentHTML('beforeend', `<div class="br-list-empty">Showing first 1,500 of ${rows.length}. Narrow the filter.</div>`);
-        list.querySelectorAll('[data-address]').forEach(button => button.addEventListener('click', () => openFunction(button.dataset.address)));
+        const box = $('br-list');
+        if (!box) return;
+        const all = state.data[state.list], words = state.filter.trim().toLowerCase(), name = LISTS[state.list].toLowerCase();
+        const texts = { functions: fn => [fn.name, fn.original_name, addr(fn), fn.module, ...(fn.capabilities || [])], strings: row => [textOf(row), row.address], imports: row => [row.name || row.function, row.module || row.library] }[state.list];
+        const rows = words ? all.filter(row => texts(row).join(' ').toLowerCase().includes(words)) : all;
+        viewOf('sample').querySelectorAll('[data-list]').forEach(el => el.setAttribute('aria-selected', String(el.dataset.list === state.list)));
+        const search = $('br-search');
+        search.placeholder = `Filter ${name}`; search.setAttribute('aria-label', `Filter ${name}`);
+        if (search.value !== state.filter) search.value = state.filter;
+        $('br-list-note').textContent = words ? `${rows.length.toLocaleString()} of ${all.length.toLocaleString()}` : `${all.length.toLocaleString()} ${all.length === 1 ? name.slice(0, -1) : name}`;
+        paint(box, rows.slice(0, NAMES).map(row => {
+            if (state.list === 'functions') return `<button type="button" class="br-row" data-br="function" data-address="${esc(addr(row))}"><strong>${esc(row.name || addr(row))}</strong><small>${esc(addr(row))}${row.size ? `, ${Number(row.size).toLocaleString()} bytes` : ''}${row.capabilities?.length ? `, ${esc(row.capabilities.slice(0, 2).join(', ').replace(/_/g, ' '))}` : ''}</small></button>`;
+            const strings = state.list === 'strings';
+            return `<div class="br-row"><strong>${esc(strings ? textOf(row) : row.name || row.function || '')}</strong><small>${esc(strings ? row.address || '' : row.module || row.library || '')}</small>${refLinks((strings ? row.referenced_by : row.called_by) || [])}</div>`;
+        }).join('') + (rows.length > NAMES ? `<p class="hd-muted bl-pad">The first ${NAMES.toLocaleString()} are listed. Use the filter.</p>` : '') || `<p class="hd-muted bl-pad">${words ? 'Nothing matches the filter.' : `The workspace has no ${name}.`}</p>`);
+        markFunction();
+    }
+    function markFunction(scroll = false) {
+        $('br-list')?.querySelectorAll('.br-row[data-address]').forEach(el => { const on = key(el.dataset.address) === key(state.address); el.toggleAttribute('aria-current', on); if (on && scroll) { const list = $('br-list'); if (el.offsetTop < list.scrollTop || el.offsetTop + el.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = el.offsetTop - list.clientHeight / 3; } });
     }
 
     async function openFunction(address) {
-        if (!state.data || !address) return;
-        state.address = address;
-        state.code = null;
-        renderList(); renderFunction();
-        const revision = state.revision;
+        const fn = functionAt(address);
+        if (!fn) return;
+        Object.assign(state, { address: addr(fn), code: null, codeError: '' });
+        markFunction(true);
+        renderFunction();
+        const revision = state.revision, wanted = state.address;
         try {
-            const code = await json(`${base()}/functions/${encodeURIComponent(address)}`);
-            if (revision !== state.revision || state.address !== address) return;
+            const code = await request(`${base()}/functions/${encodeURIComponent(wanted)}`);
+            if (revision !== state.revision || state.address !== wanted) return;
             state.code = code;
-            renderFunction();
-        } catch (error) { if (revision === state.revision) { message(error.message); renderFunction(); } }
+        } catch (error) { if (revision !== state.revision || state.address !== wanted) return; state.codeError = error.message; }
+        renderCode();
     }
 
+    const draftKey = address => `${state.job}|${state.index}|${key(address)}`;
     function renderFunction() {
-        const target = pane.querySelector('.br-function');
-        if (!target) return;
-        const fn = state.data?.functions.find(row => key(addr(row)) === key(state.address));
-        if (!fn) { target.innerHTML = '<div class="br-empty">Select a function to inspect its code.</div>'; return; }
-        const code = state.code;
-        const note = state.data.notes[key(state.address)] || {};
-        const xrefs = (title, entries) => `<div class="br-xrefs"><b>${title}</b>${entries.length ? entries.map(item => {
-            const found = state.data.functions.find(row => key(addr(row)) === key(item));
-            return `<button type="button" data-address="${esc(item)}">${esc(found?.name || item)}</button>`;
-        }).join('') : '<span>None exported</span>'}</div>`;
-        target.innerHTML = `<div class="br-fn-header"><div><small>${esc(addr(fn))} · ${esc(fn.module || '')}</small><h3>${esc(fn.name)}</h3><div class="br-prototype">${esc(fn.prototype || fn.signature || '')}</div></div><button type="button" class="br-copy" title="Copy function address">Copy address</button></div>
-            <div class="br-xref-wrap">${xrefs('Callers', fn.callers || [])}${xrefs('Callees', fn.callees || [])}</div>
-            <div class="br-code-grid"><div class="br-code-panel"><div class="br-panel-title">Decompiled code</div><pre><code class="language-c">${esc(code?.source || (code ? 'No decompiled source was exported for this function.' : 'Loading…'))}</code></pre></div>
-            <div class="br-code-panel"><div class="br-panel-title">Assembly</div><pre><code class="language-x86asm">${esc(code?.assembly || (code ? 'Assembly was not exported for this function.' : 'Loading…'))}</code></pre></div></div>
-            <div class="br-notes"><div class="br-panel-title">Analyst notes ${note.updated_by ? `<small>Last edited by ${esc(note.updated_by)}</small>` : ''}</div><textarea aria-label="Function notes" placeholder="Record what this function does, evidence, or follow-up steps…">${esc(note.text || '')}</textarea><button type="button" class="br-save">Save notes</button><span class="br-save-status" aria-live="polite"></span></div>`;
-        if (window.hljs) target.querySelectorAll('pre code').forEach(element => window.hljs.highlightElement(element));
-        target.querySelectorAll('[data-address]').forEach(button => button.addEventListener('click', () => openFunction(button.dataset.address)));
-        target.querySelector('.br-copy').addEventListener('click', () => navigator.clipboard.writeText(addr(fn)));
-        target.querySelector('.br-save').addEventListener('click', async () => {
-            const value = target.querySelector('textarea').value;
-            const status = target.querySelector('.br-save-status');
-            const address = state.address, notes = state.data.notes;  // another function can be open when the answer arrives
-            try {
-                notes[key(address)] = await json(`${base()}/functions/${encodeURIComponent(address)}/note`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:value})});
-                status.textContent = 'Saved';
-            } catch (error) { status.textContent = error.message; }
-        });
+        const fn = functionAt(state.address), box = $('br-main');
+        if (!box || !fn) return;
+        const note = state.data.notes[key(state.address)] || {}, draft = state.drafts.get(draftKey(state.address));
+        const uses = (rows, field) => rows.filter(row => (row[field] || []).some(ref => key(ref) === key(state.address)));
+        const strings = uses(state.data.strings, 'referenced_by'), imports = uses(state.data.imports, 'called_by');
+        const calls = imports.length ? imports.map(row => row.name || row.function) : fn.imports_called || [];
+        const row = (label, html) => `<dt>${label}</dt><dd>${html || '<span class="hd-muted">None exported</span>'}</dd>`;
+        const links = refs => refs.length ? `<span class="br-refs">${refs.map(functionLink).join('')}</span>` : '';
+        box.innerHTML = `<div class="br-fn"><div class="br-fn-name"><h3>${esc(fn.name || addr(fn))}</h3><p class="bl-facts"><span class="hd-mono">${esc(addr(fn))}</span>${copyButton(addr(fn), 'address').replace('data-bl-act', 'data-br')}${fn.original_name && fn.original_name !== fn.name ? `<span>Was <code>${esc(fn.original_name)}</code></span>` : ''}${fn.size ? `<span>${Number(fn.size).toLocaleString()} bytes</span>` : ''}</p></div>
+                <div class="br-fn-tools"><div class="mantis-tabs br-code-tabs" role="group" aria-label="Code view">${Object.entries(CODE).map(([id, label]) => `<button type="button" data-br="show" data-show="${id}">${label}</button>`).join('')}</div>
+                <button type="button" class="bl-icon-btn" data-br="copy-code" title="Copy the shown code" aria-label="Copy the shown code">${icon('content_copy')}</button></div></div>
+            <div class="br-code" id="br-code"></div>
+            <div class="br-details"><section><h4>References</h4><dl class="br-facts">${row('Called by', links(fn.callers || []))}${row('Calls', links(fn.callees || []))}${row('Imports', calls.length ? `<code>${calls.map(esc).join(', ')}</code>` : '')}${row('Strings', strings.length ? strings.slice(0, 20).map(s => `<code class="br-text">${esc(textOf(s))}</code>`).join('') : '')}</dl></section>
+                <section><h4><label for="br-note">Notes</label></h4><textarea class="hd-input" id="br-note" placeholder="What the function does, the evidence, and open questions">${esc(draft ?? note.text ?? '')}</textarea>
+                    <div class="br-note-foot">${button('Save Notes', '', 'none', { data: 'data-br="save-note" id="br-save-note"' })}<span class="hd-muted" id="br-note-state" role="status"></span></div></section></div>`;
+        noteState();
+        renderCode();
     }
 
-    let pendingEvidence = null;
-    window.openBinaryReversingEvidence = target => {
-        pendingEvidence = target;
-        if (pane.getClientRects().length) return window.openBinaryReversing();
-        document.querySelector('[data-tab="binary-reversing"]')?.click();
+    function noteState(text = '') {
+        const field = $('br-note');
+        if (!field) return;
+        const note = state.data.notes[key(state.address)] || {}, changed = field.value !== (note.text || '');
+        if (changed) state.drafts.set(draftKey(state.address), field.value); else state.drafts.delete(draftKey(state.address));
+        $('br-save-note').disabled = !changed;
+        $('br-note-state').textContent = text || (changed ? 'Not saved' : note.updated_by ? `Saved by ${note.updated_by}, ${formatDate(note.updated_at)}` : '');
+    }
+
+    function renderCode() {
+        const box = $('br-code');
+        if (!box) return;
+        pane.querySelectorAll('[data-show]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.show === state.show)));
+        box.classList.toggle('is-both', state.show === 'both');
+        const parts = state.show === 'both' ? ['source', 'assembly'] : [state.show], none = { source: 'No decompiled code was exported for this function.', assembly: 'No assembly was exported for this function.' };
+        box.innerHTML = state.codeError ? alertHtml('error', `The code could not be loaded. ${esc(state.codeError)}`, button('Try Again', '', 'none', { data: `data-br="function" data-address="${esc(state.address)}"` }))
+            : !state.code ? loading('Loading the code')
+            : parts.map(id => state.code[id] ? `<pre class="dark-scroll" tabindex="0" role="region" aria-label="${CODE[id]} code"><code class="language-${id === 'source' ? 'c' : 'x86asm'}">${esc(state.code[id])}</code></pre>` : `<p class="hd-muted br-no-code">${none[id]}</p>`).join('');
+        if (window.hljs) box.querySelectorAll('pre code').forEach(el => window.hljs.highlightElement(el));
+        const copy = pane.querySelector('[data-br="copy-code"]');
+        if (copy) copy.disabled = !parts.some(id => state.code?.[id]);
+    }
+
+    // ---- Actions ----
+    const jobOf = d => (state.jobs || []).find(job => job.job_id === d.job);
+    const backHere = () => ({ label: 'Back to Utilities', go: () => goTo('binary-reversing') });
+    const inLab = (d, tab) => { goTo('binary-lab'); window.openBinaryLabJob(d.job, Number(d.index || 0), backHere(), tab); };
+    const actions = {
+        new: () => { show({ view: 'new' }); },
+        home: () => { state.revision += 1; state.loading = false; show({ view: 'history', back: null }); refreshJobs(); },
+        back: () => { const back = state.back; state.back = null; if (state.data) paint(viewOf('sample').querySelector('[data-head]'), headHtml()); back?.go(); },
+        refresh: (d, el) => L.whileBusy(el, () => refreshJobs(true)),
+        forms: () => loadForms(),
+        more: () => { state.limit += ROWS; renderHistory(); },
+        start: d => startForm(d.form),
+        open: d => openSample(d.job, Number(d.index)),
+        reload: () => { state.failed = ''; loadSample(); },
+        files: d => inLab(d, 'deliverables'),
+        log: d => inLab({ index: d.job === state.job ? state.index : 0, ...d }, 'logs'),
+        job: d => inLab(d, 'overview'),
+        zip: d => L.download(`${API_BASE}${L.jobUrl(d.job, '/download')}`),
+        copy: async d => { const ok = await copyText(d.value); toast(ok ? `Copied ${d.what}.` : `The ${d.what} could not be copied.`, ok ? 'success' : 'error'); },
+        stop: async (d, el) => {
+            if (!await window.mantisConfirm(L.stopQuestion)) return;
+            await L.whileBusy(el, () => L.post(L.jobUrl(d.job, '/cancel')));
+            refreshJobs();
+        },
+        delete: async d => {
+            const job = jobOf(d);
+            try { if (!job || !await L.deleteJob(job)) return; } catch (error) { return toast(error.message, 'error'); }
+            state.jobs = state.jobs.filter(row => row !== job);
+            if (state.job === d.job) { state.revision += 1; Object.assign(state, { job: '', data: null, back: null, view: 'history', loading: false }); }
+            show();
+            refreshJobs();
+        },
+        case: (d, el) => L.whileBusy(el, () => window.addAnalysisToCase(state.job, state.index)),
+        'engine-settings': () => { goTo('binary-lab'); window.openBinaryLab('settings'); },
+        'ai-settings': () => window.openSettingsSection?.('ai'),
+        list: d => { Object.assign(state, { list: d.list, filter: '' }); renderList(); $('br-list').scrollTop = 0; },
+        function: d => openFunction(d.address),
+        show: d => { state.show = d.show; renderCode(); },
+        'copy-code': async () => { const text = (state.show === 'both' ? ['source', 'assembly'] : [state.show]).map(id => state.code?.[id]).filter(Boolean).join('\n\n'); const ok = await copyText(text); toast(ok ? 'Copied the code.' : 'The code could not be copied.', ok ? 'success' : 'error'); },
+        'save-note': async (d, el) => {
+            // Another function can be open when the answer arrives.
+            const address = state.address, notes = state.data.notes, text = $('br-note').value, at = draftKey(address);
+            await L.whileBusy(el, async () => {
+                notes[key(address)] = await request(`${base()}/functions/${encodeURIComponent(address)}/note`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+                if (state.drafts.get(at) === text) state.drafts.delete(at);
+            });
+            if (state.address === address) noteState();
+        },
     };
 
-    window.openBinaryReversing = async function (target = pendingEvidence || {}) {
-        pendingEvidence = null;
-        if (!pane.querySelector('.br-shell')) shell();
-        clearPoll();
-        state.job = '';
-        state.index = 0;
-        state.data = null;
-        state.code = null;
-        state.address = '';
-        state.revision += 1;
-        const revision = state.revision;
-        message('Loading analysis history…');
-        pane.querySelector('.br-content').innerHTML = '<div class="br-history-loading"><span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Loading analyzed files…</div>';
-        try {
-            await Promise.all([loadJobs(), loadEngineStatus()]);
-            if (revision !== state.revision) return;
-            if (target?.jobId && state.jobs.some(job => job.job_id === target.jobId)) {
-                state.job = target.jobId;
-                state.index = target.sampleIndex || 0;
-                pane.querySelector('.br-jobs').value = state.job;
-                await openWorkspace();
-                if (target.address && state.job === target.jobId && state.index === (target.sampleIndex || 0)
-                    && state.data?.functions.some(fn => key(addr(fn)) === key(target.address))) {
-                    await openFunction(target.address);
-                }
-                return;
-            }
-            pane.querySelector('.br-jobs').value = '';
-            populateSamples();
-            message('');
-            renderHistory();
-        }
-        catch (error) {
-            message(error.message);
-            pane.querySelector('.br-content').innerHTML = '<div class="br-history-empty">Analysis history could not be loaded. Use Refresh after checking the server connection.</div>';
-        }
+    pane.addEventListener('click', event => {
+        const util = event.target.closest('[data-br-util]');
+        if (util) return show({ util: util.dataset.brUtil });
+        if (event.target.closest('[data-bl-act="setup"]')) return window.openSettingsSection?.('analysis-tools');
+        const el = event.target.closest('[data-br]');
+        if (el && !el.disabled) actions[el.dataset.br]?.(el.dataset, el);
+    });
+    const edited = event => {
+        const el = event.target, form = Object.keys(FORMS).find(id => el.closest(`[data-br-form="${id}"]`));
+        if (el.id === 'br-filter') { state.query = el.value; state.limit = ROWS; renderHistory(); }
+        else if (el.id === 'br-search') { state.filter = el.value; renderList(); }
+        else if (el.id === 'br-note') noteState();
+        else if (el.id === 'br-sample') { if (event.type === 'change') openSample(state.job, Number(el.value), { back: state.back }); }
+        else if (form) { if (el.name === `${FORMS[form].prefix}-engine`) state.engine[form] = el.value; syncForm(form); }
     };
+    pane.addEventListener('input', edited);
+    pane.addEventListener('change', edited);
+
+    // ---- Opening ----
+    let pending = null;
+    /** Opens a sample, and a function of it: { jobId, sampleIndex, address, back: { label, go } }. */
+    window.openBinaryReversingEvidence = target => {
+        pending = target;
+        if (pane.getClientRects().length) window.openBinaryReversing(); else goTo('binary-reversing');
+    };
+
+    /** Without a target it shows what was open before. */
+    window.openBinaryReversing = function () {
+        const target = pending;
+        pending = null;
+        if (!pane.querySelector('.br-shell')) shell();
+        if (target?.jobId) openSample(target.jobId, target.sampleIndex || 0, target);
+        else show();
+        refreshJobs();
+        loadForms();
+        clearInterval(poller);
+        poller = setInterval(async () => {
+            if (polling || document.hidden || !pane.getClientRects().length || !(state.jobs || []).some(L.isActive)) return;
+            polling = true; // the next question would drop a slow answer
+            await refreshJobs();
+            polling = false;
+        }, 2500);
+    };
+
+    window.MantisAIGate?.onChange(() => { if (state.ready) syncForm('enrich'); });
+    window.addEventListener('analysis-tools-changed', () => { if (state.ready) loadForms(); });
+    /** Another person signed in: drop what the last one loaded. */
+    document.addEventListener('mantis:user-changed', () => {
+        const shown = pane.getClientRects().length > 0 && pane.firstElementChild;
+        state = fresh();
+        Object.values(FORMS).forEach(form => { form.picker.files = []; form.picker.source = 'upload'; });
+        pane.innerHTML = '';
+        if (shown) window.openBinaryReversing();
+    });
 })();

@@ -12,14 +12,23 @@ for _p in (_REPO_ROOT, _BACKEND_DIR):
 import data_safety
 data_safety.main_guard()
 
+# Before the other modules, so that their messages during the import reach the log as well.
+import console_logging
+console_logging.configure()
+
 import json
+import socket
+import urllib.parse
+from datetime import date
+import analysis_engines
 import binary_lab as binary_lab_mod
 import binary_reversing as binary_reversing_mod
 import tool_installer
 from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 import requests
 import http_defaults
+from version import __version__
 
 # Every outbound provider call gets a socket timeout unless the caller sets one.
 http_defaults.install()
@@ -47,6 +56,7 @@ from agent_tools.router import router as agent_tools_router
 from sample_similarity.routes import router as similarity_router
 import tg_intel as tg_mod
 import ransomware_monitor as ransomware_monitor_mod
+import ransomware_intel as ransomware_intel_mod
 import ktip_actor_snapshots as ktip_actor_snapshots_mod
 import intel_reports as intel_reports_mod
 import ransom_notes_db as ransom_notes_db_mod
@@ -137,10 +147,6 @@ from intel_query import (
     query_pulsedive_feed, query_pulsedive_feed_links,
 )
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] [%(threadName)s] %(name)s: %(message)s",
-)
 logger = logging.getLogger("mantis.startup")
 
 
@@ -170,7 +176,8 @@ def _timed_task(name: str, func, *args, **kwargs):
         }
         prog_key = "pocindex" if name == "pocindex-init" else name
         t_info = startup_progress.get_task(prog_key)
-        if t_info and t_info.get("state") in ("waiting", "running"):
+        # The PoC index downloads in a thread of its own after this task has ended, and reports its end itself.
+        if prog_key != "pocindex" and t_info and t_info.get("state") in ("waiting", "running"):
             startup_progress.finish(prog_key, "Ready")
         return result
     except Exception as exc:
@@ -256,19 +263,57 @@ def refresh_cti_periodically():
             logger.exception("CTI article sync failed: %s", e)
         time.sleep(interval)
 
-# Paths that must answer without a session even in server mode: the sign-in
-# surface itself, the deployment banner the login page reads, the startup
-# progress the loader polls, and the SSO sign-in flow (itself an auth path).
+# Paths that must answer without a session even in server mode: signing in and out, the deployment mode that the login page reads
+# and the startup progress that the loader polls. Every other account operation needs a session like the rest of the API.
 _SERVER_MODE_PUBLIC_PATHS = {
     "/api/health",
+    "/api/auth/login",
+    "/api/auth/logout",
     "/api/config/deployment",
     "/api/meta/startup-progress",
     "/api/meta/startup-status",
 }
-# Only MANTIS login/session endpoints and token-authenticated agent endpoints
-# bypass browser session-cookie auth in server mode (every /api/agent/* route
-# enforces its own Depends(require_agent) bearer/header token check).
-_SERVER_MODE_PUBLIC_PREFIXES = ("/api/auth/", "/api/agent/")
+# Token-authenticated agent endpoints: every /api/agent/* route enforces its own Depends(require_agent) bearer/header token check.
+_SERVER_MODE_PUBLIC_PREFIXES = ("/api/agent/",)
+
+
+def _bearer_token(request: Request) -> str:
+    header = request.headers.get("authorization") or ""
+    return header[7:].strip() if header.lower().startswith("bearer ") else ""
+
+
+def _reject_cross_origin(request: Request) -> None:
+    """A browser names the page that sent a request. Changes that another website sends with the session cookie are refused.
+    Clients that name no page, such as scripts, are not browsers and pass. A bearer token is never sent by a browser on its own."""
+    if request.method.upper() not in ("POST", "PUT", "PATCH", "DELETE") or _bearer_token(request):
+        return
+    source = (request.headers.get("origin") or request.headers.get("referer") or "").strip()
+    host = (request.headers.get("host") or "").strip().lower()
+    if source and host and urllib.parse.urlsplit(source).netloc.lower() != host:
+        raise HTTPException(status_code=403, detail="Cross-origin state-changing request rejected.")
+
+
+def _protect_workstation(request: Request) -> None:
+    """A workstation has no sign-in, so any website open in the same browser could change its data, or read it by pointing its own name at 127.0.0.1.
+    Requests of other websites are refused, and so are unknown names for this computer. MANTIS_ALLOWED_ORIGINS adds an address, for example of a reverse proxy."""
+    allowed = _cors_origins()
+    if "*" in allowed:
+        return
+    names = {urllib.parse.urlsplit(o).hostname for o in allowed} | {"localhost", socket.gethostname().lower()}
+    try:
+        name = urllib.parse.urlsplit("//" + (request.headers.get("host") or "localhost")).hostname or ""
+    except ValueError:
+        name = ""
+    if request.client and request.client.host in ("127.0.0.1", "::1", "::ffff:127.0.0.1") and name not in names and not name.endswith(".localhost"):
+        try:
+            ipaddress.ip_address(name)
+        except ValueError:
+            raise HTTPException(status_code=403, detail="Unknown host name. Open MANTIS with http://127.0.0.1, or add this address to MANTIS_ALLOWED_ORIGINS.")
+    if (request.headers.get("origin") or "").rstrip("/") in allowed:
+        return
+    if request.headers.get("sec-fetch-site") == "cross-site" and request.headers.get("sec-fetch-mode") != "navigate":
+        raise HTTPException(status_code=403, detail="Request of another website rejected.")
+    _reject_cross_origin(request)
 
 
 def get_current_user(
@@ -312,37 +357,24 @@ def _enforce_server_mode_auth(request: Request) -> None:
     `get_current_user` already returns 401 in server mode, but it was only wired
     into a handful of routes, so the rest of the API (including destructive
     endpoints and the AI/provider settings) answered anonymously. Applied
-    app-wide it covers every current and future route. Workstation mode is
-    untouched: `get_current_user` still resolves the local analyst.
+    app-wide it covers every current and future route. A workstation has no
+    session: `get_current_user` resolves the local analyst, and only requests
+    of other websites are refused.
     """
-    if not deployment_config.is_server_mode():
-        return None
     path = request.url.path
     if not path.startswith("/api/"):
         return None  # static shell, health, docs
-    if path in _SERVER_MODE_PUBLIC_PATHS:
-        return None
+    if not deployment_config.is_server_mode():
+        return _protect_workstation(request)
     if any(path.startswith(p) for p in _SERVER_MODE_PUBLIC_PREFIXES):
+        return None
+    if path in _SERVER_MODE_PUBLIC_PATHS:
+        _reject_cross_origin(request)  # also signing in: another website must not sign a browser in to an account of its choice
         return None
     # Pass the header/cookie explicitly: calling the dependency directly would
     # leave its FastAPI markers (Header(None), Cookie(None)) as the arguments.
-    auth_hdr = request.headers.get("authorization")
-    cookie_tok = request.cookies.get("mantis_session")
-    user = get_current_user(request, auth_hdr, cookie_tok)  # raises 401 without a session
-    # CSRF protection for cookie-authenticated state-changing requests (TS-03)
-    if cookie_tok and not (auth_hdr and auth_hdr.lower().startswith("bearer ")) and request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
-        from urllib.parse import urlsplit
-        expected_host = (request.headers.get("host") or "").strip().lower()
-        origin = (request.headers.get("origin") or "").strip()
-        referer = (request.headers.get("referer") or "").strip()
-        if origin and origin.lower() != "null":
-            if expected_host and urlsplit(origin).netloc.lower() != expected_host:
-                raise HTTPException(status_code=403, detail="Cross-origin state-changing request rejected.")
-        elif origin.lower() == "null":
-            raise HTTPException(status_code=403, detail="Cross-origin state-changing request rejected.")
-        elif referer:
-            if expected_host and urlsplit(referer).netloc.lower() != expected_host:
-                raise HTTPException(status_code=403, detail="Cross-origin state-changing request rejected.")
+    user = get_current_user(request, request.headers.get("authorization"), request.cookies.get("mantis_session"))  # raises 401 without a session
+    _reject_cross_origin(request)
     request.state.lookup_user = str(user.get("id") or user.get("username") or "")
     return None
 
@@ -360,6 +392,12 @@ async def _app_lifespan(_app: FastAPI):
         tg_mod.reconcile_stale_jobs()
     except Exception:
         pass
+    # What the last run left unfinished. Its jobs show as interrupted from the start, not only after somebody opens the list.
+    for recover in (binary_lab_mod.recover_interrupted_jobs, deployment_config.remove_unfinished_uploads):
+        try:
+            recover()
+        except Exception:
+            logger.exception("Recovery after a restart failed")
     start_background_update_loops()
     try:
         yield
@@ -368,9 +406,10 @@ async def _app_lifespan(_app: FastAPI):
             tg_mod.stop_all_jobs()
         except Exception:
             pass
+        hermes_runs.cancel_all(wait_s=15)
         stop_background_update_loops()
 
-app = FastAPI(title="MANTIS", version="0.1.1", lifespan=_app_lifespan, dependencies=[Depends(_enforce_server_mode_auth), Depends(_remember_lookup_user)])
+app = FastAPI(title="MANTIS", version=__version__, lifespan=_app_lifespan, dependencies=[Depends(_enforce_server_mode_auth), Depends(_remember_lookup_user)])
 import tg_mtproto
 app.include_router(tg_mtproto.router, dependencies=[Depends(require_admin_user)])
 _background_updates_started = False
@@ -481,7 +520,7 @@ def _register_startup_progress(heavy_delay: float) -> None:
     for key, label, total, unit in _STARTUP_PROGRESS_TASKS:
         startup_progress.register(key, label, total=total, unit=unit)
     startup_progress.register("yara-repos", "Local YARA repositories", unit="files")
-    startup_progress.skip("yara-repos", "Built on demand (Rule Explorer)")
+    startup_progress.skip("yara-repos", "Built when the Rule Explorer needs it", inactive=True)
     try:
         from datetime import datetime as _dt
         import threat_hunting_library as hunting_library
@@ -493,7 +532,7 @@ def _register_startup_progress(heavy_delay: float) -> None:
             key = hunting_library.progress_key(repo["name"])
             startup_progress.register(key, repo["name"] + " hunting queries", unit="bytes")
             if not repo["enabled"]:
-                startup_progress.skip(key, "Disabled")
+                startup_progress.skip(key, "Turned off", inactive=True)
                 continue
             try:
                 last = _dt.fromisoformat(repo["last_sync"]).timestamp() if repo["last_sync"] else 0
@@ -610,12 +649,27 @@ def _delayed_heavy_startup(delay_s: float):
 
 @app.get("/api/meta/startup-progress")
 def startup_progress_status():
-    """Per-dataset download progress for the first-run loading screen."""
-    return startup_progress.snapshot()
+    """Per-dataset download progress for the background activity indicator."""
+    status, retryable = startup_progress.snapshot(), _startup_retry_tasks()
+    for task in status["tasks"]:
+        task["can_retry"] = task["key"].startswith("hunt-") or task["key"] in retryable
+    return status
+
+
+def _startup_retry_tasks() -> Dict[str, tuple]:
+    """Tasks that can be started again without a restart: progress key -> (name of the task, function)."""
+    return {
+        "misp-clusters": ("misp-clusters", download_misp_clusters),
+        "pocindex": ("pocindex-init", pocindex_mod._download_worker),  # one update. `init_pocindex` would start a second update loop
+        "yara-forge": ("yara-forge", download_yara_forge),
+        "yara-elastic": ("yara-elastic", download_elastic_yara),
+        "yaraify": ("yaraify", download_yaraify),
+        "malpedia-yara": ("malpedia-yara", download_malpedia_yara),
+    }
 
 
 @app.post("/api/meta/startup-progress/retry/{task_key}")
-def retry_startup_progress_task(task_key: str):
+def retry_startup_progress_task(task_key: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     """Retry a failed or timed-out startup initialization task."""
     t_info = startup_progress.get_task(task_key)
     if not t_info:
@@ -627,17 +681,10 @@ def retry_startup_progress_task(task_key: str):
                 hunting_library.sync(repo["name"])
                 return {"ok": True, "task_key": task_key, "state": "running"}
         raise HTTPException(status_code=404, detail="Hunting repository not found")
-    task_map = {
-        "misp-clusters": ("misp-clusters", download_misp_clusters),
-        "pocindex": ("pocindex-init", pocindex_mod.init_pocindex),
-        "yara-forge": ("yara-forge", download_yara_forge),
-        "yara-elastic": ("yara-elastic", download_elastic_yara),
-        "yaraify": ("yaraify", download_yaraify),
-        "malpedia-yara": ("malpedia-yara", download_malpedia_yara),
-    }
+    task_map = _startup_retry_tasks()
     if task_key in task_map:
         tname, fn = task_map[task_key]
-        startup_progress.start(task_key, message="Retrying...")
+        startup_progress.start(task_key, message="Starting again")
         threading.Thread(target=_timed_task, args=(tname, fn), daemon=True, name=f"retry-{task_key}").start()
         return {"ok": True, "task_key": task_key, "state": "running"}
     raise HTTPException(status_code=400, detail="Task does not support manual retry")
@@ -694,25 +741,14 @@ def health_check():
 def get_deployment_config(request: Request):
     """Returns deployment mode, and role-appropriate tool/staging metadata when authenticated (TS-01)."""
     if not deployment_config.is_server_mode():
-        return deployment_config.get_deployment_summary()
-    auth_hdr = request.headers.get("authorization") or ""
-    token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else (request.cookies.get("mantis_session") or "")
+        return {**deployment_config.get_deployment_summary(), "engines": analysis_engines.states(host_paths=True)}
+    token = _bearer_token(request) or request.cookies.get("mantis_session") or ""
     user = auth_service.verify_session_token(token) if token else None
     if not user:
         return {"mode": "server", "is_server": True}
-    summary = deployment_config.get_deployment_summary()
-    if user.get("role") == "admin":
-        return summary
-    # Authenticated non-admin analysts: expose staging item names/sizes and tool booleans, never raw host paths
-    tools_avail = {k: {"found": bool(v.get("found"))} for k, v in (summary.get("tools") or {}).items()}
-    staging_safe = {
-        cat: [
-            {"name": item["name"], "is_dir": item["is_dir"], "size_bytes": item["size_bytes"], "modified": item["modified"], "path": item["name"]}
-            for item in items
-        ]
-        for cat, items in (summary.get("staging") or {}).items()
-    }
-    return {"mode": "server", "is_server": True, "tools": tools_avail, "staging": staging_safe}
+    is_admin = user.get("role") == "admin"
+    summary = deployment_config.get_deployment_summary() if is_admin else deployment_config.get_analyst_summary()
+    return {**summary, "engines": analysis_engines.states(host_paths=is_admin)}
 
 
 @app.post("/api/config/deployment/mode")
@@ -739,10 +775,16 @@ def set_deployment_mode_endpoint(
     return deployment_config.get_deployment_summary()
 
 
+def _sees_host_paths(user: Dict[str, Any]) -> bool:
+    return user.get("role") == "admin" or not deployment_config.is_server_mode()
+
+
 @app.get("/api/staging/list")
-def list_staging_files_endpoint(category: str = "all"):
-    """Lists files/directories available in server staging (samples, stealer_logs)."""
-    return deployment_config.list_staging_items(category)
+def list_staging_files_endpoint(category: str = "all", current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Files of the shared storage (samples, stealer_logs)."""
+    if category not in ("all", *deployment_config.STAGING_CATEGORIES):
+        raise HTTPException(status_code=400, detail="Invalid staging category.")
+    return deployment_config.list_staging_items(category, host_paths=_sees_host_paths(current_user))
 
 
 # ===========================================================================
@@ -770,8 +812,8 @@ class ResetUserPasswordRequest(BaseModel):
 
 
 class UserKeySaveRequest(BaseModel):
-    provider: str
-    key: str
+    provider: str = Field(pattern=r"^\s*[A-Za-z0-9_.-]{1,60}\s*$")
+    key: str = Field(max_length=16384)
 
 
 from ti_cases_routes import build_router as build_ti_cases_router
@@ -779,40 +821,34 @@ app.include_router(build_ti_cases_router(get_current_user, require_admin_user))
 
 
 @app.post("/api/staging/upload")
-async def staging_upload_endpoint(
+def staging_upload_endpoint(
     category: str = Form("samples"),
     files: List[UploadFile] = File(...),
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Upload malware samples or stealer logs directly into server drop zones via Web UI."""
-    if category not in ("samples", "stealer_logs"):
-        raise HTTPException(status_code=400, detail=f"Invalid staging category: {category}")
+    """Upload files into the shared storage. Each file succeeds or fails on its own: `results` names every one.
+    HTTP 207 when only some were saved. When none was saved, the status and `detail` belong to the first file."""
+    if category not in deployment_config.STAGING_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Invalid staging category.")
+    files = [f for f in files if f.filename]
     if not files:
         raise HTTPException(status_code=400, detail="No files provided for upload.")
-
-    saved_items = []
-    for f in files:
-        if not f.filename:
-            continue
-        try:
-            saved = deployment_config.save_staging_file(category, f.filename, f.file)
-            saved_items.append(saved)
-        except deployment_config.StagingLimitError as le:
-            raise HTTPException(status_code=413, detail=str(le))
-        except deployment_config.StagingConflictError as ce:
-            raise HTTPException(status_code=409, detail=str(ce))
-        except ValueError as ve:
-            raise HTTPException(status_code=400, detail=str(ve))
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Failed to save file {f.filename}: {e}")
-
-    return {
-        "success": True,
+    results = [deployment_config.staging_upload_outcome(category, f.filename, f.file) for f in files]
+    codes = [r.pop("http") for r in results]
+    saved = [r["item"] for r in results if r["item"]]
+    body = {
+        "success": len(saved) == len(files),
+        "partial": 0 < len(saved) < len(files),
         "category": category,
-        "count": len(saved_items),
-        "items": saved_items,
-        "staging": deployment_config.list_staging_items(category),
+        "count": len(saved),
+        "failed": len(files) - len(saved),
+        "items": saved,
+        "results": results,
+        "staging": deployment_config.list_staging_items(category, host_paths=_sees_host_paths(current_user)),
     }
+    if not saved:
+        body["detail"] = results[0]["detail"]
+    return JSONResponse(body, status_code=200 if body["success"] else 207 if saved else codes[0])
 
 
 @app.delete("/api/staging/item")
@@ -821,49 +857,49 @@ def staging_delete_item_endpoint(
     filename: str = Query(...),
     admin: Dict[str, Any] = Depends(require_admin_user),
 ):
-    """Delete a file or folder from server drop zones via Web UI."""
-    if category not in ("samples", "stealer_logs"):
-        raise HTTPException(status_code=400, detail=f"Invalid staging category: {category}")
+    """Delete a file or folder from the shared storage."""
+    if category not in deployment_config.STAGING_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Invalid staging category.")
     try:
         deleted = deployment_config.delete_staging_file(category, filename)
-        if not deleted:
-            raise HTTPException(status_code=404, detail=f"Item '{filename}' not found in {category}.")
-        return {
-            "success": True,
-            "category": category,
-            "filename": filename,
-            "staging": deployment_config.list_staging_items(category),
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error deleting file: {e}")
-
-
-
-def _request_is_https(request: Request) -> bool:
-    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
-    if proto:
-        return proto == "https"
-    try:
-        return request.url.scheme == "https"
-    except Exception:
-        return False
+    except OSError:
+        logger.exception("Deleting from the shared storage failed")
+        raise HTTPException(status_code=409, detail="The file could not be deleted. An analysis may still be reading it. Try again later.") from None
+    if not deleted:
+        raise HTTPException(status_code=404, detail="This file is no longer in the shared storage.")
+    return {
+        "success": True,
+        "category": category,
+        "filename": filename,
+        "staging": deployment_config.list_staging_items(category, host_paths=True),
+    }
 
 
 def _cookie_secure(request: Request) -> bool:
     """Whether the session cookie is marked Secure.
 
-    `MANTIS_COOKIE_SECURE` forces the value (1/0); otherwise it mirrors the
-    scheme of the request, so HTTPS deployments get a Secure cookie while
-    plain-HTTP installs keep working.
+    `MANTIS_COOKIE_SECURE` forces the value (1/0); otherwise it follows the scheme of the request. Behind an HTTPS proxy, Uvicorn
+    sets that scheme from X-Forwarded-Proto, but only when the proxy is trusted: this computer, or what FORWARDED_ALLOW_IPS names.
+    The header itself is never read here, because every client can send it.
     """
     raw = (os.environ.get("MANTIS_COOKIE_SECURE") or "auto").strip().lower()
     if raw in {"1", "true", "yes", "on"}:
         return True
     if raw in {"0", "false", "no", "off"}:
         return False
-    return _request_is_https(request)
+    return request.url.scheme == "https"
+
+
+def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+    response.set_cookie(
+        key="mantis_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(request),
+        max_age=86400 * 7,
+        path="/",
+    )
 
 
 @app.post("/api/auth/login")
@@ -886,15 +922,7 @@ def auth_login(req: LoginRequest, response: Response, request: Request):
         raise HTTPException(status_code=401, detail="Invalid username or password.")
     login_throttle.get_throttle().reset(req.username, client_addr)
     token = auth_service.create_session_token(user)
-    response.set_cookie(
-        key="mantis_session",
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=_cookie_secure(request),
-        max_age=86400 * 7,
-        path="/",
-    )
+    _set_session_cookie(response, request, token)
     return {"success": True, "token": token, "user": user}
 
 
@@ -912,15 +940,16 @@ def auth_logout(request: Request, response: Response):
             auth_service.revoke_session(token)
         except Exception as e:
             logger.warning("Session revocation failed: %s", e)
-    response.delete_cookie(key="mantis_session", path="/")
+    response.delete_cookie(key="mantis_session", path="/", httponly=True, samesite="lax", secure=_cookie_secure(request))
     return {"success": True}
 
 
 @app.get("/api/auth/me")
 def auth_me(current_user: Dict[str, Any] = Depends(get_current_user)):
+    account = auth_service.get_user_by_id(current_user["id"]) if current_user.get("mode") == "server" else None
     return {
         "authenticated": True,
-        "user": current_user,
+        "user": {**current_user, **({k: account[k] for k in ("created_at", "last_login")} if account else {})},
         "mode": current_user.get("mode", "workstation"),
     }
 
@@ -935,8 +964,14 @@ def auth_create_user(req: CreateUserRequest, admin: Dict[str, Any] = Depends(req
     try:
         new_u = auth_service.create_user(req.username, req.password, req.role)
         return {"success": True, "user": new_u}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except auth_service.UsernameTakenError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise _account_error(exc)
+
+
+def _account_error(exc: ValueError) -> HTTPException:
+    return HTTPException(status_code=403 if isinstance(exc, auth_service.ReservedAccountError) else 400, detail=str(exc))
 
 
 class UserActiveRequest(BaseModel):
@@ -955,7 +990,7 @@ def auth_set_user_active(
     try:
         updated = auth_service.set_user_active(user_id, req.is_active)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise _account_error(exc)
     if not updated:
         raise HTTPException(status_code=404, detail="User not found.")
     return {"success": True, "user": updated}
@@ -968,7 +1003,7 @@ def auth_delete_user(user_id: str, admin: Dict[str, Any] = Depends(require_admin
     try:
         deleted = auth_service.delete_user(user_id)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise _account_error(exc)
     if not deleted:
         raise HTTPException(status_code=404, detail="User not found.")
     return {"success": True, "deleted": user_id}
@@ -1014,10 +1049,15 @@ def auth_change_password(
     if current_user.get("id") == "workstation_user":
         raise HTTPException(status_code=400, detail="Cannot change password for local workstation guest.")
 
-    # Authenticate current password
+    # The same limit as signing in, so an open session cannot be used to guess the password.
+    throttle, client_addr = login_throttle.get_throttle(), request.client.host if request.client else ""
+    if wait := throttle.retry_after(current_user["username"], client_addr):
+        raise HTTPException(status_code=429, detail=f"Too many failed attempts. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
     user = auth_service.authenticate_user(current_user["username"], req.current_password)
     if not user:
+        throttle.register_failure(current_user["username"], client_addr)
         raise HTTPException(status_code=400, detail="Current password is incorrect.")
+    throttle.reset(current_user["username"], client_addr)
 
     if len(req.new_password) < auth_service.MIN_ADMIN_PASSWORD_LEN:
         raise HTTPException(
@@ -1030,15 +1070,7 @@ def auth_change_password(
     # Issue refreshed session token
     refreshed_user = auth_service.get_user_by_id(current_user["id"]) or user
     new_token = auth_service.create_session_token(refreshed_user)
-    response.set_cookie(
-        key="mantis_session",
-        value=new_token,
-        httponly=True,
-        samesite="lax",
-        secure=_cookie_secure(request),
-        max_age=86400 * 7,
-        path="/",
-    )
+    _set_session_cookie(response, request, new_token)
 
     return {
         "success": True,
@@ -1064,7 +1096,10 @@ def auth_reset_user_password(
             detail=f"New password must be at least {auth_service.MIN_ADMIN_PASSWORD_LEN} characters long."
         )
 
-    auth_service.set_user_password(user_id, req.new_password, persist_env=False)
+    try:
+        auth_service.set_user_password(user_id, req.new_password, persist_env=False)
+    except ValueError as exc:
+        raise _account_error(exc)
     return {
         "success": True,
         "message": f"Password for '{user['username']}' updated successfully."
@@ -1096,7 +1131,7 @@ def save_user_key_endpoint(req: UserKeySaveRequest, current_user: Dict[str, Any]
         raise HTTPException(status_code=400, detail="This field does not hold an API key.")
     import enterprise_providers
     if req.provider.strip().lower() in enterprise_providers.PROVIDERS:
-        raise HTTPException(status_code=400, detail="Save this provider under Enterprise Threat Intelligence in Settings, API Keys.")
+        raise HTTPException(status_code=400, detail="Save this provider on its own card in Settings, API Keys.")
     auth_service.save_user_api_key(current_user["id"], req.provider, req.key)
     return {
         "success": True,
@@ -1126,7 +1161,7 @@ def delete_user_key_endpoint(provider: str, current_user: Dict[str, Any] = Depen
     """Remove a personal API key for the current logged-in analyst."""
     import enterprise_providers
     if provider.strip().lower() in enterprise_providers.PROVIDERS:
-        raise HTTPException(status_code=400, detail="Remove this provider under Enterprise Threat Intelligence in Settings, API Keys.")
+        raise HTTPException(status_code=400, detail="Remove this provider on its own card in Settings, API Keys.")
     auth_service.delete_user_api_key(current_user["id"], provider)
     return {"success": True, "deleted": provider}
 
@@ -1139,18 +1174,23 @@ class FeedToggleRequest(BaseModel):
     enabled: bool
 
 
+def _tip_key(tip_key: str = Header("", alias="x-tip-key"), current_user: Dict[str, Any] = Depends(get_current_user)) -> str:
+    """The Kaspersky TIP token of this browser, else the one that this analyst saved."""
+    return _analyst_key(tip_key, current_user, "tip")
+
+
 class FeedExportRequest(BaseModel):
     feed_ids: list[str]
 
 @app.get("/api/feeds/catalog")
-def feeds_catalog_list(tip_key: str = Header("", alias="x-tip-key"), current_user: Dict[str, Any] = Depends(get_current_user)):
+def feeds_catalog_list(tip_key: str = Depends(_tip_key), current_user: Dict[str, Any] = Depends(get_current_user)):
     import feed_intel
     import feed_manager
     try:
         return {"sources": feed_manager.get_feed_list(tip_key), "unique_indicators": feed_intel.unique_indicator_count()}
-    except Exception as e:
+    except Exception:
         logger.exception("Failed to get feed catalog")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="The feed directory could not be loaded. Details are in the MANTIS log.")
 
 
 @app.get("/api/feeds/indicators")
@@ -1163,6 +1203,7 @@ def feeds_browse_indicators(
     until: str = "",
     limit: int = 50,
     offset: int = 0,
+    tip_key: str = Depends(_tip_key),
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     import feed_intel
@@ -1175,43 +1216,33 @@ def feeds_browse_indicators(
         until=until[:40],
         limit=limit,
         offset=offset,
+        tip_key=tip_key,
     )
 
 
 @app.get("/api/feeds/indicators/detail")
-def feeds_indicator_detail(value: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+def feeds_indicator_detail(value: str, tip_key: str = Depends(_tip_key), current_user: Dict[str, Any] = Depends(get_current_user)):
     import feed_intel
-    return feed_intel.indicator_detail(value[:300])
+    return feed_intel.indicator_detail(value[:300], tip_key)
 
-
-@app.post("/api/feeds/{feed_id}/refresh")
-async def feeds_single_refresh(
-    feed_id: str,
-    force: bool = True,
-    admin: Dict[str, Any] = Depends(require_admin_user),
-):
-    import feed_intel
-    res = await asyncio.to_thread(feed_intel.refresh_single_feed, feed_id[:100], force)
-    if not res.get("ok"):
-        raise HTTPException(status_code=int(res.get("status") or 400), detail=res.get("reason", "Refresh failed"))
-    return res
 
 @app.post("/api/feeds/catalog/sync")
-def feeds_catalog_sync(tip_key: str = Header("", alias="x-tip-key"), admin: Dict[str, Any] = Depends(require_admin_user)):
+def feeds_catalog_sync(tip_key: str = Depends(_tip_key), admin: Dict[str, Any] = Depends(require_admin_user)):
     import feed_manager
     try:
         res = feed_manager.sync_catalog()
         if not res.get("ok"):
-            raise HTTPException(status_code=500, detail=res.get("reason", "unknown error"))
+            logger.warning("Feed directory: %s", res.get("reason"))
+            raise HTTPException(status_code=502, detail="The feed directory could not be read. The saved list stays. Details are in the MANTIS log.")
         return {"sources": feed_manager.get_feed_list(tip_key), "added": res.get("added", 0)}
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         logger.exception("Failed to sync feed catalog")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="The feed directory could not be synchronized. Details are in the MANTIS log.")
 
 @app.post("/api/feeds/toggle")
-def feeds_catalog_toggle(req: FeedToggleRequest, tip_key: str = Header("", alias="x-tip-key"), admin: Dict[str, Any] = Depends(require_admin_user)):
+def feeds_catalog_toggle(req: FeedToggleRequest, tip_key: str = Depends(_tip_key), admin: Dict[str, Any] = Depends(require_admin_user)):
     import feed_manager
     try:
         result = feed_manager.toggle_feed(req.id, req.enabled, tip_key)
@@ -1220,12 +1251,12 @@ def feeds_catalog_toggle(req: FeedToggleRequest, tip_key: str = Header("", alias
         return result
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         logger.exception("Failed to toggle feed")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="The feed could not be changed. Details are in the MANTIS log.")
 
 @app.post("/api/feeds/kaspersky/refresh")
-def feeds_kaspersky_refresh(force: bool = False, tip_key: str = Header("", alias="x-tip-key"), current_user: Dict[str, Any] = Depends(get_current_user)):
+def feeds_kaspersky_refresh(force: bool = False, tip_key: str = Depends(_tip_key), current_user: Dict[str, Any] = Depends(get_current_user)):
     # Without force only feeds that are due are read. Loading all of them again uses quota and changes the data of everyone.
     if force:
         require_admin_user(current_user)
@@ -1260,7 +1291,7 @@ def feeds_offensive_agency_overview():
 
 @app.post("/api/feeds/offensive-agency/refresh")
 def feeds_offensive_agency_refresh(force: bool = False,
-                                   tip_key: str = Header("", alias="x-tip-key"), admin: Dict[str, Any] = Depends(require_admin_user)):
+                                   tip_key: str = Depends(_tip_key), admin: Dict[str, Any] = Depends(require_admin_user)):
     """Sync the exposed-AI-agent tracker into the reputation-feed store."""
     import offensive_agency
     import feed_manager
@@ -1269,7 +1300,7 @@ def feeds_offensive_agency_refresh(force: bool = False,
         result = offensive_agency.refresh(force=force)
     except Exception as exc:
         logger.exception("offensive.agency sync failed")
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(status_code=502, detail="offensive.agency could not be synchronized. Details are in the MANTIS log.")
     sources = feed_manager.get_feed_list(tip_key)
     if not result.get("ok"):
         return {"ok": False, "result": result, "sources": sources}
@@ -1291,7 +1322,8 @@ def feeds_offensive_agency_lookup(req: OffensiveAgencyLookupRequest):
     try:
         result = offensive_agency.lookup(indicators)
     except offensive_agency.OffensiveAgencyError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        logger.warning("Offensive Agency lookup failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Offensive Agency did not answer. Try again later.")
     matches = []
     for match in result.get("matches") or []:
         hosts = match.get("hosts") or []
@@ -1383,7 +1415,7 @@ def aof_intelligence_detail(page: str, record_id: str):
 
 @app.post("/api/feeds/offensive-ai-intel/refresh")
 def feeds_offensive_ai_intel_refresh(force: bool = True,
-                                     tip_key: str = Header("", alias="x-tip-key"), admin: Dict[str, Any] = Depends(require_admin_user)):
+                                     tip_key: str = Depends(_tip_key), admin: Dict[str, Any] = Depends(require_admin_user)):
     """Manually synchronize aggregated infrastructure and curated incidents."""
     import offensive_ai_intel
     import feed_manager
@@ -1500,7 +1532,7 @@ def feeds_netapi_status(current_user: Dict[str, Any] = Depends(get_current_user)
 def feeds_netapi_refresh(
     feed_id: str = "netapi_ip_active",
     force: bool = True,
-    tip_key: str = Header("", alias="x-tip-key"),
+    tip_key: str = Depends(_tip_key),
     admin_user: Dict[str, Any] = Depends(require_admin_user),
 ):
     """Manually synchronize one or all NetAPI feeds into reputation_feeds.db."""
@@ -1568,7 +1600,7 @@ def netapi_bulk_match(req: NetApiBulkMatchRequest, current_user: Dict[str, Any] 
 
 
 @app.post("/api/feeds/export")
-def feeds_export(req: FeedExportRequest, tip_key: str = Header("", alias="x-tip-key"), current_user: Dict[str, Any] = Depends(get_current_user)):
+def feeds_export(req: FeedExportRequest, tip_key: str = Depends(_tip_key), current_user: Dict[str, Any] = Depends(get_current_user)):
     from feed_manager import export_feed_csv, get_feed_list
 
     feed_ids = list(dict.fromkeys(req.feed_ids))
@@ -1580,7 +1612,7 @@ def feeds_export(req: FeedExportRequest, tip_key: str = Header("", alias="x-tip-
         if source is None:
             raise HTTPException(status_code=404, detail="A selected feed no longer exists.")
         if source["status"] == "not-configured":
-            raise HTTPException(status_code=403, detail="Configure a Kaspersky TIP token to download this feed.")
+            raise HTTPException(status_code=403, detail=source["locked_reason"])
         if source.get("export_blocked"):
             raise HTTPException(status_code=403, detail=f"{source['name']} cannot be downloaded. {source['export_blocked']}")
         if not source["record_count"]:
@@ -1591,16 +1623,30 @@ def feeds_export(req: FeedExportRequest, tip_key: str = Header("", alias="x-tip-
         headers={"Content-Disposition": 'attachment; filename="mantis-data-feeds.csv"', "Cache-Control": "no-store"},
     )
 
-@app.get("/api/feeds/status")
+# Below every refresh with a name of its own: the first route that fits an address answers.
+@app.post("/api/feeds/{feed_id}/refresh")
+async def feeds_single_refresh(
+    feed_id: str,
+    force: bool = True,
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    import feed_intel
+    res = await asyncio.to_thread(feed_intel.refresh_single_feed, feed_id[:100], force)
+    if not res.get("ok"):
+        raise HTTPException(status_code=int(res.get("status") or 400), detail=res.get("reason", "Refresh failed"))
+    return res
 
+
+@app.get("/api/feeds/status")
 def feeds_status(current_user: Dict[str, Any] = Depends(get_current_user)):
     """Compact feed health for Settings (no new page)."""
     import feed_intel as _fi
     import phish_feeds as _pf
     try:
         out = _fi.feed_status()
-    except Exception as e:
-        out = {"sources": [], "error": str(e)[:200]}
+    except Exception:
+        logger.exception("The feed status could not be read")
+        out = {"sources": [], "error": "The feed status could not be read."}
     try:
         op = _pf.feed_status()
         out["openphish"] = {
@@ -1845,8 +1891,8 @@ def _key_status(user: Dict[str, Any], given: Optional[Dict[str, str]] = None) ->
                        "account": bool(account), "server": bool(server), "unreadable": unreadable, "note": intel_query.key_note(key_id, key)}
     import enterprise_providers
     for row in enterprise_providers.status(user["id"]):
-        if row["provider"] != "gti":
-            out[row["provider"]] = {"status": "ready" if row["configured"] else "missing_key", "source": "account" if row["configured"] else None, "account": row["configured"], "server": False, "unreadable": False, "note": None}
+        if row["provider"] != "gti" and row["group"] in ("intelligence", "infrastructure"):  # the others are not in IOC Search
+            out[row["provider"]] = {"status": "ready" if row["configured"] else "missing_key", "source": {"personal": "account", "shared": "server"}.get(row["source"]), "account": row["personal"], "server": row["source"] == "shared", "unreadable": False, "note": None}
     return out
 
 
@@ -1873,6 +1919,8 @@ def _populate_user_keys(req: IntelRequest, user_id: str) -> IntelRequest:
                 setattr(req, field, value)
     except Exception as e:
         logger.warning("Saved keys were not available: %s", type(e).__name__)
+    import enterprise_gti
+    enterprise_gti.allow(user_id, getattr(req, "vt_key", "") or "")
     return req
 
 
@@ -2233,14 +2281,15 @@ def ai_sso_signout(req: Optional[dict] = None, current_user: Dict[str, Any] = De
 
 
 def _todays_server_keys() -> Dict[str, str]:
-    """Shared server-configured keys for Team Server daily briefings (never personal browser keys)."""
+    """Keys that the administrator shares, for the daily briefing of a Team Server. Everybody reads it, so personal keys are never used."""
+    shared = intel_query.provider_server_key
     return {
-        "rwlive_key": (os.getenv("RWLIVE_API_KEY") or "").strip(),
-        "abusech_key": (os.getenv("ABUSECH_API_KEY") or "").strip(),
-        "github_key": (os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_API_KEY") or "").strip(),
-        "vt_key": (os.getenv("VT_API_KEY") or "").strip(),
-        "greynoise_key": (os.getenv("GREYNOISE_API_KEY") or "").strip(),
-        "otx_key": (os.getenv("OTX_API_KEY") or "").strip(),
+        "rwlive_key": "",  # ransomware_intel asks for the shared key and knows whether its records may be saved
+        "abusech_key": shared("abusech", ("ABUSECH_API_KEY",)),
+        "github_key": shared("github", ("GITHUB_TOKEN", "GITHUB_API_TOKEN", "GITHUB_API_KEY")),
+        "vt_key": shared("vt"),
+        "greynoise_key": shared("greynoise", ("GREYNOISE_API_KEY",)),
+        "otx_key": shared("otx", ("OTX_API_KEY",)),
     }
 
 
@@ -2263,6 +2312,7 @@ def todays_intelligence(req: TodaysIntelRequest, current_user: Dict[str, Any] = 
         name: (getattr(req, name) or "").strip()
         for name in ("rwlive_key", "abusech_key", "github_key", "vt_key", "greynoise_key", "otx_key")
     }
+    ransomware_intel_mod.access(keys["rwlive_key"])  # a workstation remembers the key that its browser sent
     try:
         if req.local_refresh and not req.refresh:
             daily_briefing.invalidate_views()
@@ -3429,7 +3479,7 @@ def delete_exposure_query(tool_id: str, query_id: str, admin: Dict[str, Any] = D
 def exposure_monitor_refresh(req: ExposureRefreshRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
     import exposure_monitor
     try:
-        return exposure_monitor.refresh(req.tool_id, {**req.model_dump(), "validin_key": _analyst_key(req.validin_key, current_user, "validin")})
+        return exposure_monitor.refresh(req.tool_id, {**req.model_dump(), **{f"{name}_key": _analyst_key(getattr(req, f"{name}_key"), current_user, name) for name in ("shodan", "fofa", "censys", "zoomeye", "validin")}})
     except exposure_monitor.CheckRunning as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
@@ -4586,10 +4636,21 @@ def _monitor_payload(req: RansomwareMonitorRequest) -> dict:
         "rebuild_snapshot": req.rebuild_snapshot,
     }
 
-def _serve_ransomware_monitor(page_name: str, req: RansomwareMonitorRequest):
+def _ransomware_access(given: str, user: Dict[str, Any]):
+    """The Ransomware.live access of this analyst: the key of the request, the saved key, or the key that the administrator shares."""
+    key = _analyst_key(given, user, "ransomware_live")
+    if not key:
+        ransomware_monitor_mod.remember_key("")  # a key that was removed in Settings is not used any more
+    return ransomware_intel_mod.access(key)
+
+def _stored_ransomware_access(user: Dict[str, Any]):
+    """The same access for pages that only read claims from this computer. Their requests carry no key, which says nothing about a removed one."""
+    return ransomware_intel_mod.access(_analyst_key("", user, "ransomware_live"))
+
+def _serve_ransomware_monitor(page_name: str, req: RansomwareMonitorRequest, user: Dict[str, Any]):
     try:
         return ransomware_monitor_mod.serve_page(
-            page_name, _monitor_payload(req), req.force_refresh, req.rebuild_snapshot
+            page_name, {**_monitor_payload(req), "rwlive_key": _ransomware_access(req.rwlive_key, user)}, req.force_refresh, req.rebuild_snapshot
         )
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e.args[0]) if e.args else "Record not found.")
@@ -4622,8 +4683,8 @@ def ransomlook_export(req: RansomLookExportRequest, admin: Dict[str, Any] = Depe
     return query_ransomlook_export(req.db, _analyst_key(req.ransomlook_key, admin, "ransomlook"))
 
 @app.post("/api/ransomware-monitor/overview")
-def ransomware_monitor_overview(req: RansomwareMonitorRequest):
-    return _serve_ransomware_monitor("overview", req)
+def ransomware_monitor_overview(req: RansomwareMonitorRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _serve_ransomware_monitor("overview", req, current_user)
 
 class IntelReportRequest(BaseModel):
     days: int = 30
@@ -4704,12 +4765,12 @@ def intel_reports_brief(req: IntelReportRequest, kind: str = "", value: str = ""
 @app.get("/api/intel-reports/landscape")
 def intel_reports_landscape_list_get(days: int = 30, current_user: Dict[str, Any] = Depends(get_current_user)):
     import country_landscape as ctl_mod
-    return ctl_mod.list_countries(_landscape_days(days))
+    return ctl_mod.list_countries(_landscape_days(days), _stored_ransomware_access(current_user))
 
 @app.post("/api/intel-reports/landscape")
 def intel_reports_landscape_list_post(req: CountryLandscapeRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
     import country_landscape as ctl_mod
-    return ctl_mod.list_countries(_landscape_days(req.days))
+    return ctl_mod.list_countries(_landscape_days(req.days), _stored_ransomware_access(current_user))
 
 @app.get("/api/intel-reports/landscape/{code}")
 def intel_reports_landscape_detail_get(
@@ -4740,6 +4801,7 @@ def intel_reports_landscape_detail_get(
             is_admin=is_admin,
             page=page,
             page_size=page_size,
+            ransomware_access=_stored_ransomware_access(current_user),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -4766,45 +4828,45 @@ def intel_reports_landscape_detail_post(
             is_admin=is_admin,
             page=req.page,
             page_size=req.page_size,
+            ransomware_access=_stored_ransomware_access(current_user),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.post("/api/ransomware-monitor/victims")
-def ransomware_monitor_victims(req: RansomwareMonitorRequest):
-    return _serve_ransomware_monitor("victims", req)
+def ransomware_monitor_victims(req: RansomwareMonitorRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _serve_ransomware_monitor("victims", req, current_user)
 
 @app.post("/api/ransomware-monitor/groups")
-def ransomware_monitor_groups(req: RansomwareMonitorRequest):
-    return _serve_ransomware_monitor("groups", req)
+def ransomware_monitor_groups(req: RansomwareMonitorRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _serve_ransomware_monitor("groups", req, current_user)
 
 @app.post("/api/ransomware-monitor/group-profile")
-def ransomware_monitor_group_profile(req: RansomwareMonitorRequest):
+def ransomware_monitor_group_profile(req: RansomwareMonitorRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
     group = (req.group or req.q or "").strip()
     if not group or "\n" in group or "\r" in group or len(group) > 200:
         raise HTTPException(status_code=400, detail="Invalid ransomware group.")
-    payload = _monitor_payload(req)
-    payload["group"] = group
+    payload = {**_monitor_payload(req), "group": group, "rwlive_key": _ransomware_access(req.rwlive_key, current_user)}
     try:
         return ransomware_monitor_mod.serve_page("group-profile", payload, req.force_refresh, req.rebuild_snapshot)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e.args[0]) if e.args else "Record not found.")
 
 @app.post("/api/ransomware-monitor/trends")
-def ransomware_monitor_trends(req: RansomwareMonitorRequest):
-    return _serve_ransomware_monitor("trends", req)
+def ransomware_monitor_trends(req: RansomwareMonitorRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _serve_ransomware_monitor("trends", req, current_user)
 
 @app.post("/api/ransomware-monitor/regions")
-def ransomware_monitor_regions(req: RansomwareMonitorRequest):
-    return _serve_ransomware_monitor("regions", req)
+def ransomware_monitor_regions(req: RansomwareMonitorRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _serve_ransomware_monitor("regions", req, current_user)
 
 @app.post("/api/ransomware-monitor/infrastructure")
-def ransomware_monitor_infrastructure(req: RansomwareMonitorRequest):
-    return _serve_ransomware_monitor("infrastructure", req)
+def ransomware_monitor_infrastructure(req: RansomwareMonitorRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _serve_ransomware_monitor("infrastructure", req, current_user)
 
 @app.post("/api/ransomware-monitor/ransom-notes")
-def ransomware_monitor_ransom_notes(req: RansomwareMonitorRequest):
-    return _serve_ransomware_monitor("ransom-notes", req)
+def ransomware_monitor_ransom_notes(req: RansomwareMonitorRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _serve_ransomware_monitor("ransom-notes", req, current_user)
 
 class CustomRansomNotePayload(BaseModel):
     id: str = ""
@@ -4837,18 +4899,25 @@ def get_custom_ransom_notes(
     return ransom_notes_db_mod.list_custom_notes(q=q, group=group, page=page, page_size=page_size)
 
 @app.post("/api/ransomware-monitor/custom-notes")
-def create_custom_ransom_note(req: CustomRansomNotePayload):
+def create_custom_ransom_note(req: CustomRansomNotePayload, current_user: Dict[str, Any] = Depends(get_current_user)):
     if not ransom_notes_db_mod:
         raise HTTPException(status_code=503, detail="Custom notes DB module not available")
     try:
         data = req.dict() if hasattr(req, "dict") else dict(req)
-        note = ransom_notes_db_mod.create_custom_note(data, author="local_analyst")
+        note = ransom_notes_db_mod.create_custom_note(data, author=str(current_user.get("username") or "local_analyst"))
         return {"status": "success", "note": note}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.exception("Custom ransom note could not be saved")
         raise HTTPException(status_code=500, detail="The note could not be saved.")
+
+def _own_ransom_note(note_id: str, user: Dict[str, Any]) -> None:
+    """Every analyst reads the notes. Only the author and administrators change or delete one."""
+    note = ransom_notes_db_mod.get_custom_note(note_id)
+    if note and user.get("role") != "admin" and note.get("author") != user.get("username"):
+        raise HTTPException(status_code=403, detail=f"Only {note.get('author') or 'its author'} or an administrator can change this note.")
+
 
 @app.get("/api/ransomware-monitor/custom-notes/{note_id}")
 def get_custom_ransom_note(note_id: str):
@@ -4860,9 +4929,10 @@ def get_custom_ransom_note(note_id: str):
     return note
 
 @app.put("/api/ransomware-monitor/custom-notes/{note_id}")
-def update_custom_ransom_note(note_id: str, req: CustomRansomNotePayload):
+def update_custom_ransom_note(note_id: str, req: CustomRansomNotePayload, current_user: Dict[str, Any] = Depends(get_current_user)):
     if not ransom_notes_db_mod:
         raise HTTPException(status_code=503, detail="Custom notes DB module not available")
+    _own_ransom_note(note_id, current_user)
     try:
         data = req.dict() if hasattr(req, "dict") else dict(req)
         updated = ransom_notes_db_mod.update_custom_note(note_id, data)
@@ -4878,22 +4948,23 @@ def update_custom_ransom_note(note_id: str, req: CustomRansomNotePayload):
         raise HTTPException(status_code=500, detail="The note could not be saved.")
 
 @app.delete("/api/ransomware-monitor/custom-notes/{note_id}")
-def delete_custom_ransom_note(note_id: str):
+def delete_custom_ransom_note(note_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     if not ransom_notes_db_mod:
         raise HTTPException(status_code=503, detail="Custom notes DB module not available")
+    _own_ransom_note(note_id, current_user)
     success = ransom_notes_db_mod.delete_custom_note(note_id)
     if not success:
         raise HTTPException(status_code=404, detail="Custom ransom note not found")
     return {"status": "success", "deleted_id": note_id}
 
 @app.post("/api/ransomware-monitor/crypto")
-def ransomware_monitor_crypto(req: RansomwareMonitorRequest):
-    return _serve_ransomware_monitor("crypto", req)
+def ransomware_monitor_crypto(req: RansomwareMonitorRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _serve_ransomware_monitor("crypto", req, current_user)
 
 # Legacy documented watchlist routes kept deprecated for backwards compatibility (no UI).
 @app.post("/api/ransomware-monitor/watchlist", deprecated=True)
-def ransomware_monitor_watchlist(req: RansomwareMonitorRequest):
-    return _serve_ransomware_monitor("watchlist", req)
+def ransomware_monitor_watchlist(req: RansomwareMonitorRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _serve_ransomware_monitor("watchlist", req, current_user)
 
 @app.post("/api/ransomware-monitor/watchlist/add", deprecated=True)
 def ransomware_monitor_watchlist_add(req: RansomwareMonitorRequest):
@@ -5252,7 +5323,7 @@ def misp_galaxy_search(category: str = "all", q: str = "", limit: int = 100, off
 @app.get("/api/knowledge/{section}")
 def knowledge_browse(section: str, q: str = "", source: str = "", type: str = "", platform: str = "", country: str = "",
                      sector: str = "", region: str = "", limit: int = 24, offset: int = 0,
-                     tip_key: str = Header(default="", alias="x-tip-key")):
+                     tip_key: str = Depends(_tip_key)):
     """Threat Actors ("threat-actor") and Malware & Tools ("malware-tools") with independent filters.
 
     Kaspersky records need a TIP key. They are fetched only when that source is selected; other views use the stored snapshot.
@@ -5939,7 +6010,8 @@ def _tip_feature_call(fn, *args):
     try:
         return fn(*args)
     except TipError as exc:
-        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        # A 401 would sign the analyst out of a MANTIS server, but only the Kaspersky token was refused.
+        raise HTTPException(status_code=424 if exc.status == 401 else exc.status, detail=str(exc)) from exc
 
 
 class TipLookupRequest(BaseModel):
@@ -5949,7 +6021,7 @@ class TipLookupRequest(BaseModel):
 
 
 @app.post("/api/ktip/lookup")
-def ktip_lookup(req: TipLookupRequest, tip_key: str = Header("", alias="x-tip-key"), current_user: Dict[str, Any] = Depends(get_current_user)):
+def ktip_lookup(req: TipLookupRequest, tip_key: str = Depends(_tip_key), current_user: Dict[str, Any] = Depends(get_current_user)):
     import ktip_features as tip
     from intel_query import query_tip
     value = req.value.strip()
@@ -5979,29 +6051,64 @@ def ktip_lookup(req: TipLookupRequest, tip_key: str = Header("", alias="x-tip-ke
 
 
 @app.get("/api/ktip/access")
-def ktip_access(tip_key: str = Header("", alias="x-tip-key")):
+def ktip_access(tip_key: str = Depends(_tip_key)):
     """Last known token, license and quota state. Sends no request to Kaspersky."""
     from ktip_features import infrastructure_ready, saved_access
     return {**saved_access(tip_key), "campaign_infrastructure": infrastructure_ready()} if tip_key.strip() else {}
 
 
 @app.post("/api/ktip/access")
-def ktip_access_check(tip_key: str = Header("", alias="x-tip-key")):
+def ktip_access_check(tip_key: str = Depends(_tip_key)):
     """Reads token, agreement and license state from Kaspersky. Changes nothing there."""
     from ktip_features import check_access, infrastructure_ready
     return {**_tip_feature_call(check_access, tip_key), "campaign_infrastructure": infrastructure_ready()}
 
 
 @app.get("/api/ktip/reports/search")
-def ktip_reports_search(q: str, skip: int = 0, tip_key: str = Header("", alias="x-tip-key")):
+def ktip_reports_search(q: str, skip: int = 0, tip_key: str = Depends(_tip_key)):
     from ktip_features import report_search
     if not q.strip() or len(q) > 500 or not 0 <= skip <= 10000:
         raise HTTPException(status_code=400, detail="Enter a report search term.")
     return _tip_feature_call(report_search, q.strip(), tip_key, skip)
 
 
+class TipReportFileRequest(BaseModel):
+    kind: str
+    language: str = ""
+
+
+@app.get("/api/ktip/reports")
+def ktip_report_library(start: date, end: date, response: Response, refresh: bool = False, tip_key: str = Depends(_tip_key)):
+    """Reports published between two days. Kaspersky is asked only when no list in memory covers them."""
+    from ktip_features import report_list
+    if end < start or start.year < 2000 or end.year > 2100:
+        raise HTTPException(status_code=400, detail="The first day must be before the last day.")
+    response.headers["Cache-Control"] = "no-store"
+    return _tip_feature_call(report_list, start, end, tip_key, refresh)
+
+
+@app.get("/api/ktip/reports/{report_id}")
+def ktip_report_details(report_id: str, response: Response, tip_key: str = Depends(_tip_key)):
+    from ktip_features import report_details
+    response.headers["Cache-Control"] = "no-store"
+    return _tip_feature_call(report_details, _require_id(report_id, "Kaspersky report ID", _SAFE_ID_RE), tip_key)
+
+
+@app.post("/api/ktip/reports/{report_id}/file")
+def ktip_report_file(report_id: str, req: TipReportFileRequest, tip_key: str = Depends(_tip_key)):
+    """Hands one report file to the analyst who asked for it. MANTIS keeps no copy."""
+    from ktip_features import REPORT_FILES, report_file
+    report_id = _require_id(report_id, "Kaspersky report ID", _SAFE_ID_RE)
+    if req.kind not in REPORT_FILES or not re.fullmatch(r"(?:[A-Za-z]{2}(?:-[A-Za-z]{2})?)?", req.language):
+        raise HTTPException(status_code=400, detail="Unsupported report file.")
+    content, ending, media = _tip_feature_call(report_file, report_id, req.kind, req.language, tip_key)
+    return Response(content, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="kaspersky-{report_id}{ending}"', "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+    })
+
+
 @app.get("/api/ktip/sandbox/{task_id}/{kind}/{md5}")
-def ktip_sample_archive(task_id: UUID, kind: str, md5: str, tip_key: str = Header("", alias="x-tip-key")):
+def ktip_sample_archive(task_id: UUID, kind: str, md5: str, tip_key: str = Depends(_tip_key)):
     from ktip_features import download_sample
     data = _tip_feature_call(download_sample, str(task_id), kind, md5, tip_key)
     return StreamingResponse(iter([data]), media_type="application/zip", headers={
@@ -6017,17 +6124,17 @@ def _own_tip_key(tip_key: str) -> str:
 
 
 @app.get("/api/ktip/actors")
-def get_ktip_actors(force: bool = False, tip_key: str = Header(..., alias="x-tip-key")):
+def get_ktip_actors(force: bool = False, tip_key: str = Depends(_tip_key)):
     return _ktip_or_raise(ktip_actor_snapshots_mod.actors(_own_tip_key(tip_key), force_refresh=force))
 
 @app.get("/api/ktip/actors/{actor_id}")
-def get_ktip_actor_profile(actor_id: str, force: bool = False, tip_key: str = Header(..., alias="x-tip-key")):
+def get_ktip_actor_profile(actor_id: str, force: bool = False, tip_key: str = Depends(_tip_key)):
     actor_id = _require_id(actor_id, "Kaspersky actor ID", _SAFE_ID_RE)
     profile = _ktip_or_raise(ktip_actor_snapshots_mod.profile(actor_id, _own_tip_key(tip_key), force_refresh=force))
     return {**profile, "display": knowledge_base_mod.kaspersky_display(profile)}
 
 @app.get("/api/ktip/actors/{actor_id}/samples")
-def get_ktip_actor_samples(actor_id: str, force: bool = False, tip_key: str = Header(..., alias="x-tip-key")):
+def get_ktip_actor_samples(actor_id: str, force: bool = False, tip_key: str = Depends(_tip_key)):
     actor_id = _require_id(actor_id, "Kaspersky actor ID", _SAFE_ID_RE)
     return _ktip_or_raise(ktip_actor_snapshots_mod.samples(actor_id, _own_tip_key(tip_key), force_refresh=force))
 
@@ -6363,10 +6470,8 @@ def cti_sources():
             out["last_collected"] = state.get("fetched_at") or ""
         finally:
             conn.close()
-        out["failed_sources"] = sum(
-            1 for s in out.get("sources", [])
-            if s.get("enabled") and str(s.get("status") or "").startswith(("Error", "Invalid", "Temporary", "Rate", "Articles refused"))
-        )
+        out["failed_sources"] = sum(1 for s in out.get("sources", []) if s.get("needs_attention"))
+        out["restricted_sources"] = sum(1 for s in out.get("sources", []) if s.get("restricted"))
         return out
 
     return _cti_call_or_rebuild("CTI sources", _load_sources)
@@ -6462,12 +6567,11 @@ def cti_source_add(req: CtiSourceAddRequest, admin: Dict[str, Any] = Depends(req
     name = (req.name or "").strip()[:200] or host
     cat = (req.category or "").strip()
     sid = cti_db_mod.source_id_for(url, host)
-    conn = cti_db_mod.connect()
-    try:
-        exists = conn.execute("SELECT id FROM sources WHERE id = ?",
-                              (sid,)).fetchone()
-    finally:
-        conn.close()
+    # The same feed with another spelling of its address would be collected twice.
+    key = cti_collect_mod.feed_key(url)
+    exists = next((s for s in cti_db_mod.get_sources() if s["id"] == sid or cti_collect_mod.feed_key(s["feed_url"]) == key), None)
+    if exists and exists["id"] != sid:
+        return {"id": exists["id"], "created": False}
     cti_db_mod.upsert_source({"feed_url": url, "title": name, "feed_type": "",
                               "category": cat, "description": "", "domain": host,
                               "discovery": "manual"}, keep_name=bool(exists))
@@ -7072,9 +7176,9 @@ def tg_monitor_stats(current_user: Dict[str, Any] = Depends(get_current_user)):
 # Breach Watcher Engine
 # ---------------------------------------------------------------------------
 class LeakLookupReq(BaseModel):
-    query: str
-    query_type: str = "domain"
-    key: Optional[str] = ""
+    query: str = Field("", max_length=253)
+    query_type: str = Field("domain", max_length=20)
+    key: str = Field("", max_length=500)
 
 @app.get("/api/breach-watcher/feed")
 def breach_watcher_feed(page: int = 1, page_size: int = 20, query: str = "", source: str = "", verification: str = "", refresh: bool = False):
@@ -7099,9 +7203,15 @@ def breach_watcher_hibp_dataclasses():
 def breach_watcher_hibp_breach_name(name: str):
     return breach_watcher.get_hibp_breach_by_name(name)
 
+@app.get("/api/breach-watcher/leak-lookup/status")
+def breach_watcher_leak_lookup_status(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Whether the check is turned on, for which domains, and whose key it would use. Sends no request."""
+    return breach_watcher.leak_lookup_status(_analyst_key("", current_user, "leaklookup"))
+
 @app.post("/api/breach-watcher/leak-lookup/search")
-def breach_watcher_leak_lookup(req: LeakLookupReq):
-    return breach_watcher.search_leak_lookup(query=req.query, query_type=req.query_type, key=req.key)
+def breach_watcher_leak_lookup(req: LeakLookupReq, response: Response, current_user: Dict[str, Any] = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    return breach_watcher.search_leak_lookup(query=req.query, query_type=req.query_type, key=_analyst_key(req.key, current_user, "leaklookup"))
 
 @app.get("/api/breach-watcher/stats")
 def breach_watcher_stats(refresh: bool = False):
@@ -7181,33 +7291,14 @@ class CveEnrichRequest(BaseModel):
     refresh: bool = False
 
 
-def _local_aem_cve_summary(cve_id: str) -> Dict[str, Any]:
-    """Read-only local AEM applicability summary for a CVE. Never creates aem.db or makes network calls."""
+def _local_aem_cve_summary(cve_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """Assets of the user's own profiles that a CVE may concern. Never creates aem.db or makes network calls."""
     try:
-        from aem import db as aem_db
-        if not os.path.exists(aem_db.DB_PATH):
-            return {"available": False, "tracked_assets": 0, "matching_assets": 0, "states": {}}
-        with aem_db.connect() as conn:
-            tracked = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
-            rows = conn.execute(
-                "SELECT state, COUNT(DISTINCT asset_id) FROM findings WHERE UPPER(cve_id) = ? GROUP BY state",
-                (cve_id.upper(),),
-            ).fetchall()
-            asset_rows = conn.execute(
-                """SELECT a.id, a.name, a.environment, a.asset_type, f.state, f.updated_at
-                   FROM findings f JOIN assets a ON a.id = f.asset_id
-                   WHERE UPPER(f.cve_id) = ?
-                   ORDER BY f.updated_at DESC LIMIT 15""",
-                (cve_id.upper(),),
-            ).fetchall()
-        states = {str(r[0]): int(r[1]) for r in rows if r[0]}
-        matched_assets = [
-            {"id": r[0], "name": r[1], "environment": r[2] or "", "asset_type": r[3] or "", "state": r[4] or "", "updated_at": r[5] or ""}
-            for r in asset_rows
-        ]
-        return {"available": True, "tracked_assets": int(tracked), "matching_assets": sum(states.values()), "states": states, "assets": matched_assets}
+        from aem import applicability as aem_applicability
+        return aem_applicability.cve_summary(cve_id, user)
     except Exception:
-        return {"available": False, "tracked_assets": 0, "matching_assets": 0, "states": {}, "assets": []}
+        logger.exception("Asset applicability of %s could not be read", cve_id)
+        return {"available": False, "error": "Asset applicability could not be read.", "tracked_assets": 0, "matching_assets": 0, "states": {}, "assets": []}
 
 
 def _approved_cte_cve_relationships(cve_id: str, limit: int = 12) -> Dict[str, Any]:
@@ -7232,7 +7323,7 @@ def api_poc_enrich(req: CveEnrichRequest, current_user: Dict[str, Any] = Depends
     except Exception:
         logger.warning("Saved keys were not available for CVE details")
     try:
-        out = cve_enrichment.enrich(req.cve, keys["nvd"], keys["vulncheck"], req.refresh)
+        out = cve_enrichment.enrich(req.cve, keys["nvd"], keys["vulncheck"], req.refresh, owner=str(current_user["id"]))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     cve_upper = req.cve.strip().upper()
@@ -7247,7 +7338,7 @@ def api_poc_enrich(req: CveEnrichRequest, current_user: Dict[str, Any] = Depends
     mentions["approved_cte_count"] = approved_cte["total"]
     mentions["approved_cte_error"] = approved_cte["error"]
     out["cti_mentions"] = mentions
-    out["aem_applicability"] = _local_aem_cve_summary(cve_upper)
+    out["aem_applicability"] = _local_aem_cve_summary(cve_upper, current_user)
     return out
 
 
@@ -7374,6 +7465,18 @@ def ai_case_export_json(case_id: str, admin: Dict[str, Any] = Depends(require_ad
         logger.exception("MANTIS AI case JSON export failed")
         raise HTTPException(status_code=500, detail="MANTIS AI case JSON export failed.")
 
+@app.get("/api/ai/case/{case_id}/export-workspace")
+def ai_case_export_workspace(case_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
+    try:
+        data = ai_case_mod.export_case_workspace(case_id)
+        return Response(data["content"], media_type="application/zip", headers={"Content-Disposition": f"attachment; filename=\"{data['filename']}\""})
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception:
+        logger.exception("MANTIS AI workspace export failed")
+        raise HTTPException(status_code=500, detail="MANTIS AI workspace export failed. Check backend logs for diagnostics.")
+
+
 class AiCaseAeadRequest(BaseModel):
     case_id: str = ""
     indicator: str = ""
@@ -7389,9 +7492,11 @@ class AiCaseAeadRequest(BaseModel):
 def ai_case_aead_run(req: AiCaseAeadRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
     try:
         return ai_case_mod.run_case_aead(req.dict())
-    except Exception as e:
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
         logger.exception("MANTIS AI AEAD run failed")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="MANTIS AI AEAD run failed. Check backend logs for diagnostics.")
 
 
 @app.get("/api/ai/case/{case_id}/report-html")
@@ -7404,10 +7509,10 @@ def ai_case_report_html(case_id: str, admin: Dict[str, Any] = Depends(require_ad
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         logger.exception("MANTIS AI case HTML report generation failed")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="MANTIS AI case HTML report generation failed. Check backend logs for diagnostics.")
 
 @app.get("/api/ai/reports")
-def ai_reports_list():
+def ai_reports_list(admin: Dict[str, Any] = Depends(require_admin_user)):  # reports of AI cases, which only administrators open
     try:
         return {"reports": ai_case_mod.list_saved_reports()}
     except Exception as e:
@@ -7416,7 +7521,7 @@ def ai_reports_list():
 
 
 @app.get("/api/ai/reports/{filename}")
-def ai_report_get_file(filename: str):
+def ai_report_get_file(filename: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     from fastapi.responses import HTMLResponse
     reports_dir = os.path.join(ai_case_mod.DATA_DIR, "reports")
     safe_name = os.path.basename(filename)
@@ -7687,9 +7792,14 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
     return _run_windows_picker(script, start)
 
 
+def _lab_view(result: Any, user: Dict[str, Any]) -> Any:
+    """Job records, logs and settings name folders of the server. Analysts of a Team Server get them without these."""
+    return result if _sees_host_paths(user) else binary_lab_mod.without_host_paths(result, folders=analysis_engines.folders())
+
+
 @app.get("/api/binary-lab/status")
-def binary_lab_status():
-    return binary_lab_mod.engine_status()
+def binary_lab_status(current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _lab_view(binary_lab_mod.engine_status(), current_user)
 
 
 class ToolInstallRequest(BaseModel):
@@ -7699,7 +7809,35 @@ class ToolInstallRequest(BaseModel):
 
 @app.get("/api/binary-lab/tools")
 def binary_lab_tools_status(admin: Dict[str, Any] = Depends(require_admin_user)):
-    return tool_installer.status()
+    return _tools_status()
+
+
+def _tools_status() -> Dict[str, Any]:
+    return {**tool_installer.status(), "engines": analysis_engines.states(host_paths=True)}
+
+
+class EnginePathRequest(BaseModel):
+    path: str = ""
+
+
+@app.put("/api/binary-lab/tools/{engine}/path")
+def binary_lab_engine_path(engine: Literal["ida", "ghidra", "goresym", "ilspycmd"], req: EnginePathRequest, admin: Dict[str, Any] = Depends(require_admin_user)):
+    """Saves where an engine is on this host. An empty path goes back to automatic detection."""
+    try:
+        analysis_engines.set_path(engine, req.path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _tools_status()
+
+
+@app.post("/api/binary-lab/tools/{engine}/check")
+def binary_lab_engine_check(engine: Literal["ida", "ghidra", "goresym", "ilspycmd"], admin: Dict[str, Any] = Depends(require_admin_user)):
+    """Runs an engine once on a few harmless bytes. The result appears in the status of the tools."""
+    try:
+        analysis_engines.start_check(engine)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return _tools_status()
 
 
 @app.post("/api/binary-lab/tools/ida-upload")
@@ -7779,14 +7917,15 @@ def binary_lab_tools_install(req: ToolInstallRequest, admin: Dict[str, Any] = De
 @app.get("/api/binary-lab/settings")
 def binary_lab_settings(current_user: Dict[str, Any] = Depends(get_current_user)):
     scope_id, is_admin = _ai_user_ctx(current_user)
-    return binary_lab_mod.get_settings(mask=True, scope_id=scope_id, is_admin=is_admin)
+    return _lab_view({**binary_lab_mod.get_settings(mask=True, scope_id=scope_id, is_admin=is_admin), "engines": analysis_engines.states()}, current_user)
 
 
 @app.post("/api/binary-lab/settings")
 def binary_lab_settings_save(req: dict, current_user: Dict[str, Any] = Depends(get_current_user)):
     scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return binary_lab_mod.save_settings(req or {}, scope_id=scope_id, is_admin=is_admin)
+        saved = binary_lab_mod.save_settings(req or {}, scope_id=scope_id, is_admin=is_admin)
+        return _lab_view({**saved, "engines": analysis_engines.states()}, current_user)
     except Exception as exc:
         _raise_ai_http_error(exc, "Binary Lab settings save failed")
 
@@ -7861,29 +8000,29 @@ def binary_lab_jobs(limit: int = 50, sample_sha256: str = "", current_user: Dict
     scope_id, is_admin = _ai_user_ctx(current_user)
     if sample_sha256 and not re.fullmatch(r"[a-fA-F0-9]{64}", sample_sha256):
         raise HTTPException(status_code=422, detail="Expected a SHA-256 sample identity.")
-    return binary_lab_mod.list_jobs(limit=limit, scope_id=scope_id, is_admin=is_admin, sample_sha256=sample_sha256.lower())
+    return _lab_view(binary_lab_mod.list_jobs(limit=limit, scope_id=scope_id, is_admin=is_admin, sample_sha256=sample_sha256.lower()), current_user)
 
 
 @app.get("/api/binary-lab/jobs/{job_id}", dependencies=[Depends(_lab_job_access)])
-def binary_lab_job(job_id: str):
+def binary_lab_job(job_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     try:
-        return binary_lab_mod.get_job(job_id)
+        return _lab_view(binary_lab_mod.get_job(job_id), current_user)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.get("/api/binary-lab/jobs/{job_id}/catalogs", dependencies=[Depends(_lab_job_access)])
-def binary_lab_job_catalogs(job_id: str, sample_index: int = 0):
+def binary_lab_job_catalogs(job_id: str, sample_index: int = 0, current_user: Dict[str, Any] = Depends(get_current_user)):
     try:
-        return binary_lab_mod.get_job_catalogs(job_id, sample_index=sample_index)
+        return _lab_view(binary_lab_mod.get_job_catalogs(job_id, sample_index=sample_index), current_user)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.get("/api/binary-lab/jobs/{job_id}/triage", dependencies=[Depends(_lab_job_access)])
-def binary_lab_job_triage(job_id: str, sample_index: int = 0):
+def binary_lab_job_triage(job_id: str, sample_index: int = 0, current_user: Dict[str, Any] = Depends(get_current_user)):
     try:
-        return binary_lab_mod.get_job_triage(job_id, sample_index=sample_index)
+        return _lab_view(binary_lab_mod.get_job_triage(job_id, sample_index=sample_index), current_user)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
@@ -7891,9 +8030,9 @@ def binary_lab_job_triage(job_id: str, sample_index: int = 0):
 
 
 @app.get("/api/binary-lab/jobs/{job_id}/ida-log", dependencies=[Depends(_lab_job_access)])
-def binary_lab_job_ida_log(job_id: str, sample_index: int = 0):
+def binary_lab_job_ida_log(job_id: str, sample_index: int = 0, current_user: Dict[str, Any] = Depends(get_current_user)):
     try:
-        return binary_lab_mod.get_job_ida_log(job_id, sample_index=sample_index)
+        return _lab_view(binary_lab_mod.get_job_ida_log(job_id, sample_index=sample_index), current_user)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -7905,7 +8044,7 @@ def _binary_lab_evidence(file_id: int, settings: dict, scope_id: str, is_admin: 
     folder = binary_lab_mod.UPLOADS_DIR / f"upload-{secrets.token_hex(6)}"
     try:
         copy = evidence_mod.lab_copy(file_id, opendir_routes._access(user, "owner_id"), folder)
-        return binary_lab_mod.start_job([str(copy)], settings, scope_id=scope_id, is_admin=is_admin)
+        return _lab_view(binary_lab_mod.start_job([str(copy)], settings, scope_id=scope_id, is_admin=is_admin), user)
     except Exception as exc:
         shutil.rmtree(folder, ignore_errors=True)
         if isinstance(exc, evidence_mod.NotFound):
@@ -7924,7 +8063,7 @@ def binary_lab_start_path(payload: dict, current_user: Dict[str, Any] = Depends(
     if evidence := re.fullmatch(r"evidence:(\d{1,18})", path):
         return _binary_lab_evidence(int(evidence[1]), payload.get("settings") or {}, scope_id, is_admin, current_user)
     try:
-        return binary_lab_mod.create_job_from_path(path, payload.get("settings") or {}, scope_id=scope_id, is_admin=is_admin)
+        return _lab_view(binary_lab_mod.create_job_from_path(path, payload.get("settings") or {}, scope_id=scope_id, is_admin=is_admin), current_user)
     except Exception as exc:
         _raise_ai_http_error(exc, "Binary Lab job start failed")
 
@@ -7943,7 +8082,7 @@ def binary_lab_start_upload(
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid config JSON: {exc}")
     try:
-        return binary_lab_mod.create_job_from_uploads(files, overrides, scope_id=scope_id, is_admin=is_admin)
+        return _lab_view(binary_lab_mod.create_job_from_uploads(files, overrides, scope_id=scope_id, is_admin=is_admin), current_user)
     except Exception as exc:
         _raise_ai_http_error(exc, "Binary Lab upload job failed")
 
@@ -7966,7 +8105,7 @@ def binary_lab_cancel_job(job_id: str, current_user: Dict[str, Any] = Depends(ge
 def binary_lab_resume_job(job_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     scope_id, is_admin = _ai_user_ctx(current_user)
     try:
-        return binary_lab_mod.resume_job(job_id, scope_id=scope_id, is_admin=is_admin)
+        return _lab_view(binary_lab_mod.resume_job(job_id, scope_id=scope_id, is_admin=is_admin), current_user)
     except Exception as exc:
         _raise_ai_http_error(exc, "Binary Lab job resume failed")
 
@@ -7975,7 +8114,7 @@ def binary_lab_resume_job(job_id: str, current_user: Dict[str, Any] = Depends(ge
 def binary_lab_retry_report(job_id: str, sample_index: int, user: Dict[str, Any] = Depends(get_current_user)):
     scope_id, is_admin = _ai_user_ctx(user)
     try:
-        return binary_lab_mod.retry_sample_report(job_id, sample_index, scope_id=scope_id, is_admin=is_admin)
+        return _lab_view(binary_lab_mod.retry_sample_report(job_id, sample_index, scope_id=scope_id, is_admin=is_admin), user)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
 
@@ -8069,15 +8208,18 @@ def binary_lab_create_case(job_id: str, payload: dict = None):
 # Domain routers extracted in Phase 6 (Malware Repository & Credential Stealer)
 from routers.malware_db_routes import build_router as build_malware_db_router
 from routers.credential_stealer_routes import build_router as build_credential_stealer_router
-from routers.api_catalog_routes import build_router as build_api_catalog_router
+from routers.api_catalog_routes import build_router as build_api_catalog_router, every_route
 from routers.visualizations_routes import build_router as build_visualizations_router
 from routers.aem_routes import build_router as build_aem_router
 from routers.enterprise_routes import build_router as build_enterprise_router
+from routers.agentic_routes import build_router as build_agentic_router
+import hermes_runs
 app.include_router(build_malware_db_router(get_current_user, require_admin_user))
 app.include_router(build_credential_stealer_router(get_current_user, require_admin_user))
 app.include_router(build_visualizations_router(get_current_user, require_admin_user))
 app.include_router(build_aem_router(get_current_user, require_admin_user))
 app.include_router(build_enterprise_router(get_current_user, require_admin_user))
+app.include_router(build_agentic_router(get_current_user, require_admin_user))
 app.include_router(build_api_catalog_router(app))
 
 
@@ -8121,12 +8263,13 @@ def _apply_default_openapi_tags(target_app: FastAPI) -> None:
         ("/api/tg/auth", "Telegram Authentication"),
         ("/api/tg", "Telegram Toolkit"),
         ("/api/discord", "Discord Intelligence"),
+        ("/api/agentic", "Agentic AI"),
         ("/api/agent", "Agent & MCP"),
         ("/api/user/", "Settings & API Keys"),
         ("/api/settings", "Settings & API Keys"),
         ("/api/netapi", "Settings & API Keys"),
     )
-    for route in target_app.routes:
+    for route in every_route(target_app):
         path = getattr(route, "path", "")
         if not path.startswith("/api/"):
             continue
@@ -8145,6 +8288,14 @@ def _apply_default_openapi_tags(target_app: FastAPI) -> None:
 _apply_default_openapi_tags(app)
 
 # Mount frontend static files as fallback route (must remain at the end of the file)
-app.mount("/", StaticFiles(directory=frontend_path, html=True), name="frontend")
+class FrontendFiles(StaticFiles):
+    def lookup_path(self, path: str):
+        try:
+            return super().lookup_path(path)
+        except (OSError, ValueError):  # Windows refuses names with a colon, or takes "a:" for a drive. Such a file does not exist.
+            return "", None
+
+
+app.mount("/", FrontendFiles(directory=frontend_path, html=True), name="frontend")
 
 

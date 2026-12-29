@@ -26,6 +26,8 @@ from concurrent.futures import ThreadPoolExecutor
 import feedparser
 import requests
 
+import data_safety
+
 logger = logging.getLogger("mantis.breach_watcher")
 
 HTTP_HEADERS = {
@@ -34,7 +36,6 @@ HTTP_HEADERS = {
 }
 
 HIBP_FEED = "HaveIBeenPwned"
-LEAK_LOOKUP_DEFAULT_KEY = os.getenv("LEAK_LOOKUP_API_KEY", "").strip()
 
 # Cache structure to avoid hammering APIs
 FEED_SOURCES = ("DailyDarkWeb", HIBP_FEED, "DataBreaches.net", "DarkWebInformer", "RecentBreaches", "RecentBreaches Leaks", "DataBreach.watch")
@@ -319,7 +320,7 @@ def _fetch_databreach_watch() -> List[Dict[str, Any]]:
     try:
         resp = requests.get(url, headers=headers, timeout=12)
         if resp.status_code != 200:
-            logger.warning(f"DataBreach.watch HTTP {resp.status_code}: {resp.text[:160]}")
+            logger.warning(f"DataBreach.watch HTTP {resp.status_code}")
             return items
         for record in _listify(resp.json())[:50]:
             if not isinstance(record, dict):
@@ -460,9 +461,13 @@ def get_hibp_breaches(search: str = "", force_refresh: bool = False, require: bo
             if r.status_code == 200 and isinstance(r.json(), list):
                 _cache_store["hibp_breaches"] = r.json()
                 _cache_store["hibp_breaches_ts"] = now
+                _cache_store["hibp_failed"] = False
+                _keep_catalog(_cache_store["hibp_breaches"], now)
             else:
+                _cache_store["hibp_failed"] = True
                 logger.warning(f"HIBP breaches HTTP {r.status_code}")
         except Exception as exc:
+            _cache_store["hibp_failed"] = True
             logger.warning(f"Error fetching HIBP breaches: {exc}")
 
     breaches = _cache_store["hibp_breaches"] or []
@@ -480,6 +485,61 @@ def get_hibp_breaches(search: str = "", force_refresh: bool = False, require: bo
             )
         ]
     return breaches
+
+
+# HIBP publishes the list of breaches under CC BY 4.0, which allows keeping it with its source. The other sources of this
+# module name no such license, so their reports stay in memory only.
+CATALOG_FIELDS = ("Name", "Title", "Domain", "BreachDate", "AddedDate", "IsVerified")
+CATALOG_SOURCE = {"source": "Have I Been Pwned", "url": "https://haveibeenpwned.com", "license": "CC BY 4.0"}
+
+
+def _catalog_path() -> str:
+    return os.path.join(data_safety.DATA_DIR, "state", "hibp_breaches.json")
+
+
+def _keep_catalog(breaches: List[Any], loaded_at: float) -> None:
+    """Saves names, domains and dates of the breaches for the time after a restart. No description, no account."""
+    path, part = _catalog_path(), f"{_catalog_path()}.{os.getpid()}.{threading.get_ident()}.part"
+    rows = [{k: b.get(k) for k in CATALOG_FIELDS} for b in breaches if isinstance(b, dict) and b.get("Name")]
+    if not rows:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(part, "w", encoding="utf-8") as handle:
+            json.dump({**CATALOG_SOURCE, "loaded_at": loaded_at, "breaches": rows}, handle, ensure_ascii=False)
+        os.replace(part, path)
+    except OSError as exc:
+        logger.warning("The list of breaches could not be saved (%s)", type(exc).__name__)
+
+
+def _kept_catalog() -> tuple:
+    """(breaches, time of loading, whether the file could be read). A missing file is no error."""
+    try:
+        with open(_catalog_path(), encoding="utf-8") as handle:
+            kept = json.load(handle)
+        return [b for b in kept["breaches"] if isinstance(b, dict)], float(kept["loaded_at"]), True
+    except FileNotFoundError:
+        return [], 0, True
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        logger.warning("The saved list of breaches could not be read (%s)", type(exc).__name__)
+        return [], 0, False
+
+
+def stored_reports() -> Dict[str, Any]:
+    """Breach reports that MANTIS holds now, and the domains HIBP names for its breaches. Never sends a request.
+
+    `parts` says for the HIBP list and for the news whether they are loaded, not_loaded or unavailable (asked without an answer), and since when."""
+    loaded, since, readable = [b for b in _cache_store["hibp_breaches"] or [] if isinstance(b, dict)], _cache_store["hibp_breaches_ts"], True
+    if not loaded:
+        loaded, since, readable = _kept_catalog()
+    breaches = {str(b.get("Name")): b for b in loaded}
+    items = [dict(i) for i in _cache_store["feed_items"] or []]
+    for item in items:
+        item["domain"] = str((breaches.get(str(item.get("hibp_name") or "")) or {}).get("Domain") or "").lower()
+    state = lambda found, asked: "loaded" if found else "unavailable" if asked else "not_loaded"
+    return {"items": items, "breaches": list(breaches.values()), "parts": {
+        "catalog": {"state": state(breaches, _cache_store.get("hibp_failed") or not readable), "loaded_at": since if breaches else 0, "records": len(breaches)},
+        "news": {"state": state(items, _cache_store["feed_items_ts"]), "loaded_at": _cache_store["feed_items_ts"] if items else 0, "records": len(items)}}}
 
 
 def get_hibp_latest(force_refresh: bool = False) -> Dict[str, Any]:
@@ -524,37 +584,58 @@ def get_hibp_breach_by_name(name: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 3. Leak-Lookup API Integration
 # ---------------------------------------------------------------------------
+LEAK_LOOKUP_URL = "https://leak-lookup.com/api/search"
+LEAK_LOOKUP_BYTES, LEAK_LOOKUP_NAMES = 4_000_000, 500
+_LEAK_LOOKUP_PAUSE: Dict[str, Any] = {}  # holds only how long Leak-Lookup asked to wait, never an answer
+
+
+def leak_lookup_domains() -> List[str]:
+    """The domains of the own organization, listed by the administrator in MANTIS_LEAKLOOKUP_DOMAINS after checking the contract with Leak-Lookup. Empty: turned off."""
+    found = {part.strip().lower().rstrip(".") for part in os.environ.get("MANTIS_LEAKLOOKUP_DOMAINS", "").split(",")}
+    return sorted(d for d in found if re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}", d))
+
+
+def leak_lookup_status(key: str = "") -> Dict[str, Any]:
+    import intel_query
+    domains = leak_lookup_domains()
+    source = "own" if key else "shared" if domains and intel_query.has_server_key("leaklookup") else ""
+    return {"enabled": bool(domains), "domains": domains, "key": source}
+
+
 def search_leak_lookup(query: str, query_type: str = "domain", key: str = "") -> Dict[str, Any]:
-    api_key = (key or "").strip() or LEAK_LOOKUP_DEFAULT_KEY
-    q = (query or "").strip()
-    q_type = (query_type or "domain").strip().lower()
-    if not re.fullmatch(r"[a-z_]{2,20}", q_type):
-        return {"error": True, "message": f"Unsupported Leak-Lookup query type: {q_type}"}
-    if q_type == "email":
-        q_type = "email_address"
+    """In which breach databases Leak-Lookup lists an authorized domain. Only the names leave this function.
 
-    if not q:
-        return {"error": True, "message": "Query string is required"}
-    if not api_key:
-        return {"error": True, "message": "Leak-Lookup API key is required. Add it in Settings or set LEAK_LOOKUP_API_KEY."}
+    Records, accounts and passwords in the answer are dropped before anything else sees them, and nothing is saved."""
+    import intel_query
+    domains, domain = leak_lookup_domains(), (query or "").strip().lower().rstrip(".")
+    if not domains:
+        return {"error": "Leak-Lookup checks are turned off on this installation.", "error_code": "disabled"}
+    if (query_type or "domain").strip().lower() != "domain":
+        return {"error": "Only domains of your organization can be checked.", "error_code": "not_authorized"}
+    if domain not in domains:
+        return {"error": "This domain is not on the list of domains that your administrator authorized.", "error_code": "not_authorized"}
+    label = "Leak-Lookup"
 
-    try:
-        url = "https://leak-lookup.com/api/search"
-        payload = {
-            "key": api_key,
-            "type": q_type,
-            "query": q
-        }
-        r = requests.post(url, data=payload, headers=HTTP_HEADERS, timeout=15)
-        if r.status_code == 200:
-            return r.json()
-        logger.warning("Leak-Lookup HTTP %s", r.status_code)
-        reason = {401: "Leak-Lookup rejected the API key.", 403: "Leak-Lookup rejected the API key.",
-                  429: "The Leak-Lookup request limit was reached. Try again later."}
-        return {"error": True, "message": reason.get(r.status_code, f"Leak-Lookup returned an error (HTTP {r.status_code}).")}
-    except (requests.RequestException, ValueError) as exc:
-        logger.error("Leak-Lookup search error: %s", type(exc).__name__)
-        return {"error": True, "message": "Leak-Lookup could not be reached. Try again later."}
+    def send(secret: str) -> Any:
+        return intel_query._bounded_get(LEAK_LOOKUP_URL, LEAK_LOOKUP_BYTES, 20, method="post", data={"key": secret, "type": "domain", "query": domain}, headers={"User-Agent": "MANTIS", "Accept": "application/json"})
+
+    def read(resp: Any, payload: Any) -> Dict[str, Any] | None:
+        if resp.status_code == 200 and not isinstance(payload, dict):
+            return intel_query._unreadable(label)
+        said = payload.get("message") if isinstance(payload, dict) else ""
+        said = said if isinstance(said, str) else ""
+        if resp.status_code == 200 and str(payload.get("error")).lower() == "false":
+            return None if isinstance(payload.get("message"), dict) or not said and not payload.get("message") else intel_query._unexpected(label)
+        problem = intel_query._provider_error(label, resp.status_code, said, key, intel_query._retry_after(resp))
+        return {**problem, "error": problem["error"].split(f" {label} answered:")[0]}  # the text of the provider can repeat what was searched
+
+    def shape(payload: Dict[str, Any]) -> Dict[str, Any]:
+        names = {re.sub(r"\s+", " ", name).strip() for name in payload.get("message") or {} if isinstance(name, str)}
+        names = sorted((n for n in names if re.fullmatch(r"[\w .,&+()'/:-]{1,100}", n)), key=str.lower)
+        return {"domain": domain, "listed": bool(payload.get("message")), "total": len(payload.get("message") or {}), "databases": names[:LEAK_LOOKUP_NAMES]}
+
+    found = intel_query._provider_request("leaklookup", label, key, _LEAK_LOOKUP_PAUSE, domain, 1.0, send, read, None, shape)
+    return {k: found[k] for k in ("error", "error_code", "retry_after", "domain", "listed", "total", "databases") if k in found} | {"source": label, "checked_at": found.get("_collected_at", "")}
 
 
 # ---------------------------------------------------------------------------
@@ -573,5 +654,5 @@ def get_breach_stats(refresh: bool = False) -> Dict[str, Any]:
         "total_pwned_accounts": total_pwned,
         "latest_breach_name": latest.get("Title") or latest.get("Name") or "N/A",
         "latest_breach_pwn_count": latest.get("PwnCount") or 0,
-        "monitored_sources": [*FEED_SOURCES, "Leak-Lookup"],
+        "monitored_sources": [*FEED_SOURCES],
     }

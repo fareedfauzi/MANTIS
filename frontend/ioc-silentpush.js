@@ -39,7 +39,7 @@
     const days = v => number(v) === null ? '' : count(number(v), 'day');
     const network = e => rows([['ASN', e.asn ? { html: O.pivot(e.asn, 'infra') } : '', true], ['Organization', text(e.asname)], ['ASN rank', number(e.asn_rank)], ['ASN allocated', time(e.asn_allocated)], ['ASN age', days(e.asn_age_days)],
         ['Subnet', text(e.subnet), true], ['Subnet allocated', time(e.subnet_allocated)], ['Subnet age', days(e.subnet_age_days)], ['Reverse DNS', e.ptr ? { html: O.pivot(text(e.ptr), 'domain') } : '', true], ['Domains on the address', number(e.density)],
-        ['Location by IP address', O.uniq([text(e.country_name) || text(e.country_code), text(e.continent)]).join(', ')], ['IP diversity', number(e.ip_diversity)], ['ASN diversity', number(e.asn_diversity)]]);
+        ['Location by IP address', text(e.country_name) || text(e.country_code) || text(e.continent) ? { html: [M.country(text(e.country_name), text(e.country_code)), esc(text(e.continent))].filter(Boolean).join(', ') } : ''], ['IP diversity', number(e.ip_diversity)], ['ASN diversity', number(e.asn_diversity)]]);
     function registration(e) {
         const servers = list(e.nameservers).filter(s => s?.host);
         return `${rows([['Registrar', text(e.registrar)], ['Registered', time(e.registered)], ['Age of the registration', days(e.registration_age_days)], ['Zone', text(e.zone), true], ['Popularity rank', number(e.popularity_rank)]])}

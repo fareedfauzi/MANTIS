@@ -141,7 +141,7 @@
         ...(stacked ? { filter: item => number(item.raw) > 0, itemSort: (a, b) => b.raw - a.raw } : {}),
     });
     const valueAxis = stacked => ({ stacked, beginAtZero: true, border: { display: false }, grid: { color: GRID, drawTicks: false }, ticks: { padding: 8, maxTicksLimit: 5, precision: 0, callback: compact } });
-    const labelAxis = (labels, stacked) => ({ stacked, border: { display: false }, grid: { display: false }, ticks: { padding: 4, maxRotation: 0, autoSkip: true, autoSkipPadding: 18, callback: (_, i) => dateLabel(String(labels[i])) } });
+    const labelAxis = (labels, stacked) => ({ stacked, border: { display: false }, grid: { display: false }, ticks: { padding: 4, ...(labels.every(l => String(l).length < 5) ? { maxRotation: 90, autoSkipPadding: 2, font: { size: 11 } } : { maxRotation: 0, autoSkipPadding: 18 }), autoSkip: true, callback: (_, i) => dateLabel(String(labels[i])) } });
 
     function bar(container, { labels, datasets, horizontal = false, stacked = false, emptyText = 'No data for this period', emptyDetail = '', onSelect }) {
         const sets = prepare(datasets);
@@ -238,7 +238,7 @@
         const tip = container.querySelector('.dc-map-tip'), plot = container.querySelector('.dc-map-plot');
         const show = (el, x, y) => {
             const r = known.get(el.dataset.code), box = plot.getBoundingClientRect();
-            tip.innerHTML = `<strong>${esc(el.dataset.name)}</strong><span>${r ? `${full(r.count)} ${esc(noun)}, ${percent(r.count, total)}` : esc(emptyNote)}</span>`;
+            tip.innerHTML = `<strong>${window.MantisUtils.country(el.dataset.name, el.dataset.code)}</strong><span>${r ? `${full(r.count)} ${esc(noun)}, ${percent(r.count, total)}` : esc(emptyNote)}</span>`;
             tip.hidden = false;
             tip.style.left = `${Math.max(0, Math.min(x - box.left + 14, box.width - tip.offsetWidth))}px`;
             tip.style.top = `${Math.max(0, y - box.top - tip.offsetHeight - 10)}px`;

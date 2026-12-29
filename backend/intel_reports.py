@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 import cti_db
 import cti_quality
 from ai_provider_normalizers import ai_confirmed, article_text_allowed
+from data_safety import add_column
 
 INDUSTRY_GUIDE = {
     "Finance & Banking": "banks, insurers, investment firms, fintech, payment processors, crypto exchanges",
@@ -77,8 +78,7 @@ def ensure_tables(conn) -> None:
             model TEXT NOT NULL DEFAULT '',
             tagged_at TEXT NOT NULL DEFAULT ''
         )""")
-    if "version" not in {row[1] for row in conn.execute("PRAGMA table_info(article_tag_runs)")}:
-        conn.execute("ALTER TABLE article_tag_runs ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+    add_column(conn, "article_tag_runs", "version", "INTEGER NOT NULL DEFAULT 1")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_article_tags_value ON article_tags(kind, value)")
 
 

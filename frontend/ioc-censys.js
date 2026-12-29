@@ -34,6 +34,7 @@
 
     // ---- Sections ----
     const place = h => { const l = plain(h.location); return uniq([l.city, l.province, l.country || l.country_code].map(text)).join(', '); };
+    const located = h => { const l = plain(h.location); return M.place(uniq([l.city, l.province].map(text)), text(l.country), text(l.country_code)); };
     const network = h => { const a = plain(h.autonomous_system); return { asn: O.asn(text(a.asn)), prefix: text(a.bgp_prefix), org: text(a.organization) || text(a.name) || text(a.description), name: text(a.name) }; };
     const software = s => list(s.software).map(plain).map(w => [text(w.vendor) && !text(w.product).toLowerCase().includes(text(w.vendor).toLowerCase()) ? text(w.vendor) : '', text(w.product), text(w.version)].filter(Boolean).join(' ')).filter(Boolean);
     const subject = c => text(c.subject_cn) || text(c.subject_dn) || text(list(c.names)[0]);
@@ -82,7 +83,7 @@
         }
         const known = hosts.filter(h => network(h).asn || network(h).org || place(h));
         return grid(`${id}|networks`, known, { heads: ['Host', 'Network', 'Organization', 'Location by IP address', 'Matching ports'], many: 'hosts', text: h => [h.ip, ...Object.values(network(h)), place(h)].join(' '), type: h => text(plain(h.location).country) || text(plain(h.location).country_code), typeLabel: 'Countries', sort: { host: ['Host', by(h => h.ip)], org: ['Organization', by(h => network(h).org)] },
-            row: h => { const net = network(h); return `<tr><td class="obx-host vtr-mono">${linked(h.ip)}</td><td>${O.pivot(net.asn, 'infra') || muted('Not stated')}${net.prefix ? `<small class="vtr-mono">${esc(net.prefix)}</small>` : ''}</td><td class="shx-wide">${cell(net.org)}</td><td>${cell(place(h))}</td><td class="shx-port">${esc(O.some(uniq(list(h.services).map(s => text(s.port)))))}</td></tr>`; } });
+            row: h => { const net = network(h); return `<tr><td class="obx-host vtr-mono">${linked(h.ip)}</td><td>${O.pivot(net.asn, 'infra') || muted('Not stated')}${net.prefix ? `<small class="vtr-mono">${esc(net.prefix)}</small>` : ''}</td><td class="shx-wide">${cell(net.org)}</td><td>${located(h) || cell('')}</td><td class="shx-port">${esc(O.some(uniq(list(h.services).map(s => text(s.port)))))}</td></tr>`; } });
     }
     const HASH = { sha256: 'SHA-256', sha1: 'SHA-1', md5: 'MD5', murmur3: 'MurmurHash3', shodan: 'MurmurHash3', hash: 'hash, type not stated', tlsh: 'TLSH' }, hashes = (label, value) => Object.entries(plain(value)).map(([kind, v]) => [`${label} ${HASH[kind] || kind}`, copied(text(v), 'hash'), true]);
     function web(id, items) {

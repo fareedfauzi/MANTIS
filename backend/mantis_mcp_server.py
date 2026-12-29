@@ -17,10 +17,11 @@ from agent_auth import local_agent_identity, require_permission
 from agent_rate_limit import check_rate_limit
 from agent_redaction import redact
 from agent_tools.registry import TOOLS, describe_tools, run_tool
+from version import __version__
 
 
 SERVER_NAME = "mantis-hermes-bridge"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = __version__
 PROTOCOL_VERSION = "2024-11-05"
 
 

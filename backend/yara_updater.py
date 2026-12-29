@@ -264,7 +264,7 @@ def download_elastic_yara():
             url = ELASTIC_YARA_RAW_BASE + urllib.parse.quote(path, safe="/")
             urllib.request.urlretrieve(url, out)
             count += 1
-            progress.advance("yara-elastic", 1, f"Downloading rules ({count}/{len(wanted)})")
+            progress.advance("yara-elastic", 1, "Downloading rules")
         if count == 0:
             raise RuntimeError("Elastic YARA manifest contained no rule files")
         _replace_dir(staging_dir, ELASTIC_YARA_EXTRACT)

@@ -27,7 +27,7 @@ logger = logging.getLogger("mantis.cti.extract")
 
 # Bump when extraction rules change: the sync job re-extracts all stored
 # articles once per version so rule improvements apply retroactively.
-CTI_EXTRACT_VERSION = 4
+CTI_EXTRACT_VERSION = 5
 
 HASH_RE = re.compile(r"\b[a-fA-F0-9]{32}\b|\b[a-fA-F0-9]{40}\b"
                       r"|\b[a-fA-F0-9]{64}\b|\b[a-fA-F0-9]{96}\b|\b[a-fA-F0-9]{128}\b")

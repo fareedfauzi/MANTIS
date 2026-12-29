@@ -2,8 +2,12 @@
 
 Claims from RansomLook and Ransomware.live are normalized, group names are
 resolved to one identity and reports of the same victim are consolidated once.
-Every tab counts these records, so their numbers agree. Provider responses stay
-in the existing snapshot folder; nothing here deletes or rewrites them.
+Every tab counts these records, so their numbers agree.
+
+RansomLook is public and everybody shares its records. Ransomware.live API-PRO
+answers belong to the credential that asked: they are kept apart for each scope
+(see `Access`), end with the access and never appear for another analyst.
+Answers that earlier versions saved without a scope are not read.
 
 A record is a claim published by a ransomware group, not a verified incident.
 """
@@ -22,7 +26,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 import requests
 
@@ -39,9 +43,126 @@ ACTIVE_DAYS, QUIET_DAYS = 30, 180
 SAME_CLAIM_DAYS, CONFLICT_DAYS = 45, 5
 
 _LOCK = threading.RLock()
-_STATE: Dict[str, Any] = {}
+_STATE: Dict[str, Any] = {}   # public data that everybody shares
+_SETS: Dict[str, Dict[str, Any]] = {}  # the claims for each scope; "" has only public sources
+_STORED: Dict[str, Tuple[Any, List[Dict[str, Any]]]] = {}
+_MEMORY: Dict[str, Dict[str, Dict[str, Any]]] = {}  # answers for each scope on a Team Server that may not save them
+_DENIED: set = set()  # scopes that API-PRO refused when it was last asked
+MOST_SETS = 4
+KEEP_SCOPE_DAYS = 7
 _BACKFILL = threading.Lock()
 _UPDATING = threading.Lock()
+
+
+# ---- Access to Ransomware.live ----
+PROVIDER = "ransomware_live"  # the name in the key vault and in MANTIS_STORAGE_TERMS_CONFIRMED
+WORKSTATION, SHARED = "workstation", "shared"
+
+
+class Access(NamedTuple):
+    """The key for API-PRO and the scope that keeps its answers apart. Without a key only public sources remain."""
+    key: str = ""
+    scope: str = ""
+    shared: bool = False
+
+
+PUBLIC = Access()
+
+
+def access(key: Any = "") -> Access:
+    """The access of the current request: the key of the analyst first, then the key of the server where analysts may use it.
+
+    Call it in the thread of the request, because the account comes from there."""
+    if isinstance(key, Access):
+        return key
+    import auth_service
+    import deployment_config
+    import intel_query
+    key = str(key or "").strip()
+    if deployment_config.is_server_mode():
+        owner = intel_query.LOOKUP_USER.get() if key else SHARED
+        shared, key = not key, key or intel_query.provider_server_key("rwlive")
+        return Access(key, auth_service.credential_scope(owner, PROVIDER, key), shared) if key else PUBLIC
+    if key:
+        rm.remember_key(key)
+    key = key or rm._LAST_RWLIVE_KEY or _saved_key(auth_service.WORKSTATION_USER_ID) or intel_query.provider_server_key("rwlive")
+    return Access(key, auth_service.credential_scope(WORKSTATION, PROVIDER, key)) if key else PUBLIC
+
+
+def _saved_key(user_id: str) -> str:
+    import auth_service
+    try:
+        return next((key for key in (auth_service.get_user_api_key(user_id, name) for name in (PROVIDER, "rwlive")) if key), "")
+    except Exception as exc:
+        logger.warning("The saved Ransomware.live key was not available: %s", type(exc).__name__)
+        return ""
+
+
+def may_cache_on_disk() -> bool:
+    """A workstation caches for its own analyst. A Team Server needs a contract that allows saving, confirmed by the administrator."""
+    import ai_provider_normalizers
+    import deployment_config
+    return not deployment_config.is_server_mode() or ai_provider_normalizers.may_store(PROVIDER, False)
+
+
+def storable_access(key: Any = "") -> Access:
+    """For modules that save what they read for everybody: public sources only, unless this deployment may save API-PRO records."""
+    found = access(key)
+    return found if not found.scope or may_cache_on_disk() else PUBLIC
+
+
+def readable_scope() -> str:
+    """The scope whose saved records a module for everybody may still show. Empty after the provider denied access."""
+    scope = storable_access().scope
+    return "" if scope in _DENIED else scope
+
+
+def forget(scope: str) -> None:
+    """Removes everything that was read with one credential, in memory and on disk."""
+    if scope:
+        for store in (_SETS, _STORED, _MEMORY):
+            store.pop(scope, None)
+        rm.drop_scope(scope)
+
+
+def _known_scopes() -> List[str]:
+    root = os.path.join(rm.SNAPSHOT_DIR, rm.RESTRICTED)
+    return list({s for s in [*_SETS, *_MEMORY, *(os.listdir(root) if os.path.isdir(root) else [])] if s})
+
+
+def _key_changed(user_id: str, provider: Optional[str]) -> None:
+    """A replaced or removed key and a deleted account end the access to what the old key had read."""
+    if provider not in {None, PROVIDER, "rwlive"}:
+        return
+    import auth_service
+    import deployment_config
+    server = deployment_config.is_server_mode()
+    owner = user_id if server else WORKSTATION
+    if not server:
+        rm.remember_key("")
+    key = _saved_key(user_id) if provider else ""
+    keep = auth_service.credential_scope(owner, PROVIDER, key)
+    prefix = auth_service.credential_owner(owner, PROVIDER) + "-"
+    for scope in _known_scopes():
+        if scope.startswith(prefix) and scope != keep:
+            forget(scope)
+
+
+def _prune_scopes() -> None:
+    """Credentials that nobody used for a week. The next use loads the records again."""
+    root = os.path.join(rm.SNAPSHOT_DIR, rm.RESTRICTED)
+    for scope in os.listdir(root) if os.path.isdir(root) else []:
+        times = [os.path.getmtime(os.path.join(folder, name)) for folder, _, names in os.walk(os.path.join(root, scope)) for name in names]
+        if time.time() - max(times, default=0) > KEEP_SCOPE_DAYS * 86400:
+            forget(scope)
+
+
+def _listen() -> None:
+    import auth_service
+    auth_service.on_key_change(_key_changed)
+
+
+_listen()
 
 
 # ---- Countries and sectors ----
@@ -286,16 +407,33 @@ def consolidate(observations: List[Dict[str, Any]], groups: Groups) -> List[Dict
 
 
 # ---- Loading ----
-def _saved(provider: str, path: str, params: Optional[Dict[str, Any]] = None, kind: str = "json") -> Tuple[Any, str]:
-    envelope = rm._load_snapshot("providers", rm._snapshot_identity(kind, provider, path, params or {})) or {}
+def _folder(scope: str) -> str:
+    return os.path.join(rm.RESTRICTED, scope) if scope else "providers"
+
+
+def _saved(provider: str, path: str, params: Optional[Dict[str, Any]] = None, kind: str = "json", scope: str = "") -> Tuple[Any, str]:
+    """The saved answer. API-PRO answers exist only for the scope that asked."""
+    if provider == RW and not scope:
+        return None, ""
+    snapshot_id = rm._snapshot_identity(kind, provider, path, params or {})
+    if scope and not may_cache_on_disk():
+        envelope = _MEMORY.get(scope, {}).get(snapshot_id) or {}
+    else:
+        envelope = rm._load_snapshot(_folder(scope), snapshot_id) or {}
     return envelope.get("data"), envelope.get("fetched_at", "")
 
 
-def _keep(provider: str, path: str, params: Dict[str, Any], data: Any, kind: str = "json") -> str:
+def _keep(provider: str, path: str, params: Dict[str, Any], data: Any, kind: str = "json", scope: str = "") -> str:
     """Saves complete lists once instead of one copy for each day."""
     snapshot_id, fetched = rm._snapshot_identity(kind, provider, path, params), rm._utc_text()
-    with rm._SNAPSHOT_LOCK:
-        rm._atomic_json_write(rm._snapshot_paths("providers", snapshot_id)[0], {"version": 1, "kind": kind, "provider": provider, "path": path, "params": params, "fetched_at": fetched, "data": data})
+    if provider == RW and not scope:
+        return fetched
+    envelope = {"version": 1, "kind": kind, "provider": provider, "path": path, "params": params, "fetched_at": fetched, "data": data}
+    if scope and not may_cache_on_disk():
+        _MEMORY.setdefault(scope, {})[snapshot_id] = envelope
+    else:
+        with rm._SNAPSHOT_LOCK:
+            rm._atomic_json_write(rm._snapshot_paths(_folder(scope), snapshot_id)[0], envelope)
     return fetched
 
 
@@ -304,13 +442,13 @@ def _age(stamp: str) -> float:
     return (rm._now() - when).total_seconds() if when else float("inf")
 
 
-_MESSAGES = ((("auth_error",), "The API key was rejected."), (("rate_limited",), "The request limit was reached."), (("timeout",), "The source did not answer in time."), (("missing_key",), "Add a Ransomware.live API key in Settings."))
+_MESSAGES = ((("auth_error",), "Ransomware.live refused the API key or your plan does not include this data. Check the key in Settings."), (("rate_limited",), "The request limit was reached."), (("timeout",), "The source did not answer in time."), (("missing_key",), "Add a Ransomware.live API key in Settings."))
 
 
 def _problem(data: Any) -> Dict[str, Any]:
     """A readable reason, without the raw provider error."""
     flags = data if isinstance(data, dict) else {}
-    return {"missing_key": bool(flags.get("missing_key")), "message": next((text for names, text in _MESSAGES if any(flags.get(n) for n in names)), "The source did not answer.")}
+    return {"missing_key": bool(flags.get("missing_key")), "auth_error": bool(flags.get("auth_error")), "message": next((text for names, text in _MESSAGES if any(flags.get(n) for n in names)), "The source did not answer.")}
 
 
 def _failed(data: Any) -> bool:
@@ -337,18 +475,20 @@ def _status(name: str, ok: bool, fetched: str, records: int, problem: Any = None
     out = {"provider": name, "status": "ok" if ok else "snapshot" if records else "error", "fetched_at": fetched, "records": records, "unit": unit, "message": detail}
     if not ok:
         reason = _problem(problem)
-        out.update(missing_key=reason["missing_key"], message=reason["message"] + (" Saved data is shown." if records else ""))
+        out.update(missing_key=reason["missing_key"], auth_error=reason["auth_error"], message=reason["message"] + (" Saved data is shown." if records else ""))
         if reason["missing_key"] and not records:
             out["status"] = "not_configured"
     return out
 
 
-def _load_posts(force: bool) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+def _load_posts(force: bool, offline: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """All RansomLook claims. The full list is loaded daily, new claims in between."""
     data, fetched = _saved(RL, "/posts/all")
     posts: List[Dict[str, Any]] = data if isinstance(data, list) else []
     problem = None
-    if not posts or _age(fetched) > FULL_SECONDS:
+    if offline:
+        pass
+    elif not posts or _age(fetched) > FULL_SECONDS:
         fresh = _request(rm.RANSOMLOOK_BASE, "/posts", {"days": ALL_DAYS}, timeout=60)
         rows = [] if _failed(fresh) else [p for p in rm._listify(fresh) if isinstance(p, dict) and p.get("post_title")]
         if len(rows) >= len(posts) * 0.5 and rows:  # a much shorter list is an incomplete answer
@@ -393,151 +533,180 @@ def _month_final(params: Dict[str, str], fetched: str) -> bool:
     return bool(when and when > end + timedelta(days=7))
 
 
-def _fetch_month(params: Dict[str, str], key: str) -> Any:
-    data = _request(rm.RWLIVE_PRO_BASE, "/victims/", params, key, timeout=60)
+def _fetch_month(params: Dict[str, str], acc: Access) -> Any:
+    data = _request(rm.RWLIVE_PRO_BASE, "/victims/", params, acc.key, timeout=60)
     if not _failed(data):
-        _keep(RW, "/victims/month", params, [_slim(v) for v in rm._listify(data) if isinstance(v, dict)])
+        _keep(RW, "/victims/month", params, [_slim(v) for v in rm._listify(data) if isinstance(v, dict)], scope=acc.scope)
     return data
 
 
-def _load_live(force: bool, key: str) -> Tuple[List[Dict[str, Any]], Dict[str, Any], bool]:
-    """Ransomware.live claims: whole months, the newest claims, and older saved answers."""
-    problem: Any = None if key else {"missing_key": True}
-    recent, recent_at = _saved(RW, "/victims/recent")
+def _load_live(force: bool, acc: Access, offline: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, Any], bool]:
+    """Ransomware.live claims of this access: whole months and the newest claims."""
+    problem: Any = None if acc.key else {"missing_key": True}
+    key = "" if offline else acc.key
+    recent, recent_at = _saved(RW, "/victims/recent", scope=acc.scope)
     if key and (force or _age(recent_at) > FRESH_SECONDS):
         fresh = _request(rm.RWLIVE_PRO_BASE, "/victims/recent", {"order": "discovered"}, key)
         if _failed(fresh):
             problem = fresh
         else:
             recent = [_slim(v) for v in rm._listify(fresh) if isinstance(v, dict)]
-            recent_at = _keep(RW, "/victims/recent", {}, recent)
+            recent_at = _keep(RW, "/victims/recent", {}, recent, scope=acc.scope)
     rows, missing = list(recent or []), False
     for offset in range(MONTHS):
         params = _month(offset)
-        data, fetched = _saved(RW, "/victims/month", params)
+        data, fetched = _saved(RW, "/victims/month", params, scope=acc.scope)
         wanted = not _month_final(params, fetched) and _age(fetched) > FULL_SECONDS
         if key and wanted and problem is None and offset < 2:
-            fresh = _fetch_month(params, key)
+            fresh = _fetch_month(params, acc)
             if _failed(fresh):
                 problem = fresh
             else:
-                data, fetched = _saved(RW, "/victims/month", params)
+                data, fetched = _saved(RW, "/victims/month", params, scope=acc.scope)
         elif wanted and offset >= 2:
             missing = True
         rows.extend(data or [])
         recent_at = max(recent_at, fetched)
-    # Daily answers that earlier versions saved.
-    old_id = rm._snapshot_identity("json", RW, "/normalized/victims/recent", {"limit": 100, "offset": 0, "order": "discovered"})
-    root = os.path.join(rm.SNAPSHOT_DIR, "providers")
-    for folder in sorted(os.listdir(root)) if os.path.isdir(root) else []:
-        try:
-            with open(os.path.join(root, folder, f"{old_id}.json"), encoding="utf-8") as handle:
-                saved = rm.json.load(handle)
-        except (OSError, ValueError):
-            continue
-        rows.extend(_slim(v) for v in (saved.get("data") or {}).get("victims") or [] if isinstance(v, dict))
-        recent_at = max(recent_at, saved.get("fetched_at", ""))
+    if _problem(problem)["auth_error"]:  # saved records end with the access
+        forget(acc.scope)
+        _DENIED.add(acc.scope)
+        rows, recent_at = [], ""
+    elif key and problem is None:
+        _DENIED.discard(acc.scope)
     unique: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         unique.setdefault(str(row.get("id") or f"{row.get('victim') or row.get('name')}|{row.get('group')}"), row)
-    return list(unique.values()), _status(RW, problem is None, recent_at, len(unique), problem, "claims"), bool(key and missing and problem is None)
+    status = _status(RW, problem is None, recent_at, len(unique), problem, "claims")
+    if acc.key:
+        status.update(restricted=True, access="shared" if acc.shared else "own")
+    return list(unique.values()), status, bool(key and missing and problem is None)
 
 
-def _load_names(force: bool, key: str) -> Tuple[List[str], List[Dict[str, Any]]]:
+def _load_names(force: bool, acc: Access, offline: bool = False) -> Tuple[List[str], List[Dict[str, Any]]]:
     out = []
-    for provider, base, use in ((RL, rm.RANSOMLOOK_BASE, True), (RW, rm.RWLIVE_PRO_BASE, bool(key))):
-        data, fetched = _saved(provider, "/groups")
-        if use and (force or _age(fetched) > FULL_SECONDS):
-            fresh = _request(base, "/groups", key=key if provider == RW else "")
+    for provider, base, use in ((RL, rm.RANSOMLOOK_BASE, True), (RW, rm.RWLIVE_PRO_BASE, bool(acc.key))):
+        scope = acc.scope if provider == RW else ""
+        data, fetched = _saved(provider, "/groups", scope=scope)
+        if use and not offline and (force or _age(fetched) > FULL_SECONDS):
+            fresh = _request(base, "/groups", key=acc.key if provider == RW else "")
             if not _failed(fresh):
                 # The answer of Ransomware.live repeats the account name of the key owner.
                 data = fresh if isinstance(fresh, list) else {"groups": rm._listify(fresh)}
-                _keep(provider, "/groups", {}, data)
+                _keep(provider, "/groups", {}, data, scope=scope)
+            elif _problem(fresh)["auth_error"]:
+                data = None
         out.append([g for g in rm._listify(data) if g])
     return [g if isinstance(g, str) else rm._safe_text(g) for g in out[0]], [g for g in out[1] if isinstance(g, dict)]
 
 
-def _build(force: bool, key: str) -> Dict[str, Any]:
+def _build(force: bool, acc: Access, offline: bool = False) -> Dict[str, Any]:
     with ThreadPoolExecutor(max_workers=3) as pool:
-        posts_job, live_job, names_job = pool.submit(_load_posts, force), pool.submit(_load_live, force, key), pool.submit(_load_names, force, key)
+        posts_job, live_job, names_job = pool.submit(_load_posts, force, offline), pool.submit(_load_live, force, acc, offline), pool.submit(_load_names, force, acc, offline)
         (posts, posts_status), (live, live_status, backfill), (rl_names, rw_groups) = posts_job.result(), live_job.result(), names_job.result()
+    if live_status.get("auth_error"):
+        rw_groups = []
+        forget(acc.scope)  # also the list of groups that arrived at the same time
     observations = [o for o in (_observation(p, RL) for p in posts) if o] + [o for o in (_observation(v, RW) for v in live) if o]
     names = {RL: list(dict.fromkeys([*rl_names, *(o["group"] for o in observations if o["source"] == RL)])),
              RW: list(dict.fromkeys([*(rm._safe_text(g.get("group") or g.get("name")) for g in rw_groups), *(o["group"] for o in observations if o["source"] == RW)]))}
     groups = Groups({source: [n for n in found if n] for source, found in names.items()})
     victims = consolidate(observations, groups)
     live_dates = sorted(o["reported_at"][:10] for o in observations if o["source"] == RW and o["reported_at"])
-    return {"victims": victims, "groups": groups, "group_rows": _group_rows(victims, groups, rw_groups, bool(posts)), "sources": [posts_status, live_status], "built": time.time(), "key": bool(key),
+    return {"victims": victims, "groups": groups, "group_rows": _group_rows(victims, groups, rw_groups, bool(posts)), "sources": [posts_status, live_status], "built": time.time(),
             "live_since": live_dates[0] if live_dates else "", "backfill": backfill}
 
 
-def dataset(force: bool = False, key: str = "") -> Dict[str, Any]:
-    key = _key(key)
-    current = _STATE.get("data")
-    if current and not force and (current["key"] or not key):
+def _remember_set(scope: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    _SETS.pop(scope, None)
+    _SETS[scope] = data
+    _STORED.pop(scope, None)
+    for old in [s for s in _SETS if s][:-MOST_SETS]:  # the public set always stays
+        _SETS.pop(old, None)
+        _MEMORY.pop(old, None)
+    return data
+
+
+def dataset(force: bool = False, key: Any = "") -> Dict[str, Any]:
+    acc = access(key)
+    current = _SETS.get(acc.scope)
+    if current and not force:
         age = time.time() - current["built"]
         if age < FRESH_SECONDS:
             return current
         if age < FULL_SECONDS / 4:  # answer now, update for the next request
             if not _UPDATING.locked():
-                threading.Thread(target=_update, args=(key,), name="ransomware-update", daemon=True).start()
+                threading.Thread(target=_update, args=(acc,), name="ransomware-update", daemon=True).start()
             return current
     with _LOCK:
-        if not force and _STATE.get("data") is not current:
-            return _STATE["data"]  # another request loaded it while this one waited
-        _STATE["data"] = fresh = _build(force, key)
+        if not force and _SETS.get(acc.scope) is not current:
+            return _SETS[acc.scope]  # another request loaded it while this one waited
+        fresh = _remember_set(acc.scope, _build(force, acc))
     if fresh["backfill"]:
-        threading.Thread(target=_load_older_months, args=(key,), name="ransomware-history", daemon=True).start()
+        threading.Thread(target=_load_older_months, args=(acc,), name="ransomware-history", daemon=True).start()
     return fresh
 
 
-def stored_claims() -> List[Dict[str, Any]]:
-    """Claims that are already on this computer. Sends no request."""
-    if _STATE.get("data"):
-        return _STATE["data"]["victims"]
-    posts, _ = _saved(RL, "/posts/all")
-    return [o for o in (_observation(p, RL) for p in posts if isinstance(p, dict)) if o] if isinstance(posts, list) else []
+def stored_claims(key: Any = None) -> List[Dict[str, Any]]:
+    """Claims that are already on this computer. Sends no request.
+
+    Without `key` the caller saves or shows the claims for everybody, so it gets only what this deployment may save."""
+    acc = storable_access() if key is None else access(key)
+    if acc.scope in _SETS:
+        return _SETS[acc.scope]["victims"]
+    stamps = (rm.SNAPSHOT_DIR, _saved_at(RL, "/posts/all"), _saved_at(RW, "/victims/recent", acc.scope))
+    known = _STORED.get(acc.scope)
+    if not known or known[0] != stamps:
+        known = _STORED[acc.scope] = (stamps, _build(False, acc, offline=True)["victims"])
+    return known[1]
 
 
-def refresh_if_old(key: str = "") -> None:
+def _saved_at(provider: str, path: str, scope: str = "") -> float:
+    if provider == RW and (not scope or not may_cache_on_disk()):
+        return 0
+    try:
+        return os.path.getmtime(rm._snapshot_paths(_folder(scope), rm._snapshot_identity("json", provider, path, {}))[0])
+    except OSError:
+        return 0
+
+
+def refresh_if_old(key: Any = "") -> None:
     """Waits for the newest claims, where `dataset` would answer with older data first."""
-    current = _STATE.get("data")
+    acc = access(key)
+    current = _SETS.get(acc.scope)
     if current and time.time() - current["built"] >= FRESH_SECONDS:
-        _update(_key(key))
+        _update(acc)
 
 
-def _update(key: str) -> None:
+def _update(acc: Access) -> None:
     if _UPDATING.acquire(blocking=False):
         try:
-            _STATE["data"] = _build(False, key)
+            fresh = _build(False, acc)
+            if acc.scope in _SETS:  # the access can end while the sources answer
+                _remember_set(acc.scope, fresh)
         except Exception:
             logger.exception("Ransomware claims could not be updated")
         finally:
             _UPDATING.release()
 
 
-def _load_older_months(key: str) -> None:
+def _load_older_months(acc: Access) -> None:
     """Loads the months for the yearly comparison once, after the page has been answered."""
     if not _BACKFILL.acquire(blocking=False):
         return
     try:
         for offset in range(2, MONTHS):
             params = _month(offset)
-            if not _month_final(params, _saved(RW, "/victims/month", params)[1]) and _failed(_fetch_month(params, key)):
+            if acc.scope not in _SETS:  # the key was replaced or removed
+                return
+            if not _month_final(params, _saved(RW, "/victims/month", params, scope=acc.scope)[1]) and _failed(_fetch_month(params, acc)):
                 break
         with _LOCK:
-            _STATE["data"] = {**_build(False, key), "backfill": False}
+            if acc.scope in _SETS:
+                _remember_set(acc.scope, {**_build(False, acc), "backfill": False})
     except Exception:
         logger.exception("Older ransomware claims could not be loaded")
     finally:
         _BACKFILL.release()
-
-
-def _key(key: str) -> str:
-    key = (key or "").strip()
-    if key:
-        rm.remember_key(key)
-    return key or (rm._LAST_RWLIVE_KEY or os.environ.get("RANSOMWARE_LIVE_API_KEY", "")).strip()
 
 
 # ---- Periods, coverage and counts ----
@@ -766,10 +935,10 @@ def regions_page(params: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ---- Group dossier ----
-def _group_detail(key: str, data: Dict[str, Any], api_key: str, force: bool) -> Dict[str, Any]:
+def _group_detail(key: str, data: Dict[str, Any], api_key: Any, force: bool) -> Dict[str, Any]:
     """Text, sites and techniques that only the group pages of the sources contain."""
     out: Dict[str, Any] = {"descriptions": [], "infrastructure": [], "ttps": [], "vulnerabilities": [], "tools": [], "links": [], "checked": []}
-    names = data["groups"].names.get(key, {})
+    acc, names = access(api_key), data["groups"].names.get(key, {})
     for name in names.get(RL, [])[:3]:
         path = f"/group/{urllib.parse.quote(name, safe='')}"
         saved, fetched = _saved(RL, f"{path}#profile")
@@ -787,12 +956,14 @@ def _group_detail(key: str, data: Dict[str, Any], api_key: str, force: bool) -> 
         out["checked"].append({"source": RL, "fetched_at": fetched, "ok": isinstance(saved, dict)})
     for name in names.get(RW, [])[:2]:
         slug = urllib.parse.quote(name.lower(), safe="")
-        saved, fetched = _saved(RW, f"/groups/{slug}")
-        if api_key and (force or _age(fetched) > FULL_SECONDS):
-            fresh = rm.query_ransomware_live_group(name.lower(), api_key) if rm.query_ransomware_live_group else {"error": True}
+        saved, fetched = _saved(RW, f"/groups/{slug}", scope=acc.scope)
+        if acc.key and (force or _age(fetched) > FULL_SECONDS):
+            fresh = rm.query_ransomware_live_group(name.lower(), acc.key) if rm.query_ransomware_live_group else {"error": True}
             if isinstance(fresh, dict) and not fresh.get("error") and fresh.get("groups"):
                 saved = {k: fresh["groups"][0].get(k) for k in ("description", "infrastructure", "ttps", "vulnerabilities", "tools")}
-                fetched = _keep(RW, f"/groups/{slug}", {}, saved)
+                fetched = _keep(RW, f"/groups/{slug}", {}, saved, scope=acc.scope)
+            elif _problem(fresh)["auth_error"]:
+                saved, fetched = None, _keep(RW, f"/groups/{slug}", {}, None, scope=acc.scope)
         if isinstance(saved, dict):
             if rm._safe_text(saved.get("description")):
                 out["descriptions"].append({"source": RW, "text": rm._safe_text(saved["description"], 6000)})
@@ -828,7 +999,7 @@ def _group_detail(key: str, data: Dict[str, Any], api_key: str, force: bool) -> 
 
 
 def group_profile(params: Dict[str, Any]) -> Dict[str, Any]:
-    api_key = _key(params.get("rwlive_key", ""))
+    api_key = access(params.get("rwlive_key", ""))
     data = dataset(False, api_key)
     key = data["groups"].key(params.get("group") or params.get("q"))
     group = data["group_rows"].get(key)
@@ -841,7 +1012,7 @@ def group_profile(params: Dict[str, Any]) -> Dict[str, Any]:
     by_month = Counter(r["reported_at"][:7] for r in records)
     detail = _group_detail(key, data, api_key, bool(params.get("force_refresh")))
     notes = [n for n in notes_dataset()["notes"] if key in {data["groups"].key(g) for g in n["groups"]}]
-    wallet_data = wallets_dataset(wait=False)
+    wallet_data = wallets_dataset(wait=False, names=data["groups"])
     wallets = [w for w in wallet_data["wallets"] if key in w["group_keys"]]
     try:
         import cti_query as cti_q
@@ -855,7 +1026,7 @@ def group_profile(params: Dict[str, Any]) -> Dict[str, Any]:
     return _result(data, period=_shown(period), group={**group, "recent": len(recent)}, spellings={s: names for s, names in data["groups"].names.get(key, {}).items()}, **detail,
                    timeline={"months": [f"{m['year']}-{m['month']}" for m in months], "values": [by_month.get(f"{m['year']}-{m['month']}", 0) for m in months]},
                    countries=_countries(records, 10), sectors=_ranked(records, "sector", 10), coverage=_coverage(records), victims=[_row(r) for r in records[:10]],
-                   notes=[_note_row(n) for n in notes[:20]], note_count=len(notes), wallets=wallets[:10], wallet_count=len(wallets),
+                   notes=[_note_row(n, data["groups"]) for n in notes[:20]], note_count=len(notes), wallets=wallets[:10], wallet_count=len(wallets),
                    wallets_loaded=bool(wallet_data.get("loaded", True)), cti_mentions=cti_mentions,
                    rules={"active": ACTIVE_DAYS, "quiet": QUIET_DAYS})
 
@@ -947,7 +1118,7 @@ def notes_dataset(force: bool = False) -> Dict[str, Any]:
         try:
             for n in rm.ransom_notes_db.get_all_custom_notes_for_monitor():
                 stamp = datetime.fromtimestamp(n["created_at"], timezone.utc).isoformat() if n.get("created_at") else n["discovered_at"]
-                own.append(_note(n["id"], n["filename"], n["group"], n["note"], OWN, is_custom=True, date=stamp, date_kind="Added to MANTIS", custom={k: n.get(k) for k in ("family", "contact_email", "contact_onion", "contact_matrix", "ransom_amount", "crypto_wallet", "analyst_notes", "tags", "discovered_at", "updated_at")}))
+                own.append(_note(n["id"], n["filename"], n["group"], n["note"], OWN, is_custom=True, date=stamp, date_kind="Added to MANTIS", custom={k: n.get(k) for k in ("family", "contact_email", "contact_onion", "contact_matrix", "ransom_amount", "crypto_wallet", "analyst_notes", "tags", "discovered_at", "updated_at", "author")}))
             status["records"] = len(own)
         except Exception:
             logger.exception("Saved ransom notes could not be read")
@@ -955,8 +1126,7 @@ def notes_dataset(force: bool = False) -> Dict[str, Any]:
     return {"notes": own + cached["notes"], "sources": [*cached["sources"], status], "copies": cached["copies"]}
 
 
-def _note_row(note: Dict[str, Any]) -> Dict[str, Any]:
-    names = _STATE["data"]["groups"] if _STATE.get("data") else Groups({})
+def _note_row(note: Dict[str, Any], names: Groups) -> Dict[str, Any]:
     groups = list({names.key(g): names.display(names.key(g)) if names.names.get(names.key(g)) else g for g in note["groups"]}.items())
     out = {k: v for k, v in note.items() if k not in {"content", "groups"}}
     return {**out, "groups": [{"key": k, "name": n, "listed": k in names.names} for k, n in groups], "preview": re.sub(r"\s+", " ", note["content"]).strip()[:240]}
@@ -971,13 +1141,13 @@ def notes_page(params: Dict[str, Any]) -> Dict[str, Any]:
             raise KeyError("This ransom note is not available any more.")
         same = {_alnum(n) for n in note["filenames"]}
         key = {claims["groups"].key(g) for g in note["groups"]}
-        variants = [_note_row(n) for n in found["notes"] if n is not note and key & {claims["groups"].key(g) for g in n["groups"]} and same & {_alnum(f) for f in n["filenames"]}]
-        return {"sources": found["sources"], "note": {**_note_row(note), "content": note["content"]}, "variants": variants[:10]}
+        variants = [_note_row(n, claims["groups"]) for n in found["notes"] if n is not note and key & {claims["groups"].key(g) for g in n["groups"]} and same & {_alnum(f) for f in n["filenames"]}]
+        return {"sources": found["sources"], "note": {**_note_row(note, claims["groups"]), "content": note["content"]}, "variants": variants[:10]}
     q, source = _text(params, "q"), _text(params, "source")
     group = claims["groups"].key(params.get("group")) if params.get("group") else ""
-    rows = [_note_row(n) for n in found["notes"] if (not source or source in [s.lower() for s in n["sources"]]) and (not group or group in {claims["groups"].key(g) for g in n["groups"]})
+    rows = [_note_row(n, claims["groups"]) for n in found["notes"] if (not source or source in [s.lower() for s in n["sources"]]) and (not group or group in {claims["groups"].key(g) for g in n["groups"]})
             and (not q or q in " ".join([*n["filenames"], *n["groups"], *(claims["groups"].display(claims["groups"].key(g)) for g in n["groups"]), n["content"], *(str(v) for v in (n.get("custom") or {}).values())]).lower())]
-    facets = Counter((g["key"], g["name"]) for n in found["notes"] for g in _note_row(n)["groups"])
+    facets = Counter((g["key"], g["name"]) for n in found["notes"] for g in _note_row(n, claims["groups"])["groups"])
     rows = _sorted(rows, params.get("sort", ""), {"name": "filename", "group": lambda n: n["groups"][0]["name"] if n["groups"] else "", "source": lambda n: n["sources"][0], "date": "date"}, "date_desc")
     page, pagination = _page(rows, params)
     return {"sources": found["sources"], "notes": page, "pagination": pagination, "total": len(found["notes"]), "copies": found["copies"], "updated_at": max((s["fetched_at"] for s in found["sources"]), default=""),
@@ -1116,12 +1286,12 @@ def _build_wallets(force: bool) -> Dict[str, Any]:
     return {"wallets": wallets, "add": add, "sources": [status], "built": time.time(), "groups": len(files)}
 
 
-def wallets_dataset(force: bool = False, wait: bool = True) -> Dict[str, Any]:
+def wallets_dataset(force: bool = False, wait: bool = True, names: Optional[Groups] = None) -> Dict[str, Any]:
     cached = _STATE.get("wallets")
     if not wait and not cached:  # the dossier does not wait for 130 answers
-        threading.Thread(target=wallets_dataset, daemon=True, name="ransom-wallets-load").start()
+        threading.Thread(target=wallets_dataset, kwargs={"names": names}, daemon=True, name="ransom-wallets-load").start()
         return {"wallets": [], "sources": [], "groups": 0, "loaded": False}
-    names = dataset()["groups"]
+    names = names or dataset()["groups"]
     with _LOCK:
         cached = _STATE.get("wallets")
         if not cached or force or time.time() - cached["built"] > FULL_SECONDS:
@@ -1138,7 +1308,7 @@ def wallets_dataset(force: bool = False, wait: bool = True) -> Dict[str, Any]:
     out = []
     for row in rows.values():
         label, symbol, explorer = CURRENCIES.get(row["chain"], (row["chain"].title(), "", ""))
-        groups = list({names.key(g): names.display(names.key(g)) if names.names.get(names.key(g)) else g.replace("-", " ").title() for g in row["group_names"]}.items())
+        groups = list({names.key(g): names.display(names.key(g)) if names.names.get(names.key(g)) else g.replace("-", " ").title() for g in row["group_names"] if names.key(g)}.items())
         out.append({**row, "currency": label, "symbol": symbol, "explorer": f"{explorer}{urllib.parse.quote(row['address'])}" if explorer and row["valid"] is not False else "",
                     "groups": [{"key": k, "name": n, "listed": k in names.names} for k, n in groups], "group_keys": [k for k, _ in groups]})
     sources = cached["sources"] + ([{"provider": OWN, "status": "ok", "fetched_at": "", "records": len(own), "unit": "wallets", "message": "From your ransom notes."}] if own else [])
@@ -1147,7 +1317,7 @@ def wallets_dataset(force: bool = False, wait: bool = True) -> Dict[str, Any]:
 
 def wallets_page(params: Dict[str, Any]) -> Dict[str, Any]:
     names = dataset(False, params.get("rwlive_key", ""))["groups"]
-    found = wallets_dataset(bool(params.get("force_refresh")))
+    found = wallets_dataset(bool(params.get("force_refresh")), names=names)
     everything = found["wallets"]
     if params.get("id"):
         wallet = next((w for w in everything if w["id"] == params["id"]), None)
@@ -1170,9 +1340,13 @@ def wallets_page(params: Dict[str, Any]) -> Dict[str, Any]:
 PAGES = {"overview": overview_page, "victims": victims_page, "groups": groups_page, "group-profile": group_profile, "trends": trends_page, "regions": regions_page, "ransom-notes": notes_page, "crypto": wallets_page}
 
 
-def refresh_all(key: str = "") -> Dict[str, str]:
+def refresh_all(key: Any = "") -> Dict[str, str]:
     """The daily update. One failed source does not stop the others."""
     out = {}
+    try:
+        _prune_scopes()
+    except OSError:
+        logger.exception("Unused Ransomware.live answers could not be removed")
     for name, job in (("claims", lambda: dataset(True, key)), ("notes", lambda: notes_dataset(True)), ("wallets", lambda: wallets_dataset(True))):
         try:
             job()
@@ -1184,7 +1358,7 @@ def refresh_all(key: str = "") -> Dict[str, str]:
 
 
 # Shapes that other modules expect.
-def legacy_victims(days: int, key: str = "") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def legacy_victims(days: int, key: Any = "") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     data = dataset(False, key)
     since = (rm._now() - timedelta(days=max(1, min(int(days or 30), 731)))).isoformat().replace("+00:00", "Z")
     rows = []
@@ -1201,7 +1375,7 @@ def legacy_sources(sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [{**s, "status": "error" if s["status"] == "not_configured" else s["status"]} for s in sources]
 
 
-def legacy_groups(days: int, key: str = "") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def legacy_groups(days: int, key: Any = "") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     data = dataset(False, key)
     recent = _recent_counts(data, _period(days))
     return [{"id": g["key"], "name": (data["groups"].spellings(g["key"]) or [g["name"]])[0], "aliases": g["aliases"], "status": g["status"].upper(), "description": "", "first_seen": g["first_seen"], "last_seen": g["last_activity"], "victim_count": g["total"],

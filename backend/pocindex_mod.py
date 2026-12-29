@@ -1432,8 +1432,9 @@ def sync_cveproject(force: bool = False) -> bool:
     asset = get_latest_cveproject_asset()
     if not asset.get("url"):
         if os.path.exists(CVEPROJECT_LIST):
-            progress.skip("cveproject", "Already up to date (cached)")
+            progress.skip("cveproject", "Release list not available; using cached data")
             return True
+        progress.fail("cveproject", "The release list of CVEProject could not be read")
         return False
     cached = load_json_path(CVEPROJECT_LIST, {}) or {}
     cached_tag = ((cached.get("meta") or {}).get("tag") or "")
@@ -1459,8 +1460,14 @@ def sync_cveproject(force: bool = False) -> bool:
     try:
         count = normalize_cveproject_zip(CVEPROJECT_ZIP, CVEPROJECT_LIST, asset)
         logger.info("Imported %d CVEProject records.", count)
-        progress.finish("cveproject", f"{count} records imported")
-        return count > 0
+        if not count:
+            raise ValueError("the archive has no records")
+        progress.finish("cveproject", f"{count:,} records imported")
+        return True
+    except Exception as exc:
+        logger.warning("CVEProject import failed: %s", exc)
+        progress.fail("cveproject", f"Import failed: {exc}")
+        return False
     finally:
         cleanup_cveproject_archives()
 
@@ -1752,6 +1759,7 @@ def _download_worker():
         if download_errors:
             logger.warning("PoC Index: failed to download: %s", ", ".join(download_errors))
 
+        progress.advance("pocindex", 0, "Updating CVE and EPSS data")
         # Reload from disk regardless — partial data is better than none
         if not sync_cveproject(force=False):
             logger.warning("CVEProject import unavailable; continuing with PoCIndex dataset.")
@@ -1766,10 +1774,12 @@ def _download_worker():
 
         ts = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
         _set_sync_status("ready", f"Sync complete. {len(state['dataset'])} CVEs loaded.", last_sync=ts)
-        if download_errors:
+        if len(download_errors) == len(URLS):
+            progress.fail("pocindex", "No dataset could be downloaded")
+        elif download_errors:
             progress.finish("pocindex", f"{len(URLS) - len(download_errors)}/{len(URLS)} datasets; some failed")
         else:
-            progress.finish("pocindex", f"{len(state['dataset'])} CVEs loaded")
+            progress.finish("pocindex", f"{len(state['dataset']):,} CVEs loaded")
         logger.info("PoC Index: sync complete — %d CVEs ready.", len(state["dataset"]))
 
     except Exception as e:

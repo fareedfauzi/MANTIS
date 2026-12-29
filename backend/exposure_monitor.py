@@ -684,7 +684,7 @@ def _refresh(tool_id, keys):
     configured = [(provider, query, key) for provider, query, key in selected if key]
     shodan_pages = max(1, min(100, int(keys.get("shodan_pages") or 1)))
     if not configured:
-        raise ValueError("Configure an API key for at least one supported provider in Settings. A check uses the keys of this browser.")
+        raise ValueError("Configure an API key for at least one supported provider in Settings. A check uses your own keys.")
     previous = _latest(tool_id)
     previous_keys = {(h["value"], h.get("port")) for h in previous.get("hosts", [])} if previous else set()
     status = {provider: {"status": "not configured"} for provider, _, key in selected if not key}
@@ -727,7 +727,8 @@ def _refresh(tool_id, keys):
                              **({"message": "; ".join(run["errors"])[:200]} if run["errors"] else {})} if run["ok"] else
                             {"status": "error", "message": "; ".join(run["errors"])[:200]})
     if not any(entry["status"] == "ok" for entry in status.values()):
-        raise ValueError("All configured provider queries failed; previous snapshot was kept")
+        reasons = "; ".join(f"{provider}: {entry['message']}" for provider, entry in status.items() if entry.get("message"))
+        raise ValueError(f"All configured provider queries failed; previous snapshot was kept. {reasons}".strip())
     private = sorted(provider for provider in provider_runs if _private(provider))
     hosts = _merge(items)
     previous_ok = {p for p, item in (previous or {}).get("provider_status", {}).items() if item.get("status") == "ok"}

@@ -1,6 +1,6 @@
 // AOF Intelligence: the Offensive AI Intelligence datasets (backend/offensive_ai_intel.py, backend/aof_intelligence.py).
 (function () {
-    const { escapeHtml: esc, icon, badge, formatDate, safeUrl, openModal, stateHtml, getJson, flag, rankList, shareText: share, menuHtml, copyText, defangIoc } = window.MantisUtils;
+    const { escapeHtml: esc, icon, badge, formatDate, safeUrl, openModal, stateHtml, getJson, flag, country: countryHtml, countryOption, COUNTRY_SELECT, rankList, shareText: share, menuHtml, copyText, defangIoc } = window.MantisUtils;
     const $ = id => document.getElementById(id);
     const number = value => value === null || value === undefined ? '–' : Number(value).toLocaleString();
     const plural = (n, one, many = `${one}s`) => `${number(n)} ${Number(n) === 1 ? one : many}`;
@@ -17,7 +17,7 @@
     const link = (url, text) => safeUrl(url) ? `<a class="tgm-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)} ${icon('open_in_new')}</a>` : esc(text);
     const panel = (title, body, note = '', cls = '', tab = '') => `<section class="sigma-panel ti-panel ${cls}"><div class="ti-panel-head"><h4>${esc(title)}</h4>${tab ? `<button type="button" class="ti-all" data-aof-tab="${tab}">View All ${icon('chevron_right')}</button>` : ''}</div>${note ? `<p class="hd-muted ri-note">${esc(note)}</p>` : ''}${body}</section>`;
     const plain = r => `<span title="${esc(r.name)}">${esc(r.name)}</span>`;
-    const country = r => `${flag(r.country_code)}<span>${esc(r.name)}</span>`;
+    const country = r => countryHtml(r.name, r.country_code);
 
     function build() {
         const pane = $('aof-intel-pane');
@@ -27,7 +27,7 @@
                 <p class="page-header-description">Explore offensive AI frameworks, published threat research, infrastructure trends, incident indicators, artifacts and defensive detection coverage.</p></div>
                 <div class="page-header-actions"><select id="aof-range" class="sigma-filter-select" aria-label="History shown">${Object.entries(RANGES).sort((a, b) => (a[0] === '0') - (b[0] === '0')).map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
                     <button type="button" id="aof-sync" class="sigma-btn-secondary">${icon('sync')} Synchronize</button></div></header>
-            <div class="sigma-header-nav ti-nav"><div class="sigma-nav-tabs">${Object.entries(TABS).map(([id, [label, glyph]]) => `<button type="button" class="sigma-nav-tab" data-aof-tab="${id}">${icon(glyph)} <span>${label}</span></button>`).join('')}</div>
+            <div class="sigma-header-nav ti-nav"><div class="mantis-tabs sigma-nav-tabs">${Object.entries(TABS).map(([id, [label, glyph]]) => `<button type="button" class="sigma-nav-tab" data-aof-tab="${id}">${icon(glyph)} <span>${label}</span></button>`).join('')}</div>
                 <button type="button" id="aof-health" class="ti-health" aria-expanded="false" aria-controls="aof-sources" hidden></button></div>
             <div class="sigma-content-area"><div id="aof-sources" class="sigma-panel ri-sources" hidden></div><div id="aof-toolbar"></div><div id="aof-content"></div>
                 <div id="aof-pager" class="sigma-pagination-bar tgm-pager" style="display: none;"><span class="sigma-pagination-info"></span><label class="ri-size">Rows <select id="aof-size" class="sigma-filter-select">${[25, 50, 100].map(n => `<option>${n}</option>`).join('')}</select></label><div class="sigma-pagination-controls"></div></div><div id="aof-below"></div></div>`;
@@ -53,6 +53,8 @@
 
     // ---- Loading ----
     const visible = () => $('aof-intel-pane').style.display !== 'none';
+    /** On a Team Server the data is shared, so only an administrator starts an update. */
+    const canSync = () => !window.MantisAuth?.getUser?.() || window.MantisAuth.isAdmin();
     async function load() {
         const request = ++state.request;
         if (state.tab !== 'overview') render();
@@ -62,10 +64,11 @@
             if (request !== state.request) return;
             if (state.data && state.data.last_success !== data.last_success) Object.values(state.views).forEach(v => { v.data = null; });
             state.data = data;
+            $('aof-sync').hidden = !canSync();
             health();
             if (state.tab === 'overview') render();
             if (data.syncing) watch();
-            else if (data.status === 'Not synchronized' || data.datasets.some(x => !x.last_attempt)) sync();  // a new installation, or a dataset that an update has added
+            else if (canSync() && (data.status === 'Not synchronized' || data.datasets.some(x => !x.last_attempt))) sync();  // a new installation, or a dataset that an update has added
         } catch (error) {
             if (request !== state.request) return;
             state.data = null;
@@ -73,8 +76,9 @@
             $('aof-content').innerHTML = stateHtml('error', 'AOF intelligence could not be loaded', error.message);
         }
     }
-    function busy(on) { $('aof-sync').disabled = on; $('aof-sync').innerHTML = on ? `${icon('progress_activity', 'mantis-spin')} Synchronizing` : `${icon('sync')} Synchronize`; }
+    function busy(on) { $('aof-sync').disabled = on; $('aof-sync').hidden = !canSync(); $('aof-sync').innerHTML = on ? `${icon('progress_activity', 'mantis-spin')} Synchronizing` : `${icon('sync')} Synchronize`; }
     async function sync() {
+        if (!canSync()) return;
         busy(true);
         if (state.data?.status === 'Not synchronized') $('aof-content').innerHTML = stateHtml('loading', 'Synchronizing for the first time', 'This takes up to a minute. The data is then saved in MANTIS.');
         try {
@@ -125,7 +129,7 @@
         if (!d) { box.innerHTML = stateHtml('loading', 'Loading saved intelligence'); return load(); }
         if (!d.infrastructure && !d.incidents && !d.artifacts && !d.detections && !d.research) {
             const reason = d.datasets.find(s => s.error)?.error;
-            box.innerHTML = stateHtml(reason ? 'error' : 'empty', reason ? 'Synchronization failed' : 'No intelligence is saved yet', reason || 'Synchronize the provider to load its datasets.', `<button type="button" id="aof-first-sync" class="sigma-btn-primary">${icon('sync')} Synchronize</button>`);
+            box.innerHTML = stateHtml(reason ? 'error' : 'empty', reason ? 'Synchronization failed' : 'No intelligence is saved yet', reason || (canSync() ? 'Synchronize the provider to load its datasets.' : 'An administrator can synchronize the provider.'), !canSync() ? '' : `<button type="button" id="aof-first-sync" class="sigma-btn-primary">${icon('sync')} Synchronize</button>`);
             return;
         }
         const i = d.infrastructure, c = i?.coverage, n = d.incidents, a = d.artifacts, r = d.detections;
@@ -298,7 +302,7 @@
     // ---- Filters ----
     const pick = (field, label, all, rows, name = r => r.label) => {
         const chosen = view().filters[field] || '', list = !chosen || rows.some(r => String(r.value).toLowerCase() === String(chosen).toLowerCase()) ? rows : [{ value: chosen, label: chosen }, ...rows];
-        return `<select class="sigma-filter-select" data-aof-filter="${field}" aria-label="${esc(label)}"><option value="">${esc(all)}</option>${list.map(r => `<option value="${esc(r.value)}" ${String(r.value).toLowerCase() === String(chosen).toLowerCase() ? 'selected' : ''}>${esc(name(r))}${r.count === undefined ? '' : ` (${number(r.count)})`}</option>`).join('')}</select>`;
+        return `<select class="sigma-filter-select${field === 'country' ? ' country-select' : ''}" data-aof-filter="${field}" aria-label="${esc(label)}">${field === 'country' ? COUNTRY_SELECT : ''}<option value="">${esc(all)}</option>${list.map(r => `<option value="${esc(r.value)}" ${String(r.value).toLowerCase() === String(chosen).toLowerCase() ? 'selected' : ''}>${(field === 'country' ? countryOption : esc)(name(r))}${r.count === undefined ? '' : ` (${number(r.count)})`}</option>`).join('')}</select>`;
     };
     const FILTERS = {
         frameworks: f => pick('category', 'Category', 'All categories', f.categories) + pick('access', 'Access', 'All access types', f.access) + pick('evidence', 'Available intelligence', 'Any intelligence', [['infrastructure', 'With observed infrastructure'], ['incidents', 'With incident indicators'], ['artifacts', 'With artifacts'], ['detections', 'With detection rules'], ['research', 'With research']].map(([value, label]) => ({ value, label }))),
@@ -313,7 +317,7 @@
         const box = $('aof-toolbar'), v = view();
         if (!data.available) { box.innerHTML = ''; return; }
         const old = box.querySelector('[data-aof-filter="q"]'), typing = old && document.activeElement === old, text = typing ? old.value : v.filters.q || '';
-        const lists = state.tab === 'research' ? `<div class="ti-switch ri-units" role="group" aria-label="List">${[['0', 'Articles'], ['1', 'Threat actors']].map(([value, label]) => `<button type="button" class="${(value === '1') === !!state.people ? 'active' : ''}" aria-pressed="${(value === '1') === !!state.people}" data-aof-people="${value}">${label}</button>`).join('')}</div>` : '';
+        const lists = state.tab === 'research' ? `<div class="mantis-tabs ti-switch ri-units" role="group" aria-label="List">${[['0', 'Articles'], ['1', 'Threat actors']].map(([value, label]) => `<button type="button" class="${(value === '1') === !!state.people ? 'active' : ''}" aria-pressed="${(value === '1') === !!state.people}" data-aof-people="${value}">${label}</button>`).join('')}</div>` : '';
         box.innerHTML = `<div class="tgm-toolbar">${lists}<div class="sigma-search-wrap">${icon('search')}<input type="text" class="sigma-search-input" data-aof-filter="q" placeholder="${esc(HINTS[page])}" aria-label="${esc(HINTS[page])}" value="${esc(text)}"></div>${FILTERS[page](data.facets)}${Object.keys(v.filters).length ? button('Clear filters', 'close', 'data-aof-clear') : ''}${['indicators', 'artifacts'].includes(page) ? button('Export CSV', 'download', 'data-aof-export') : ''}</div>`;
         if (typing) { const input = box.querySelector('[data-aof-filter="q"]'); input.focus(); input.setSelectionRange(text.length, text.length); }
     }
@@ -325,7 +329,7 @@
     const note = text => `<p class="hd-muted ri-note">${text}</p>`;
     /** Nothing saved, nothing found, or the list. */
     function list(data, text, html) {
-        $('aof-content').innerHTML = !data.available ? stateHtml('empty', `No ${NOUN[pageId()]} are saved`, 'This dataset has not been synchronized. The source status shows the reason.', button('Synchronize', 'sync', 'id="aof-first-sync"', 'primary'))
+        $('aof-content').innerHTML = !data.available ? stateHtml('empty', `No ${NOUN[pageId()]} are saved`, 'This dataset has not been synchronized. The source status shows the reason.', canSync() ? button('Synchronize', 'sync', 'id="aof-first-sync"', 'primary') : '')
             : note(text) + (data.rows.length ? html() : stateHtml('search', `No ${NOUN[pageId()]} match`, 'Change or clear the filters.'));
         images($('aof-content'));
     }
@@ -348,7 +352,7 @@
             ${actions(button('Inspect', 'visibility', `data-aof-actor="${esc(a.id)}"`), item('Show articles', 'article', go('research', { actor: a.id })) + item('Copy name', 'content_copy', `data-aof-copy="${esc(a.name)}"`))}</tr>`))),
         infrastructure,
     };
-    const places = rows => rows.length ? rows.map(c => `<span class="ri-country">${flag(c.country_code)}${esc(c.name)}</span>`).join(' ') : muted('Not stated');
+    const places = rows => rows.length ? rows.map(c => countryHtml(c.name, c.country_code)).join(', ') : muted('Not stated');
     const pivots = f => (f.ips ? item('Show infrastructure', 'lan', go('infrastructure', { framework: f.key })) : '') + (f.incidents ? item('Show incident indicators', 'fingerprint', go('indicators', { framework: f.key })) : '') + (f.artifacts ? item('Show artifacts', 'layers', go('artifacts', { framework: f.key })) : '') + (f.rules ? item('Show detection rules', 'radar', go('detections', { family: f.name })) : '') + (f.reports ? item('Show research', 'article', go('research', { framework: f.key })) : '');
 
     // ---- Infrastructure: totals only, never a list of systems ----

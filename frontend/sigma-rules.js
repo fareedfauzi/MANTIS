@@ -308,7 +308,7 @@
         });
 
         // Modal bindings
-        dom.modalCloseBtn?.addEventListener('click', closeModal);
+        dom.modalCloseBtn?.addEventListener('click', () => closeModal());
         dom.modalOverlay?.addEventListener('click', (e) => {
             if (e.target === dom.modalOverlay) closeModal();
         });
@@ -343,7 +343,7 @@
             const fp = Array.isArray(meta.falsepositives) ? meta.falsepositives.filter(Boolean) : (meta.falsepositives ? [String(meta.falsepositives)] : []);
             T.addToCase({
                 open: 'evidence',
-                onOpen: closeModal,
+                onOpen: () => closeModal(),
                 notice: restricted ? 'This Sigma rule has sharing restrictions (TLP). Its YAML body will not be copied into the case.' : '',
                 items: [T.evidenceItem({
                     kind: 'detection_rule',
@@ -369,7 +369,7 @@
 
         dom.modalSendConvertBtn?.addEventListener('click', () => {
             const yml = (dom.modalCode && dom.modalCode.value) || (state.currentModalRule && state.currentModalRule.raw_yaml) || '';
-            closeModal();
+            closeModal(true); // the converter takes the text over
             switchSubTab('sigma-convert');
             dom.convertInput.value = yml;
             runConversion();
@@ -438,7 +438,7 @@
     // Global open function called by app.js tab switcher
     window.openSigmaTab = function (tabId) {
         init(); // after a reload, app.js can restore a SIGMA tab before this module has started
-        ['ioc-search-pane', 'history-pane', 'welcome-overlay', 'm-home-hud', 'mantis-home-pane'].forEach(id => {
+        ['ioc-search-pane', 'history-pane', 'welcome-overlay', 'mantis-home-pane'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.style.display = 'none';
         });
@@ -597,7 +597,7 @@
         if (state.rules.length === 0) {
             dom.rulesGrid.innerHTML = `
                 <div style="grid-column: 1/-1; text-align: center; padding: 60px; background: #0f172a; border: 1px dashed #334155; border-radius: 12px;">
-                    <span class="material-symbols-outlined ms-empty" style="color: #64748b; margin-bottom: 12px;" aria-hidden="true">folder_open</span>
+                    <span class="material-symbols-outlined ms-empty" style="color: var(--text-muted); margin-bottom: 12px;" aria-hidden="true">folder_open</span>
                     <h3 style="color: #f1f5f9; margin: 0 0 6px 0;">No Detection Rules Found</h3>
                     <p style="color: #94a3b8; margin: 0;">Try adjusting your search criteria, clearing repository filters, or create a new custom rule.</p>
                 </div>
@@ -717,11 +717,10 @@
     // -------------------------------------------------------------
     async function loadStats() {
         try {
-            const res = await fetch('/api/sigma/stats');
-            const data = await res.json();
+            const data = await window.MantisUtils.getJson('/api/sigma/stats');
 
             // Metric numbers
-            if (dom.statTotalRules) dom.statTotalRules.textContent = Number(data.total_rules).toLocaleString();
+            if (dom.statTotalRules) dom.statTotalRules.textContent = Number.isFinite(data.total_rules) ? data.total_rules.toLocaleString() : 'Unknown';
             if (dom.statTotalRepos) dom.statTotalRepos.textContent = Object.keys(data.repo_counts || {}).length;
             if (dom.statTotalTactics) dom.statTotalTactics.textContent = Object.keys(data.tactic_counts || {}).filter(t => t !== 'defense_evasion').length;
             if (dom.statEmergingCount) dom.statEmergingCount.textContent = (data.emerging_summary?.total_emerging || 0).toLocaleString();
@@ -752,6 +751,7 @@
                     const count = data.repo_counts[repo.id] || 0;
                     const card = document.createElement('div');
                     card.className = 'sigma-repo-card';
+                    asButton(card);
                     card.setAttribute('title', `Click to explore ${count.toLocaleString()} rules in ${repo.name}`);
                     card.innerHTML = `
                         <div class="sigma-repo-info">
@@ -804,6 +804,7 @@
                     const li = document.createElement('li');
                     li.style.cssText = 'display:flex; justify-content:space-between; padding:6px 8px; border-bottom:1px solid #1e293b; font-size:0.8rem; cursor:pointer; border-radius:4px;';
                     li.title = `Filter rules by ${tec.id}`;
+                    asButton(li);
                     li.innerHTML = `
                         <span>
                             <strong style="color:#fbbf24;">${escapeHtml(tec.id)}</strong>
@@ -823,6 +824,8 @@
 
         } catch (err) {
             console.error('Error loading Sigma stats:', err);
+            for (const el of [dom.statTotalRules, dom.statTotalRepos, dom.statTotalTactics, dom.statEmergingCount]) if (el) el.textContent = '–'; // unknown is not zero
+            window.showNotification?.('The rule statistics could not be loaded.', 'error');
         }
     }
 
@@ -883,7 +886,7 @@
             if (!append && rules.length === 0) {
                 dom.emergingGrid.innerHTML = `
                     <div style="grid-column: 1/-1; text-align: center; padding: 50px; background: #0f172a; border: 1px dashed #334155; border-radius: 12px;">
-                        <span class="material-symbols-outlined ms-empty" style="color: #64748b; margin-bottom: 12px;" aria-hidden="true">security</span>
+                        <span class="material-symbols-outlined ms-empty" style="color: var(--text-muted); margin-bottom: 12px;" aria-hidden="true">security</span>
                         <h4 style="color: #f1f5f9; margin: 0 0 6px 0;">No Matching Emerging Threat Rules</h4>
                         <p style="color: #94a3b8; margin: 0;">Try searching for a different CVE, threat actor, or malware family.</p>
                     </div>
@@ -964,8 +967,7 @@
         dom.mitreGrid.innerHTML = '<div style="padding: 40px; color: #94a3b8;"><span class="material-symbols-outlined ms-spin" aria-hidden="true">progress_activity</span> Loading MITRE ATT&CK matrix...</div>';
 
         try {
-            const res = await fetch('/api/sigma/mitre');
-            const data = await res.json();
+            const data = await window.MantisUtils.getJson('/api/sigma/mitre');
             const tactics = data.tactics || [];
 
             dom.mitreGrid.innerHTML = '';
@@ -988,6 +990,7 @@
                     tac.techniques.forEach(tec => {
                         const cell = document.createElement('div');
                         cell.className = `sigma-mitre-cell ${tec.count > 0 ? 'highlight' : ''}`;
+                        asButton(cell);
                         cell.innerHTML = `
                             <div class="sigma-mitre-cell-top">
                                 <span class="sigma-mitre-tid">${escapeHtml(tec.id)}</span>
@@ -1013,6 +1016,7 @@
 
         } catch (err) {
             console.error('Error loading MITRE matrix:', err);
+            dom.mitreGrid.innerHTML = window.MantisUtils.stateHtml('error', 'The matrix could not be loaded', err.message);
         }
     }
 
@@ -1223,7 +1227,7 @@
                                     <span class="sigma-val-badge ${s.status}" style="font-size: 0.65rem; padding: 1px 6px;">${s.status}</span>
                                 </div>
                                 <div style="color: #94a3b8; font-size: 0.7rem;">Matches: ${s.matched_count}/${s.total_count}</div>
-                                ${s.sample_matches && s.sample_matches.length > 0 ? `<div style="color: #64748b; font-size: 0.68rem; margin-top: 2px;">Terms: ${escapeHtml(s.sample_matches.join(', '))}</div>` : ''}
+                                ${s.sample_matches && s.sample_matches.length > 0 ? `<div style="color: var(--text-muted); font-size: 0.68rem; margin-top: 2px;">Terms: ${escapeHtml(s.sample_matches.join(', '))}</div>` : ''}
                             </div>
                         `).join('')}
                     </div>
@@ -1272,7 +1276,7 @@
             `;
         }
 
-        dom.convertBreakdownContent.innerHTML = html || '<div style="color: #64748b; font-size: 0.78rem;">No additional breakdown details available.</div>';
+        dom.convertBreakdownContent.innerHTML = html || '<div style="color: var(--text-muted); font-size: 0.78rem;">No additional breakdown details available.</div>';
     }
 
     // -------------------------------------------------------------
@@ -1294,7 +1298,7 @@
             };
             setModalMode('view');
             populateModal();
-            dom.modalOverlay?.classList.add('active');
+            showModal();
         } catch (err) {
             window.showNotification(`The rule could not be opened: ${err.message}`);
         }
@@ -1343,12 +1347,25 @@ level: high
 
         setModalMode('create');
         populateModal();
-        dom.modalOverlay?.classList.add('active');
+        showModal();
     }
 
-    function closeModal() {
-        dom.modalOverlay?.classList.remove('active');
+    let releaseModal = null;
+    function showModal() {
+        releaseModal ||= window.MantisUtils.holdFocus(dom.modalOverlay, () => closeModal());
+        state.modalSource = state.currentModalRule.raw_yaml;
+        dom.modalOverlay.classList.add('active');
+        dom.modalCloseBtn.focus();
+    }
+
+    function closeModal(force = false) {
+        const rule = state.currentModalRule, lines = text => String(text || '').replace(/\r\n?/g, '\n');
+        if (!force && rule && lines(rule.raw_yaml) !== lines(state.modalSource) && !confirm('Discard your unsaved changes to this rule?')) return false;
+        dom.modalOverlay.classList.remove('active');
         state.currentModalRule = null;
+        releaseModal?.();
+        releaseModal = null;
+        return true;
     }
 
     function modalError(text) {
@@ -1420,7 +1437,7 @@ level: high
             const fpList = Array.isArray(m.falsepositives) ? m.falsepositives.filter(Boolean) : (m.falsepositives ? [String(m.falsepositives)] : []);
             const fpHtml = fpList.length
                 ? `<ul style="margin:4px 0 0 16px; padding:0; font-size:0.78rem; color:#cbd5e1;">${fpList.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul>`
-                : '<span style="color:#64748b; font-size:0.75rem;">None documented</span>';
+                : '<span style="color:var(--text-muted); font-size:0.75rem;">None documented</span>';
 
             const cves = Array.isArray(m.cves) ? m.cves.filter(Boolean) : [];
             const cveHtml = cves.length
@@ -1466,19 +1483,17 @@ level: high
                 ${cveHtml}
                 <div class="sigma-meta-section">
                     <div class="sigma-meta-label">Tags & Classifications</div>
-                    <div class="sigma-meta-val" style="display:flex; flex-wrap:wrap; margin-top:4px;">${tagsHtml || '<span style="color:#64748b;">No tags defined</span>'}</div>
+                    <div class="sigma-meta-val" style="display:flex; flex-wrap:wrap; margin-top:4px;">${tagsHtml || '<span style="color:var(--text-muted);">No tags defined</span>'}</div>
                 </div>
                 <div class="sigma-meta-section">
                     <div class="sigma-meta-label">External References</div>
-                    <div class="sigma-meta-val">${refsHtml || '<span style="color:#64748b; font-size:0.75rem;">None</span>'}</div>
+                    <div class="sigma-meta-val">${refsHtml || '<span style="color:var(--text-muted); font-size:0.75rem;">None</span>'}</div>
                 </div>
             `;
             dom.modalLeftMeta.querySelectorAll('[data-sigma-cve]').forEach(btn => {
                 btn.addEventListener('click', () => {
                     const cve = btn.getAttribute('data-sigma-cve');
-                    closeModal();
-                    if (typeof window.openVulnIntelCve === 'function') window.openVulnIntelCve(cve);
-                    else if (typeof window.openVulnerabilityIntel === 'function') window.openVulnerabilityIntel(cve);
+                    if (closeModal()) window.openVulnIntelCve?.(cve);
                 });
             });
         }
@@ -1512,7 +1527,7 @@ level: high
             }
 
             window.showNotification('Rule saved');
-            closeModal();
+            closeModal(true);
             loadRepositories();
             if (state.activeTab === 'sigma-manager') loadManager();
         } catch (err) {
@@ -1543,7 +1558,7 @@ level: high
             const data = await res.json();
             if (data.success) {
                 window.showNotification(data.message || `Rule '${r.filename}' deleted.`);
-                closeModal();
+                closeModal(true);
                 loadRepositories();
                 if (state.activeTab === 'sigma-manager') loadManager();
             } else {
@@ -1674,7 +1689,7 @@ level: high
                     <div class="sgm-row-sub">${r.url ? `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.url)}</a>` : 'Local analyst rules'}${meta ? ' · ' + escapeHtml(meta) : ''}</div>
                 </div>
                 <div class="sgm-row-count">${r.count} rules</div>
-                <div class="sgm-row-actions"></div>`;
+                <div class="sgm-row-actions" data-admin-only></div>`;
             const actions = row.querySelector('.sgm-row-actions');
             const mk = (icon, title, fn, danger) => {
                 const b = document.createElement('button');
@@ -1812,7 +1827,7 @@ level: high
                     window.showNotification('Clone failed: ' + err.message);
                 }
             });
-            mk('delete', 'Delete', async () => {
+            if (!window.MantisAuth?.getUser?.() || window.MantisAuth.isAdmin()) mk('delete', 'Delete', async () => {
                 const local = rule.repo_id === 'custom';
                 if (!confirm(`Delete '${rule.filename}'?` + (local ? '' : '\n\nIt will not be restored by future syncs.'))) return;
                 try {
@@ -1853,7 +1868,7 @@ level: high
         
         let options = '<option value="">-- Choose a preloaded Sigma Rule --</option>';
         state.rules.forEach(r => {
-            options += `<option value="${r.repo_id}::${r.filename}">${escapeHtml(r.title)} (${r.repo_id})</option>`;
+            options += `<option value="${escapeHtml(`${r.repo_id}::${r.filename}`)}">${escapeHtml(r.title)} (${r.repo_id})</option>`;
         });
 
         if (dom.convertRuleSelect) dom.convertRuleSelect.innerHTML = options;
@@ -1884,6 +1899,9 @@ level: high
             return v.toString(16);
         });
     }
+
+    /** A card or list entry that opens something. MantisUtils adds the keys. */
+    function asButton(el) { el.setAttribute('role', 'button'); el.tabIndex = 0; }
 
     function escapeHtml(text) {
         if (!text) return '';
@@ -2017,7 +2035,7 @@ level: high
                     } else {
                         out += `<span class="hljs-attr">${key}</span>`;
                     }
-                    out += `<span style="color:#64748b;">${colon}</span>`;
+                    out += `<span style="color:var(--text-muted);">${colon}</span>`;
 
                     let val = rest;
                     val = val.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g, '<span class="hljs-string">$1</span>');

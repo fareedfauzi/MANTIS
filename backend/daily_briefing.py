@@ -14,6 +14,7 @@ import threading
 from typing import Any, Dict, List
 
 import persistent_snapshot
+import ransomware_intel
 import todays_intelligence
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,13 @@ def _load() -> None:
         for name in ("state", "briefing"):
             data = (persistent_snapshot.load(NAMESPACE, name) or {}).get("data")
             _MEMORY[name] = data if isinstance(data, dict) else {} if name == "state" else None
+
+
+def stored() -> Dict[str, Any]:
+    """The stored collection for other pages, which only read it. Empty when there is none."""
+    with _LOCK:
+        _load()
+        return _MEMORY["briefing"] or {}
 
 
 LOCAL_LANES = ("netapi_compromised", "telegram_monitor", "exposed_agents", "osv_malicious", "offensive_ai_intel")
@@ -75,7 +83,8 @@ def _merge(raw: Dict[str, Any], earlier: Dict[str, Any] | None) -> None:
         if mode:
             raw["lanes"][base][mode] = kept
         elif name == "ransomware":
-            raw["ransomware"] = kept
+            denied = any(isinstance(s, dict) and s.get("auth_error") for s in block.get("sources") or [])
+            raw["ransomware"] = {**kept, "access": ""} if denied else kept
         else:
             raw["lanes"][name] = kept
 
@@ -171,13 +180,14 @@ def invalidate_views() -> None:
 
 def view(filters: Dict[str, Any], limit: int, refresh_local: bool = False) -> Dict[str, Any] | None:
     """The stored briefing for one period and filter set, or None when nothing was collected yet."""
+    scope = ransomware_intel.readable_scope()  # an answer ends with the access to Ransomware.live
     with _LOCK:
         _load()
         raw = _MEMORY["briefing"]
         if not raw:
             return None
         if not refresh_local:
-            key = (raw["collected_at"], limit, json.dumps(filters, sort_keys=True))
+            key = (raw["collected_at"], limit, json.dumps(filters, sort_keys=True), scope)
             if key in _VIEWS:
                 return _VIEWS[key]
     if refresh_local:
@@ -188,7 +198,7 @@ def view(filters: Dict[str, Any], limit: int, refresh_local: bool = False) -> Di
                 raw = {**raw, "lanes": merged_lanes}
                 _MEMORY["briefing"] = raw
                 _VIEWS.clear()
-    key = (raw["collected_at"], limit, json.dumps(filters, sort_keys=True))
+    key = (raw["collected_at"], limit, json.dumps(filters, sort_keys=True), scope)
     result = todays_intelligence.build_dashboard(limit=limit, filters=filters, raw=raw)
     with _LOCK:
         if len(_VIEWS) >= 12:

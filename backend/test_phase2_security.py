@@ -249,7 +249,7 @@ class Phase2SecurityTests(unittest.TestCase):
 
         copilot_spec = registry.get_provider_spec("copilot_cli", strict=True)
         with self.assertRaises(cli_exec.AIProviderError):
-            cli_exec.build_cli_command(copilot_spec, r"C:\tools\gh.exe", "hello")
+            cli_exec.build_cli_command(copilot_spec, "C:/tools/gh.exe", "hello")
 
         opencode_spec = registry.get_provider_spec("opencode", strict=True)
         with mock.patch.object(cli_exec, "_is_windows", return_value=True):

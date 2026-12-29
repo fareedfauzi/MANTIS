@@ -154,6 +154,7 @@ Rules:
 - Use ONLY the supplied evidence (imports, strings, function code, agent findings). Do not invent indicators, addresses, APIs or behaviour.
 - Every capability, MITRE ATT&CK mapping and indicator MUST cite concrete evidence (an API name, a string, or a function name/address) in its "evidence" field. Entries without evidence are discarded.
 - Write formal, direct prose for a security-analyst audience in the style of Mandiant / Kaspersky / Elastic reports: explain WHAT the sample does and WHY it matters. Avoid filler such as "Essentially", "Overall", "It should be noted".
+- An API, import or string alone shows a possible capability, never malicious intent. Keep observation, inference and assessment apart, and use "Unknown" when the evidence does not decide.
 - If the evidence is thin, say so in "analysis_gaps" instead of speculating.
 - Reply with ONE JSON object and nothing else (no markdown fences)."""
 
@@ -166,7 +167,7 @@ SYNTHESIS_SCHEMA_HINT = """{
   "conclusion": "short concluding paragraph",
   "execution_flow": [{"stage": "step name", "description": "what happens", "evidence": "function/API/string"}],
   "capabilities": [{"name": "capability", "description": "what the evidence supports", "evidence": "function/API/string"}],
-  "key_functions": [{"name": "function name (renamed or sub_*)", "address": "0x...", "original_name": "sub_... if renamed", "verdict": "Malicious|Suspicious|Core Functionality", "summary": "purpose & assessment", "triage_guidance": "what specific code/APIs/loops/strings to inspect in IDA", "behaviors": ["..."]}],
+  "key_functions": [{"name": "function name (renamed or sub_*)", "address": "0x...", "original_name": "sub_... if renamed", "verdict": "Malicious|Suspicious|Benign|Unknown", "confidence": "high|medium|low|unknown", "summary": "what the code shows", "triage_guidance": "what specific code/APIs/loops/strings to inspect in IDA", "behaviors": ["..."]}],
   "iocs": [{"type": "url|ipv4|domain|file_path|registry|mutex|command_line|other", "value": "exact string from evidence", "role": "e.g. c2, dropped file, persistence key", "context": "where/how used"}],
   "mitre": [{"tactic": "...", "technique": "...", "id": "T1055", "evidence": "..."}],
   "analysis_gaps": ["what could not be determined"],
@@ -188,7 +189,7 @@ def build_synthesis_prompt(facts: Dict[str, Any], investigation: Optional[Dict[s
         "=== STATS ===",
         json.dumps(facts.get("stats", {}), sort_keys=True),
         "",
-        "=== SUSPICIOUS IMPORTS (category: names) ===",
+        "=== NOTABLE IMPORTS (category: names) ===",
     ]
     by_cat: Dict[str, List[str]] = {}
     for item in facts.get("imports_categorized", []):
@@ -265,7 +266,7 @@ def fallback_synthesis(facts: Dict[str, Any]) -> Dict[str, Any]:
         summary = "Static analysis of %s found API usage in: %s. AI synthesis was unavailable, so this report lists the verified artifacts only." % (
             name, ", ".join(sorted(cats)))
     else:
-        summary = "Static analysis of %s found no categorized suspicious API usage. AI synthesis was unavailable." % name
+        summary = "Static analysis of %s found no API usage of the known categories. AI synthesis was unavailable." % name
     return {"category": "Unclassified", "executive_summary": summary, "capabilities": caps}
 
 
@@ -304,104 +305,149 @@ def assemble_model(
         "provider": dict(provider_info or {}),
         "synthesis_status": synthesis_status,
     }
-    # Add per-function facts (APIs / addresses / original names) and guarantee IDB navigation coverage.
-    facts_by_name = {f.get("name"): f for f in facts.get("key_functions", [])}
-    facts_by_addr = {str(f.get("address", "")).lower(): f for f in facts.get("key_functions", [])}
-    renamed_list = facts.get("renamed_functions") or facts.get("functions_renamed") or []
-    renamed_by_addr = {str(r.get("address", "")).lower(): r for r in renamed_list}
-    renamed_by_new = {str(r.get("new", "")).lower(): r for r in renamed_list}
+    model["key_functions"], unsupported = _functions(facts, model["key_functions"])
+    evidence = _evidence_corpus(facts)
+    known = _known_locations(evidence)
+    for key in ("executive_summary", "technical_analysis", "conclusion", "analyst_notes", "agent_report"):
+        model[key] = mark_unknown_locations(model[key], known)
+    model["nutshell"] = [mark_unknown_locations(x, known) for x in model["nutshell"]]
+    for key in ("execution_flow", "capabilities", "iocs", "mitre"):
+        for item in model[key]:
+            for field in ("description", "context", "role"):
+                if isinstance(item.get(field), str):
+                    item[field] = mark_unknown_locations(item[field], known)
+    if synthesis and model["category"] != "Unclassified":  # no check of the evidence can confirm a class or a family name
+        model["category"] = "AI assessment, not verified: " + model["category"]
+        model["badges"] = ["AI: " + badge for badge in model["badges"]]
+    return finalize_model(model, evidence, unsupported)
 
-    existing_addrs = set()
-    for fn in model["key_functions"]:
-        name = fn.get("name") or ""
-        addr = fn.get("address") or ""
-        src = facts_by_name.get(name) or facts_by_addr.get(addr.lower())
-        if src:
-            fn.setdefault("address", src.get("address", ""))
-            fn["apis"] = src.get("api_calls", [])[:12]
-        
-        cur_addr = str(fn.get("address") or "").lower()
-        r_item = renamed_by_addr.get(cur_addr) or renamed_by_new.get(name.lower())
-        if r_item and r_item.get("old"):
-            fn["original_name"] = r_item["old"]
-        else:
-            fn["original_name"] = name if name.startswith("sub_") else "-"
-        
-        v = str(fn.get("verdict") or "").strip().lower()
-        if "mal" in v:
-            fn["verdict"] = "Malicious"
-        elif "core" in v:
-            fn["verdict"] = "Core Functionality"
-        elif "susp" in v or "inter" in v:
-            fn["verdict"] = "Suspicious"
-        else:
-            fn["verdict"] = "Suspicious"
 
-        if cur_addr:
-            existing_addrs.add(cur_addr)
+NOT_ASSESSED = "Not assessed"
+_LOCATION = re.compile(r"\b(?:0x|sub_|loc_|fun_|unk_|byte_|dword_|qword_|off_)([0-9a-f]{4,16})(?![0-9a-f])", re.I)
 
-    # If key_functions is missing or sparse, populate from facts deterministically
-    for kf in facts.get("key_functions", [])[:15]:
-        addr = str(kf.get("address") or "").lower()
-        if addr in existing_addrs:
+
+def _known_locations(text: str) -> set:
+    return {m.group(1).lower().lstrip("0") for m in _LOCATION.finditer(text)}
+
+
+def mark_unknown_locations(text: Any, known: set) -> str:
+    """Replace addresses and generated names that do not occur in the evidence. Values below 0x1000 are left alone."""
+    return _LOCATION.sub(lambda m: m.group(0) if m.group(1).lower().lstrip("0") in known or len(m.group(1).lstrip("0")) < 4 else "[not in the evidence]", str(text or ""))
+
+
+def possible_capabilities(apis: List[str]) -> List[str]:
+    """What the used functions would allow. This is no statement about their purpose."""
+    return list(dict.fromkeys(c for c in map(categorize_api, apis or []) if c))
+
+
+def _observed(fact: Dict[str, Any]) -> str:
+    parts = []
+    if fact.get("api_calls"):
+        parts.append("Calls " + ", ".join(str(a) for a in fact["api_calls"][:6]))
+    if fact.get("strings"):
+        parts.append("Strings " + ", ".join('"%s"' % _clip(x, 60).replace("\n", " ") for x in fact["strings"][:2]))
+    if not parts and fact.get("calls"):
+        parts.append("Calls %d other function(s)" % len(fact["calls"]))
+    return ". ".join(parts) or "Listed in the database"
+
+
+def _ai_assessment(fn: Dict[str, Any]) -> str:
+    """The opinion of the AI, always marked as such. An unknown label is no opinion."""
+    label = str(fn.get("verdict") or "").strip().lower()
+    word = next((name for name, exact in (("malicious", ("malicious",)), ("suspicious", ("suspicious",)), ("benign", ("benign", "legitimate"))) if label in exact), "")
+    if not word:
+        return NOT_ASSESSED
+    confidence = str(fn.get("confidence") or "").strip().lower()
+    return "AI assessment: %s, confidence %s, not verified" % (word, confidence if confidence in ("high", "medium", "low") else "unknown")
+
+
+def _functions(facts: Dict[str, Any], proposed: List[Dict[str, Any]]):
+    """Functions of the database only, with observation, possible capability and assessment kept apart."""
+    def number(value):
+        return str(value or "").strip().lower().replace("0x", "", 1).lstrip("0")
+
+    key_functions = [f for f in facts.get("key_functions", []) if isinstance(f, dict)]
+    renamed = [r for r in (facts.get("renamed_functions") or facts.get("functions_renamed") or []) if isinstance(r, dict)]
+    by_addr = {number(f.get("address")): f for f in key_functions if number(f.get("address"))}
+    by_name = {str(f.get("name") or "").lower(): f for f in key_functions if f.get("name")}
+    renamed_addr = {number(r.get("address")): r for r in renamed if number(r.get("address"))}
+    renamed_name = {str(r.get(k) or "").lower(): r for r in renamed for k in ("old", "new") if r.get(k)}
+    out, seen, unsupported = [], set(), 0
+
+    def entry(fact, change, summary, fn):
+        address = (fact or change or {}).get("address") or ""
+        name = (fact or {}).get("name") or (change or {}).get("new") or address
+        apis = list((fact or {}).get("api_calls") or [])[:12]
+        old = (change or {}).get("old") or ""
+        return {
+            "name": name, "address": address, "original_name": old if old and old != name else "-",
+            "observed": _observed(fact) if fact else "Renamed function, content not collected",
+            "possible_capability": ", ".join(possible_capabilities(apis)) or "None identified",
+            "verdict": _ai_assessment(fn), "summary": summary, "apis": apis,
+            "triage_guidance": str(fn.get("triage_guidance") or "").strip(),
+            "behaviors": [str(b) for b in _as_list(fn.get("behaviors")) if str(b).strip()][:8],
+        }
+
+    known = _known_locations(_evidence_corpus(facts))
+    for fn in proposed:
+        address, name = number(fn.get("address")), str(fn.get("name") or "").lower()
+        # An address decides. A name counts only when the AI gave no address, so that a wrong pair is not repaired by guessing.
+        fact = by_addr.get(address) if address else by_name.get(name)
+        change = renamed_addr.get(number((fact or {}).get("address")) or address) if (fact or address) else renamed_name.get(name)
+        if not fact and change:
+            fact = by_addr.get(number(change.get("address")))
+        if not fact and not change:
+            unsupported += 1
             continue
-        name = kf.get("name") or ("sub_" + addr.lstrip("0x"))
-        r_item = renamed_by_addr.get(addr) or renamed_by_new.get(name.lower())
-        orig_name = r_item.get("old") if r_item else (name if name.startswith("sub_") else "-")
-        apis = kf.get("api_calls", [])
-        
-        apis_lower = [str(a).lower() for a in apis]
-        is_mal = any(any(m in a for m in ("virtualallocex", "writeprocessmemory", "createremotethread", "queueuserapc", "setthreadcontext", "ptrace", "adjusttokenprivileges", "getasynckeystate", "setwindowshookex", "task_for_pid", "mach_vm_write", "process_vm_writev", "memfd_create")) for a in apis_lower)
-        is_susp = any(any(m in a for m in ("virtualalloc", "virtualprotect", "loadlibrary", "getprocaddress", "crypt", "aes", "socket", "connect", "internetopen", "regsetvalue", "createservice", "isdebuggerpresent", "ntqueryinformationprocess", "mmap", "mprotect", "dlsym", "dlopen", "sysctl")) for a in apis_lower)
-        verdict = "Malicious" if is_mal else ("Suspicious" if is_susp else "Core Functionality")
-        
-        guidance_parts = []
-        if apis:
-            guidance_parts.append("Calls: " + ", ".join(f"`{a}`" for a in apis[:4]))
-        if kf.get("strings"):
-            guidance_parts.append("Strings: " + ", ".join(f'"{s}"' for s in kf["strings"][:2]))
-        if not guidance_parts:
-            guidance_parts.append("Key execution branch (%d calls)" % len(kf.get("calls", [])))
-        guidance = ". ".join(guidance_parts) + ". Inspect subroutine flow in IDA."
-        
-        model["key_functions"].append({
-            "name": name,
-            "address": kf.get("address", ""),
-            "original_name": orig_name,
-            "verdict": verdict,
-            "summary": "High-signal subroutine (score: %.1f)" % kf.get("score", 0),
-            "triage_guidance": guidance,
-            "apis": apis[:12],
-            "behaviors": [],
-        })
-        existing_addrs.add(addr)
-
-    return finalize_model(model)
+        found = number((fact or change).get("address"))
+        if found in seen:
+            continue
+        seen.add(found)
+        item = entry(fact, change, mark_unknown_locations(fn.get("summary"), known), fn)
+        item["triage_guidance"] = mark_unknown_locations(item["triage_guidance"], known)
+        item["behaviors"] = [mark_unknown_locations(b, known) for b in item["behaviors"]]
+        out.append(item)
+    for fact in key_functions[:15]:
+        found = number(fact.get("address"))
+        if found and found not in seen:
+            seen.add(found)
+            out.append(entry(fact, renamed_addr.get(found), "", {}))
+    return out, unsupported
 
 
-def _evidence_corpus(model: Dict[str, Any]) -> str:
-    chunks = [s.get("value", "") for s in model.get("strings", [])]
-    chunks += [i.get("name", "") for i in model.get("imports", [])]
-    chunks += [r.get("new", "") for r in model.get("renamed_functions", [])]
-    chunks += [f.get("name", "") + " " + f.get("address", "") for f in model.get("key_functions", [])]
-    for f in model.get("findings", []):
-        chunks.append(str(f.get("claim", "")))
-        chunks += [str(e) for e in f.get("evidence") or []]
-    chunks.append(model.get("agent_report", ""))
-    chunks.append(json.dumps(model.get("sample", {})))
+def _evidence_corpus(facts: Dict[str, Any]) -> str:
+    """Text of what was read from the sample. Statements of the AI are left out: they cannot prove each other."""
+    chunks = [json.dumps(facts.get("sample", {}), ensure_ascii=False)]
+    for s in facts.get("strings", []):
+        chunks += [s.get("value", ""), s.get("address", "")]
+    for i in facts.get("imports_categorized", []):
+        chunks += [i.get("name", ""), i.get("address", "")]
+    for r in facts.get("renamed_functions", []):
+        chunks += [r.get("old", ""), r.get("new", ""), r.get("address", "")]
+    for f in facts.get("key_functions", []):
+        chunks += [f.get("name", ""), f.get("address", ""), f.get("code", "")]
+        chunks += [*(f.get("api_calls") or []), *(f.get("calls") or []), *(f.get("strings") or [])]
     return "\n".join(str(c) for c in chunks).lower()
 
 
+# Words that occur in nearly every program or sentence and therefore prove nothing.
+_COMMON = {"function", "string", "import", "calls", "code", "data", "file", "main", "null", "true", "false", "this", "that", "with", "from", "windows", "kernel32", "system",
+           "address", "return", "void", "char", "value", "memory", "process", "network", "error", "http", "https", "sample", "open", "read", "write", "name", "size", "type", "user"}
+
+
 def _supported(evidence: str, corpus: str) -> bool:
-    """True when at least one identifier-like token of the evidence appears in the corpus."""
-    tokens = [t for t in re.split(r"[\s,;|()]+", str(evidence or "").lower()) if len(t) >= 3]
-    return any(t.strip("`'\".") in corpus for t in tokens)
+    """True when a name, address or string of the evidence appears as a whole word in the sample."""
+    text = " ".join(map(str, evidence)) if isinstance(evidence, list) else str(evidence or "")
+    for token in re.split(r"[\s,;|()\[\]]+", text.lower()):
+        token = token.strip("`'\".:")
+        if len(token) >= 4 and token not in _COMMON and re.search(r"(?<![a-z0-9])" + re.escape(token) + r"(?:[aw]|ex[aw]?)?(?![a-z0-9])", corpus):
+            return True
+    return False
 
 
-def finalize_model(model: Dict[str, Any]) -> Dict[str, Any]:
+def finalize_model(model: Dict[str, Any], corpus: str, unsupported_functions: int = 0) -> Dict[str, Any]:
     """Merge deterministic indicators and drop every claim without supporting evidence."""
-    corpus = _evidence_corpus(model)
-    omitted = {"capabilities": 0, "mitre": 0, "iocs": 0, "execution_flow": 0}
+    omitted = {"capabilities": 0, "mitre": 0, "iocs": 0, "execution_flow": 0, "key_functions": unsupported_functions}
 
     def keep(items, key, field="evidence"):
         kept = []

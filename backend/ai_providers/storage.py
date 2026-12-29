@@ -417,6 +417,27 @@ def has_credential(scope_id: str, profile_name: str, provider_id: str, cred_type
         conn.close()
 
 
+def save_integration_secret(name: str, value: str) -> None:
+    """Encrypted secret of an integration of the whole installation, such as the key of a Hermes server. An empty value removes it."""
+    conn = connect()
+    try:
+        if value:
+            _save_credential_conn(conn, SCOPE_WORKSTATION, "integration", name, CRED_API_KEY, value)
+        else:
+            _delete_credential_conn(conn, SCOPE_WORKSTATION, "integration", name, CRED_API_KEY)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_integration_secret(name: str) -> str:
+    conn = connect()
+    try:
+        return _get_credential_conn(conn, SCOPE_WORKSTATION, "integration", name, CRED_API_KEY) or ""
+    finally:
+        conn.close()
+
+
 def _default_provider_config(provider_id: str) -> Dict[str, Any]:
     return {
         "provider": provider_id,
@@ -610,7 +631,7 @@ def validate_and_build_candidate(
         endpoint = str(payload.get("endpoint") if "endpoint" in payload else saved["endpoint"]).strip()
         if endpoint:
             if not endpoint.startswith(("http://", "https://")):
-                raise AIValidationError("Endpoint URL must start with http:// or https://.")
+                raise ValueError("Endpoint URL must start with http:// or https://.")
             from ai_providers.adapters import validate_endpoint_security
             validate_endpoint_security(endpoint, is_admin=is_admin)
         if require_endpoint and (not endpoint or not endpoint.startswith(("http://", "https://"))):

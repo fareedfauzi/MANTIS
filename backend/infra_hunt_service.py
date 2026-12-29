@@ -2128,7 +2128,7 @@ def list_investigations(user: Dict[str, Any] | None, q: str = "", saved: bool = 
         params.append(seed_type)
     with _connect() as conn:
         total = conn.execute(f"SELECT COUNT(*) FROM infra_hunt_runs WHERE {' AND '.join(where)}", params).fetchone()[0]
-        rows = conn.execute(f"SELECT id, seed, title, notes, saved_at, started_at, summary_json FROM infra_hunt_runs WHERE {' AND '.join(where)} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
+        rows = conn.execute(f"SELECT id, seed, title, notes, saved_at, started_at, status, summary_json FROM infra_hunt_runs WHERE {' AND '.join(where)} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
                             (*params, max(1, min(limit, 100)), max(0, offset))).fetchall()
         everything = conn.execute(f"SELECT COUNT(*) FROM infra_hunt_runs WHERE {allowed} AND contract<>''", values).fetchone()[0]
         older = conn.execute(f"SELECT COUNT(*) FROM infra_hunt_runs WHERE {allowed} AND contract='' AND status='complete' AND hunt_id IS NULL", values).fetchone()[0]
@@ -2137,7 +2137,7 @@ def list_investigations(user: Dict[str, Any] | None, q: str = "", saved: bool = 
         summary = _loads(row["summary_json"], {})
         items.append({**{key: row[key] for key in ("id", "seed", "title", "notes", "started_at")}, "saved_at": row["saved_at"] or None,
                       "initial_started_at": summary.get("initial_started_at") or None, "latest_stage_at": summary.get("latest_stage_at") or row["started_at"] or None,
-                      "seed_type": summary.get("seed_type"), "status": summary.get("status"), "stage": summary.get("stage") or "search",
+                      "seed_type": summary.get("seed_type"), "status": summary.get("status"), "run_status": row["status"], "stage": summary.get("stage") or "search",
                       "observations": summary.get("feature_count"), "related_hosts": summary.get("candidate_count"), "withheld": summary.get("withheld")})
     return {"items": items, "total": total, "all": everything, "older_runs": older}
 

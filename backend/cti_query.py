@@ -7,11 +7,13 @@ Mentions are context ("Article Mention"), never a malicious verdict.
 """
 import html
 import logging
+import re
 import time
 import urllib.parse
 
 import cti_db as db
 import cti_quality as quality
+import cti_reader
 from local_dataset import dataset
 from intel_query import (
     classify_canonical_ioc,
@@ -524,7 +526,8 @@ def details(article_id: int, owner_id: str = "") -> dict:
             "fetched": article.get("fetched_at", ""),
             "url": article.get("url", ""),
             "excerpt": article.get("excerpt", ""),
-            "content_html": article.get("content_html", ""),
+            "content_html": cti_reader.readable_html(article, article.get("source_domain") or ""),
+            "content_state": cti_reader.content_state(article, article.get("source_domain") or ""),
             "indicator_counts": counts,
             "indicator_total": sum(counts.values()),
             "indicators": groups,
@@ -533,16 +536,51 @@ def details(article_id: int, owner_id: str = "") -> dict:
         conn.close()
 
 
+_HTTP = {400: "the site rejects the request", 402: "payment required", 401: "sign-in required", 403: "the site does not allow automated access",
+         404: "no feed at this address", 410: "the feed was removed", 429: "too many requests", 451: "blocked for legal reasons"}
+
+
+def source_problem(error: str) -> str:
+    """'Status · reason' for a stored result. A restriction by the publisher is not a failure of the collection."""
+    kind, _, detail = error.partition(": ")
+    code = re.search(r"\b([1-5]\d\d)\b", detail)
+    http = f"HTTP {code.group(1)}, {_HTTP.get(int(code.group(1)), 'the site reports an error')}" if code else ""
+    if kind == "BLOCKED":
+        return f"Restricted · {http or _HTTP[403]}"
+    if kind == "ARTICLES_REFUSED":
+        return f"Articles refused · {detail}"
+    if kind == "PARTIAL":
+        return f"Partial · {detail}"
+    if kind == "NO_ARTICLES":
+        return f"No articles · {detail}"
+    if kind == "EMPTY_FEED":
+        return "No articles · the feed has no entries"
+    if kind == "RATE_LIMITED":
+        return "Rate limited · HTTP 429, too many requests"
+    if kind == "HTML_NO_FEED":
+        return "Error · the address shows a web page without a feed"
+    if kind == "INVALID_FEED":
+        return "Invalid feed · the feed is not valid XML"
+    if kind == "HTTP_ERROR":
+        return f"Error · {http or 'the site reports an error'}"
+    if kind == "TEMPORARY_ERROR":
+        reason = http or ("host name not found" if "getaddrinfo" in detail or "not found" in detail else "connection timed out" if "timed out" in detail
+                          else detail if detail.startswith(("connection ", "secure ")) else "connection interrupted")
+        return f"Temporary error · {reason}"
+    return "Error · the feed could not be processed"
+
+
 def sources_status():
     """Registry rows with a display status for the Sources view."""
     db.init_db()
     import cti_collect
     rows = db.get_sources()
     repeated = cti_collect.duplicate_feeds(rows)
+    read_sites = {s.get("domain") for s in rows if s.get("feed_url")}
     out = []
     for s in rows:
         if not s.get("feed_url"):
-            status = "Feed Not Found"
+            status = "Duplicate feed" if s.get("domain") in read_sites else "Feed Not Found"
         elif not s.get("enabled"):
             status = "Disabled"
         elif s["id"] in repeated:
@@ -550,21 +588,7 @@ def sources_status():
         elif db.is_media_feed(s):
             status = "Skipped"
         elif s.get("last_error"):
-            err = s.get("last_error")
-            if err.startswith("BLOCKED"):
-                status = "Error · HTTP 403 / automated access blocked"
-            elif err.startswith("ARTICLES_REFUSED"):
-                status = "Articles refused · " + err.split(": ", 1)[1]
-            elif err.startswith("HTML_NO_FEED"):
-                status = "Error · HTML returned; no RSS/Atom feed discovered"
-            elif err.startswith("TEMPORARY_ERROR"):
-                status = "Temporary error · connection timed out"
-            elif err.startswith("RATE_LIMITED"):
-                status = "Rate limited · HTTP 429"
-            elif err.startswith("INVALID_FEED"):
-                status = "Invalid feed · malformed XML"
-            else:
-                status = "Error"
+            status = source_problem(s["last_error"])
         elif s.get("last_success"):
             status = "Active"
         else:
@@ -574,6 +598,8 @@ def sources_status():
             **s,
             "label": quality.source_label(s),
             "status": status,
+            "needs_attention": bool(s.get("enabled")) and status.startswith(("Error", "Invalid", "Temporary", "Rate", "No articles")),
+            "restricted": bool(s.get("enabled")) and status.startswith(("Restricted", "Articles refused")),
             "category": raw_category,
             "display_category": display_category(raw_category),
         })

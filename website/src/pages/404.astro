@@ -1,0 +1,14 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { base } from '../lib/site';
+---
+
+<BaseLayout title="Page not found | MANTIS" description="This page does not exist." noindex>
+  <div class="container page">
+    <h1>Page not found</h1>
+    <p class="lead">The page was moved or never existed.</p>
+    <div class="actions"><a class="btn btn-primary" href={base}>Home</a><a class="btn" href={`${base}docs/`}>Documentation</a></div>
+  </div>
+</BaseLayout>
+
+<style>.page { padding-block: 6rem; min-height: 55vh; }</style>

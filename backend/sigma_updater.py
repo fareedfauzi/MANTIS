@@ -8,6 +8,7 @@ Respects deleted rules tombstone (sigma_deleted_rules.json).
 import os
 import sys
 import json
+import threading
 import logging
 import urllib.request
 import zipfile
@@ -848,7 +849,7 @@ level: critical
             "content": """title: Scheduled Task Creation With Suspicious Hidden Flag
 id: haya-sec-schtasks-01
 status: stable
-description: Detects creation of scheduled tasks through schtasks.exe using flags that suppress console visibility or run under NT AUTHORITY\SYSTEM.
+description: Detects creation of scheduled tasks through schtasks.exe using flags that suppress console visibility or run under NT AUTHORITY\\SYSTEM.
 references:
     - https://github.com/Yamato-Security/hayabusa
     - https://attack.mitre.org/techniques/T1053/005/
@@ -1291,13 +1292,16 @@ def load_tombstones() -> set:
         return set()
 
 
+_TOMBSTONE_LOCK = threading.Lock()
+
+
 def add_tombstone(rule_identifier: str):
     """Add a rule identifier (filename or relative path) to the tombstone list."""
-    tombstones = load_tombstones()
-    tombstones.add(rule_identifier)
     try:
-        with open(TOMBSTONE_FILE, "w", encoding="utf-8") as f:
-            json.dump(sorted(list(tombstones)), f, indent=2)
+        with _TOMBSTONE_LOCK:
+            tombstones = load_tombstones() | {rule_identifier}
+            with open(TOMBSTONE_FILE, "w", encoding="utf-8") as f:
+                json.dump(sorted(tombstones), f, indent=2)
     except Exception as e:
         logger.error(f"Error saving tombstone {rule_identifier}: {e}")
 

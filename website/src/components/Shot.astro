@@ -1,0 +1,32 @@
+---
+import { getImage, Image } from 'astro:assets';
+import { shot } from '../lib/site';
+
+interface Props {
+  name: string;
+  alt: string;
+  sizes?: string;
+  priority?: boolean;
+  caption?: string;
+}
+
+const { name, alt, sizes = '(max-width: 900px) 94vw, 720px', priority = false, caption } = Astro.props;
+const src = await shot(name);
+const widths = [480, 800, 1120, 1440].filter((width) => width < src.width).concat(src.width);
+const full = await getImage({ src, format: 'webp', quality: 88 });
+---
+
+<figure>
+  <a href={full.src} aria-label={`Open full size: ${alt}`}>
+    <Image {src} {alt} {widths} {sizes} format="webp" quality={82} loading={priority ? 'eager' : 'lazy'} fetchpriority={priority ? 'high' : 'auto'} />
+  </a>
+  {caption && <figcaption>{caption}</figcaption>}
+</figure>
+
+<style>
+  figure { margin: 0; }
+  a { display: block; }
+  img { width: 100%; height: auto; border: 1px solid var(--border); border-radius: 10px; }
+  a:hover img { border-color: #4a4a4a; }
+  figcaption { margin-top: .7rem; color: var(--dim); font-size: .82rem; }
+</style>

@@ -2082,14 +2082,16 @@ def collect_facts(job, renamer, stats):
         ida_nalt.enum_import_names(index, callback)
     categorized = rm.categorize_imports(imports)
 
+    from omni_idb.ida_strings import whole_string
+
     strmap = {}
     for item in idautils.Strings():
         try:
-            value = str(item)
+            ea, value = whole_string(item)
         except Exception:
             continue
         if len(value) >= 4:
-            strmap[int(item.ea)] = value
+            strmap[ea] = value
         if len(strmap) >= 30000:
             break
     scored = []

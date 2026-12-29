@@ -36,6 +36,8 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import requests
 
+import deployment_config
+
 logger = logging.getLogger("mantis.credential_stealer")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -3143,7 +3145,6 @@ def _scan_local_source(src: Dict[str, Any], job_id: str, settings: Dict[str, Any
 def _run_windows_picker(dialog_setup: str, path_property: str) -> Dict[str, Any]:
     """Runs a native STA PowerShell WinForms file/folder picker dialog and returns the selected path."""
     try:
-        import deployment_config
         if deployment_config.is_server_mode():
             return {
                 "selected": False,
@@ -3245,6 +3246,8 @@ def add_and_scan_local_folder(
     raw_path = (folder_path or "").strip().strip('"')
     if not raw_path:
         raise ValueError("Enter a folder or file path.")
+    if raw_path.startswith("staging:"):
+        raw_path = deployment_config.resolve_staging_ref(raw_path, "stealer_logs")
     clean_path = os.path.normpath(raw_path)
     if not os.path.exists(clean_path):
         raise ValueError(f"Path does not exist: {clean_path}")
@@ -4196,6 +4199,33 @@ def search_credentials(
         }
     finally:
         conn.close()
+
+
+def organization_references(domains: List[str], limit: int = 2000) -> Dict[str, Any]:
+    """Which records concern the domains of an organization, newest first. Holds no account, password or address of a device.
+
+    `account_domain` is set when the account has an address at one of the domains. `host` is the site of the login when it lies below one."""
+    ensure_db()
+    rules = [{"id": n, "target_type": kind, "value": d} for n, (kind, d) in enumerate((k, d) for d in domains for k in ("email_domain", "domain"))]
+    conn, found = connect_db(), {}
+    try:
+        for domain in domains:
+            def run(where: str, params: List[Any]) -> List[sqlite3.Row]:
+                return conn.execute(f"SELECT id, domain, url, username, email, stealer_family, source_name, first_seen, last_seen, sightings FROM cs_credentials WHERE {where} ORDER BY last_seen DESC LIMIT ?", params + [limit + 1]).fetchall()
+            for row in _with_search_filters(run, q=domain, family="", source_type="", watchlist_only=False, source_name="", date_from="", date_to=""):
+                hits = [rules[i] for i in _matching_rules(row["domain"], row["url"], row["username"], row["email"], rules)]
+                if hits:
+                    site = str(row["domain"] or "").lower()
+                    if not any(site == d or site.endswith("." + d) for d in domains):
+                        site = extract_domain(str(row["url"] or "").lower())
+                    own_site = any(r["target_type"] == "domain" for r in hits)
+                    found[row["id"]] = {"id": row["id"], "account_domain": next((r["value"] for r in hits if r["target_type"] == "email_domain"), ""), "host": site if own_site else "",
+                                        **{k: row[k] for k in ("stealer_family", "source_name", "first_seen", "last_seen", "sightings")}}
+        total = conn.execute("SELECT COUNT(*) FROM cs_credentials").fetchone()[0]
+    finally:
+        conn.close()
+    items = sorted(found.values(), key=lambda r: r["last_seen"], reverse=True)
+    return {"items": items[:limit], "more": len(items) > limit, "records": total}
 
 
 def cleanup_expired_credentials(retention_days: Optional[int] = None, dry_run: bool = True) -> Dict[str, Any]:

@@ -28,6 +28,7 @@ from ai_provider_normalizers import _restricted_record, article_text_allowed, is
 import cti_db
 import cti_quality
 import pocindex_mod
+import ransomware_intel
 import ransomware_monitor
 import tweetfeed_service
 import breach_watcher
@@ -1623,7 +1624,18 @@ def enrichment_leads(vt_key: str = "", greynoise_key: str = "", seeds: Dict[str,
     return _source_result("Reputation / Noise", configured, items[:limit], note=note)
 
 
-def ransomware_items(rwlive_key: str = "", limit: int = 12, group: str = "", country: str = "", sector: str = "", range_mode: str = "today") -> Dict[str, Any]:
+def permitted_ransomware(block: Dict[str, Any]) -> Dict[str, Any]:
+    """The stored claims without the records of Ransomware.live that the current access does not cover, for example after its key was removed."""
+    if not isinstance(block, dict) or block.get("access") and block["access"] == ransomware_intel.readable_scope():
+        return block
+    items = [row for row in block.get("items") or [] if "ransomware.live" not in str(row.get("source")).lower()]
+    if len(items) == len(block.get("items") or []):
+        return block
+    return {**block, "items": items, "total": len(items), "group_count": len({i["group"] for i in items if i.get("group")}), "groups": dict(Counter(i["group"] for i in items if i.get("group")).most_common(20)),
+            "note": "Records of Ransomware.live are hidden, because the key that read them is not in use or has no access any more."}
+
+
+def ransomware_items(rwlive_key: Any = "", limit: int = 12, group: str = "", country: str = "", sector: str = "", range_mode: str = "today") -> Dict[str, Any]:
     """Victims claimed on leak sites in the period. The claims are not verified."""
     try:
         victims, sources = ransomware_monitor.recent_victims(_range_days(range_mode) + 1, rwlive_key)
@@ -2082,6 +2094,7 @@ def collect_intelligence(keys: Dict[str, str] | None = None) -> Dict[str, Any]:
     """Asks every source once for the widest period. `build_dashboard` derives each period and filter from the answer."""
     keys, wide = keys or {}, "30d"
     abusech, collected_at = keys.get("abusech_key", ""), _now()
+    ransomware_access = ransomware_intel.storable_access(keys.get("rwlive_key", ""))  # the briefing is saved and everybody reads it
     cti = today_articles(limit=ARTICLE_LIMIT, range_mode=wide)
     cti["ranges"] = {}
     for mode in RANGE_MODES:
@@ -2110,9 +2123,8 @@ def collect_intelligence(keys: Dict[str, str] | None = None) -> Dict[str, Any]:
         return lane
 
     def ransomware() -> Dict[str, Any]:
-        import ransomware_intel
-        ransomware_intel.refresh_if_old(keys.get("rwlive_key", ""))
-        return ransomware_items(keys.get("rwlive_key", ""), 5000, range_mode=wide)
+        ransomware_intel.refresh_if_old(ransomware_access)
+        return {**ransomware_items(ransomware_access, 5000, range_mode=wide), "access": ransomware_access.scope}
 
     def honeypots() -> Dict[str, Any]:
         out = {mode: netapi_compromised_lane(40, mode) for mode in ("24h", "48h", "7d", "30d")}
@@ -2255,7 +2267,7 @@ def _dashboard_view(raw: Dict[str, Any], limit: int, filters: Dict[str, Any]) ->
         pocs = exact(_period_lane("pocs", raw["pocs"], range_mode))
 
     mentions = entity_mentions([a for a in cti["items"] if _matches_keyword(a, keyword_terms)], limit=40)
-    ransom = _period_lane("ransomware", raw["ransomware"], range_mode)
+    ransom = _period_lane("ransomware", permitted_ransomware(raw["ransomware"]), range_mode)
     for value, fields in ((group, ["group"]), (country, ["country", "country_code", "region"]), (sector, ["sector"])):
         ransom["items"] = [v for v in ransom["items"] if _contains_any(v, fields, value)]
     ransom["total"] = len(ransom["items"])

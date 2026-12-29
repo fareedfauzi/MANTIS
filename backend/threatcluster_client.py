@@ -66,7 +66,7 @@ def _moment(value: Any) -> str:
     if len(text) == 10:
         return text
     try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(re.sub(r"\.\d+", "", text).replace("Z", "+00:00"))
     except ValueError:
         return ""
     # A time without a zone stays as it was sent.

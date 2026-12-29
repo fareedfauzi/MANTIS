@@ -64,7 +64,7 @@
         return `${rows([['Abuse confidence score', scoreBadge(c.score)], ['Total reports', c.total === null ? 'Not reported' : c.total.toLocaleString()], ['Distinct reporters', c.reporters === null ? 'Not reported' : c.reporters.toLocaleString()],
                 ['Last reported', when(c.last) || (c.total === 0 ? 'No report' : 'Not reported')], ['Reporting period', c.period ? `Last ${c.period} days` : 'Not recorded'], ['Collected by MANTIS', when(at)]])}
             <p class="vtr-note">${lead}${c.whitelist ? ' The address is on an AbuseIPDB whitelist, which is no guarantee of safety. AbuseIPDB advises relying on the score.' : ''}</p>
-            <div class="vtr-rel-head aip-period"><span class="vtr-muted">Reporting period</span><div class="pdr-switch" role="group" aria-label="Reporting period">${options.map(d => `<button type="button" data-aip="period" data-days="${d}" aria-pressed="${d === selected}"${view.busy ? ' disabled' : ''}>${d} days</button>`).join('')}</div>${view.busy === 'period' ? `<span class="vtr-muted" role="status">${icon('progress_activity', 'ms-spin')} Loading ${selected} days</span>` : ''}
+            <div class="vtr-rel-head aip-period"><span class="vtr-muted">Reporting period</span><div class="mantis-tabs pdr-switch" role="group" aria-label="Reporting period">${options.map(d => `<button type="button" data-aip="period" data-days="${d}" aria-pressed="${d === selected}"${view.busy ? ' disabled' : ''}>${d} days</button>`).join('')}</div>${view.busy === 'period' ? `<span class="vtr-muted" role="status">${icon('progress_activity', 'ms-spin')} Loading ${selected} days</span>` : ''}
                 <button type="button" class="sigma-btn-secondary hd-small" data-aip="case">${icon('add')} Add to Case</button>
                 <a class="sigma-btn-secondary hd-small" href="https://www.abuseipdb.com/check/${encodeURIComponent(c.ip)}" target="_blank" rel="noopener noreferrer">${icon('open_in_new')} Open in AbuseIPDB</a></div>
             ${view.error ? `<p class="vtr-note is-warn" role="alert">${esc(view.error)}</p>` : ''}
@@ -74,7 +74,7 @@
     function reportTable(c, view) {
         const pages = Math.max(1, Math.ceil(c.reports.length / SIZE));
         view.page = Math.min(Math.max(1, view.page), pages);
-        const row = r => `<tr><td>${esc(when(r.at)) || na}</td><td><div class="vtr-tags">${r.categories.map(x => `<span class="vtr-tag">${esc(x)}</span>`).join('') || na}</div></td><td>${esc(r.country) || na}${has(r.reporter) ? `<small class="tfx-desc">Reporter ${esc(r.reporter)}</small>` : ''}</td>
+        const row = r => `<tr><td>${esc(when(r.at)) || na}</td><td><div class="vtr-tags">${r.categories.map(x => `<span class="vtr-tag">${esc(x)}</span>`).join('') || na}</div></td><td>${M.country(r.country) || na}${has(r.reporter) ? `<small class="tfx-desc">Reporter ${esc(r.reporter)}</small>` : ''}</td>
             <td>${r.comment ? r.comment.length <= 160 ? `<div class="aip-comment is-short">${esc(r.comment)}</div>` : `<details class="pdr-long"><summary>${esc(r.comment.slice(0, 140))}...</summary><pre class="aip-comment">${esc(r.comment)}</pre></details>` : '<span class="vtr-na">No comment</span>'}</td></tr>`;
         const from = (view.page - 1) * SIZE, missing = c.total !== null && c.reports.length < c.total;
         return `<p class="vtr-note" role="status">${coverage(c)}, newest first. Comments can contain log data. The country is that of the reporter, not of an attacker.</p>

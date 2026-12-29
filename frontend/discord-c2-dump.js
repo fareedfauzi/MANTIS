@@ -7,11 +7,7 @@
   let guild=null, page=0, last=[], jobId=null, namesTurn=0, messagesTurn=0;
   const ICON_SEARCH='<span class="material-symbols-outlined" aria-hidden="true">search</span>';
   pane.innerHTML=`<div class="dc">
-  <header class="dc-top">
-    <div class="dc-brand"><span class="dc-logo"><span class="material-symbols-outlined" aria-hidden="true">forum</span></span>
-      <div><h1>Discord Intelligence</h1><p>Collect accessible guild evidence and investigate it locally.</p></div></div>
-    <span class="dc-badge"><span class="material-symbols-outlined" aria-hidden="true">lock</span> Read-only Discord API</span>
-  </header>
+  ${window.MantisPageHeader.render({ tab: 'discord-c2-dump', title: 'Discord Intelligence', actionsHtml: '<span class="dc-badge"><span class="material-symbols-outlined" aria-hidden="true">lock</span> Read-only Discord API</span>' })}
 
   <section class="dc-panel">
     <div class="dc-panel-head"><div><h2>Connect to a guild</h2><p>Enter a recovered bot token and guild ID. The token is used for the active collection and is never stored.</p></div></div>
@@ -60,9 +56,9 @@
         <button id="dc-export" class="dc-btn dc-btn-ghost"><span class="material-symbols-outlined" aria-hidden="true">download</span> Export page</button>
       </div></div>
     <div class="dc-filters">
-      <div class="dc-search dc-search-grow"><span class="dc-search-icon">${ICON_SEARCH}</span><input id="dc-search" placeholder="Search messages and attachment text"></div>
-      <input id="dc-filter-guild" class="dc-input-sm" placeholder="Guild ID">
-      <input id="dc-filter-channel" class="dc-input-sm" placeholder="Channel ID">
+      <div class="dc-search dc-search-grow"><span class="dc-search-icon">${ICON_SEARCH}</span><input id="dc-search" placeholder="Search messages and attachment text" aria-label="Search messages and attachment text"></div>
+      <input id="dc-filter-guild" class="dc-input-sm" placeholder="Guild ID" aria-label="Guild ID">
+      <input id="dc-filter-channel" class="dc-input-sm" placeholder="Channel ID" aria-label="Channel ID">
       <label class="dc-switch"><input id="dc-pinned" type="checkbox"><span class="dc-switch-track"></span><span>Pinned only</span></label>
     </div>
     <div id="dc-results" class="dc-results"></div>

@@ -190,6 +190,7 @@
         'api': 'vpn_key',
         'github': 'code',
         'ai': 'auto_awesome',
+        'agentic-ai': 'smart_toy',
         'deployment': 'dns',
         'analysis-tools': 'build',
         'users': 'group',
@@ -201,13 +202,13 @@
         'ioc-search': 'Investigate indicators of compromise across multiple threat intelligence sources.',
         'history': 'Review previous IOC lookups and their saved enrichment results.',
         'infra': 'Search infrastructure indicators and fingerprints across supported intelligence providers.',
-        'opendir': 'Open Directory Intelligence and authorized local Evidence Collection workbench.',
+        'opendir': 'Find reported open directories and collect evidence from approved local folders.',
         'c2-hunting-catalog': 'Browse curated infrastructure queries and fingerprints across supported search engines.',
         'exposure-monitor': 'Monitor observed command-and-control infrastructure and exposed offensive tooling.',
         'data-feeds': 'Manage threat reputation feeds and download cached indicator datasets.',
         'infra-history': 'Open your earlier Infra Search investigations again, without new provider requests.',
         'ti-cases': 'Manage investigations, evidence and intelligence findings.',
-        'aem': 'Assets of an organization, their exposures, and the threats that concern them.',
+        'aem': 'The assets of an organization, what is exposed, and which threats concern it.',
         'todays-intel': 'Review recent threat intelligence, exploited vulnerabilities, ransomware activity, and emerging threats.',
         'ransom-overview': 'Monitor global ransomware groups, claimed victims, extortion trends, and leak sites.',
         'cti': 'Explore collected threat intelligence articles and extracted campaign indicators.',
@@ -247,17 +248,18 @@
         'mermaid-draw': 'Author and preview Mermaid diagrams for threat reporting and documentation.',
         'markdown-draw': 'Draft, preview, and export formatted Markdown threat intelligence reports.',
         'api-endpoints': 'Browse live HTTP API endpoints for SOAR playbooks, automation, and AI agents.',
-        'tg-auth-settings': 'Configure and manage Telegram MTProto authentication and session connectivity.',
+        'tg-auth-settings': 'Manage the Telegram account session used for channel monitoring and message dumps.',
     };
 
     const SETTINGS_DESCRIPTIONS = {
         'api': 'Configure and manage external threat intelligence provider credentials.',
-        'github': 'Manage GitHub repositories queried during threat hunting and intelligence collection.',
-        'ai': 'Configure AI providers, inference models, and connection parameters.',
-        'deployment': 'Configure Workstation or Team Server deployment mode and infrastructure settings.',
-        'analysis-tools': 'Manage local reverse-engineering tools and runtime executable paths.',
-        'users': 'Manage Team Server analyst accounts, roles, and credential isolation.',
-        'tg-auth-settings': 'Configure and manage Telegram MTProto authentication and session connectivity.',
+        'github': 'Manage GitHub repositories used for threat intelligence discovery and keyword hunting.',
+        'ai': 'Configure the AI provider and model used for investigations, CTI briefs, YARA assistance, reports and Malware Analysis.',
+        'agentic-ai': 'Experimental. Connect an optional Hermes Agent and check whether MANTIS can use it.',
+        'deployment': 'See how this server runs and manage the files that the team shares.',
+        'analysis-tools': 'Install, connect and verify the engines that the Malware Lab uses on this computer.',
+        'users': 'Manage team accounts and access permissions.',
+        'tg-auth-settings': 'Manage the Telegram account session used for channel monitoring and message dumps.',
     };
 
     function resolveTabDescription(tabId) {
@@ -593,7 +595,7 @@
     function showTooltip(target) {
         if (!bar.classList.contains('is-collapsed')) return;
         const text = target.getAttribute('data-tooltip');
-        if (!text) return;
+        if (!text || target.parentElement.open) return;
         // Don't overlap an open flyout for the same item
         const parentWrap = target.closest('.top-menu, .top-menu-settings');
         if (parentWrap && parentWrap.querySelector('.is-flyout')) return;
@@ -621,6 +623,7 @@
     });
 
     bar.addEventListener('focusout', () => hideTooltip());
+    bar.addEventListener('toggle', hideTooltip, true);
     menu.addEventListener('scroll', hideTooltip, { passive: true });
 
     // -------------------------------------------------------------------------
@@ -863,7 +866,7 @@
     const activeTabLabelFor = (mod) => {
         const tabs = [...document.querySelectorAll(mod.tab)];
         const tab = tabs.find((el) => el.getClientRects().length) || tabs[0];
-        return tab ? tab.innerText.split('\n').pop().trim() : '';
+        return tab ? [...tab.childNodes].filter((n) => !n.matches?.('.material-symbols-outlined, small, [class*="count"]')).map((n) => n.textContent).join(' ').trim() : '';
     };
     window.addEventListener('mantis:subtab', () => renderBreadcrumbs());
 

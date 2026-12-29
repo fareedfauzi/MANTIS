@@ -74,7 +74,7 @@ def _probe_version(exe: str, version_args: Tuple[str, ...] = ("--version",)) -> 
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5,
+            timeout=15,  # a busy computer needs more than 5 seconds to start a CLI
             shell=False,
         )
         raw = (proc.stdout or proc.stderr or "").strip()

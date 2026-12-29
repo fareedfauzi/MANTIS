@@ -328,7 +328,7 @@ def _build_dotnet_navigation_section(workspace: Path) -> str:
     lines = [
         "## Key Methods for Decompiler Navigation (dnSpy / ILSpy)",
         "",
-        "The following table prioritizes critical managed classes and methods for reverse engineers to inspect in dnSpy or ILSpy. Use the method tokens or locations to locate decompiled logic.",
+        "These managed methods are a starting point for a review in dnSpy or ILSpy. Use the method tokens or locations to locate decompiled logic.",
         "",
         "| Type / Namespace | Method Name | Location / Token | Classification | Assessment & What to Inspect in Decompiler |",
         "| :--- | :--- | :--- | :--- | :--- |",
@@ -398,7 +398,7 @@ def _build_native_navigation_section(workspace: Path, renamed_list: Optional[lis
         verd = "Review lead" if signals else "Catalogued function"
         guidance = "Inspect callers and decompiled code to verify behavior."
         if signals:
-            guidance = f"Static heuristic flags: {', '.join(str(signal) for signal in signals[:2])}. " + guidance
+            guidance = f"Static heuristic flags: {', '.join(str((signal.get('detail') or signal.get('type')) if isinstance(signal, dict) else signal) for signal in signals[:2])}. " + guidance
 
         candidates.append({
             "addr": fn.get("address", ""),
@@ -415,7 +415,7 @@ def _build_native_navigation_section(workspace: Path, renamed_list: Optional[lis
     lines = [
         "## Key Functions for Reverse Engineering & IDB Navigation",
         "",
-        "The following table prioritizes critical subroutines for reverse engineers to inspect in IDA Pro. Use the function addresses to jump directly (`G` in IDA) to relevant disassembly and decompiled logic.",
+        "These functions are a starting point for a review in IDA Pro. Use the function addresses to jump directly (`G` in IDA) to relevant disassembly and decompiled logic.",
         "",
         "| Address | Function Name | Original Name | Classification | Assessment & What to Inspect in IDB |",
         "| :--- | :--- | :--- | :--- | :--- |",
@@ -495,7 +495,7 @@ def _extract_attribution_meta(report_markdown: str, workspace_dir: Path | str, r
 
     return {
         "hypothesis": hypothesis or "Under Analysis",
-        "confidence": confidence or "Moderate",
+        "confidence": confidence or "Not stated",
     }
 
 
@@ -506,7 +506,7 @@ def ensure_threat_attribution_section(
 ) -> str:
     """Ensure the report includes an authoritative Threat Attribution Assessment section."""
     if not report_markdown or not report_markdown.strip():
-        report_markdown = "# Malware Analysis Report\n"
+        report_markdown = "# Binary Analysis Report\n"
 
     if re.search(r"^#{1,3}\s*Threat.*Attribution", report_markdown, re.IGNORECASE | re.MULTILINE):
         return report_markdown
@@ -551,6 +551,38 @@ def sanitize_report_addresses(markdown: str) -> str:
     markdown = re.sub(r"``(0x[0-9a-fA-F]+)``", r"`\1`", markdown)
     return markdown
 
+_LOCATION = re.compile(r"(?<![\w])(`?)(?:0x|sub_|loc_|fun_)([0-9a-f]{4,16})\b\1", re.IGNORECASE)
+
+
+def _workspace_locations(workspace: Path, limit: int = 200_000_000) -> tuple:
+    """Every address, method token and constant of the exported evidence, and the ranges of the functions."""
+    numbers, ranges, read = set(), [], 0
+    for folder, pattern in (("catalog", "*.json"), ("src", "*"), ("modules", "*"), ("cil", "*"), ("disasm", "*")):
+        for path in sorted((workspace / folder).rglob(pattern)) if (workspace / folder).is_dir() else ():
+            if not path.is_file() or read > limit:
+                continue
+            read += path.stat().st_size
+            text = path.read_text(encoding="utf-8", errors="replace")
+            numbers.update(int(x, 16) for x in re.findall(r"(?:0x|sub_|loc_|FUN_|fun_|\b)([0-9A-Fa-f]{4,16})(?![0-9A-Fa-f])", text))
+            numbers.update(int(x) & 0xFFFFFFFF for x in re.findall(r"(?<![\w.])-?\d{4,10}\b", text))  # decompilers write many constants in decimal
+    try:
+        records = json.loads((workspace / "catalog" / "functions.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        records = []
+    for record in records if isinstance(records, list) else ():
+        try:
+            start = int(str(record["address"]), 16)
+            ranges.append((start, int(str(record["end"]), 16) if record.get("end") else start + int(record.get("size") or 0)))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return numbers, ranges
+
+
+def _is_known(match, known: tuple) -> bool:
+    value = int(match[2], 16)
+    return value < 0x1000 or value in known[0] or any(start <= value < end for start, end in known[1])
+
+
 def ensure_report_navigation(
     report_markdown: str,
     workspace_dir: Path | str,
@@ -559,7 +591,7 @@ def ensure_report_navigation(
 ) -> str:
     """Ensure the report ends with the structured navigation table for reverse engineers."""
     if not report_markdown or not report_markdown.strip():
-        report_markdown = "# Malware Analysis Report\n"
+        report_markdown = "# Binary Analysis Report\n"
     report_markdown = sanitize_report_addresses(report_markdown)
 
     ws = Path(workspace_dir).resolve() if workspace_dir else None
@@ -573,21 +605,12 @@ def ensure_report_navigation(
     if not ws or not ws.is_dir():
         return report_markdown
 
-    if not is_dotnet:
-        try:
-            records = json.loads((ws / "catalog" / "functions.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            records = []
-        known = {
-            str(record.get("address", "")).lower()
-            for record in records if isinstance(record, dict)
-        } if isinstance(records, list) else set()
-        report_markdown = re.sub(
-            r"`?(0x[0-9a-f]{6,})`?",
-            lambda match: match[0] if match[1].lower() in known else "[unresolved address]",
-            report_markdown,
-            flags=re.IGNORECASE,
-        )
+    known = _workspace_locations(ws)
+    # A detection rule keeps its constants, such as the 0x5A4D of a PE file.
+    report_markdown = "".join(
+        part if part.lower().startswith("```yara") else _LOCATION.sub(lambda m: m[0] if _is_known(m, known) else "[unresolved address]", part)
+        for part in re.split(r"(```yara[\s\S]*?```)", report_markdown, flags=re.IGNORECASE)
+    )
 
     nav_section = build_navigation_section(ws, is_dotnet=is_dotnet, renamed_list=renamed_list)
     if not nav_section.strip():
@@ -688,8 +711,8 @@ def analyze_workspace(
                     attr_meta = _extract_attribution_meta(report, workspace, report_dir)
                     model_dict = {
                         "sample": s_info,
-                        "category": "Malware Analysis Report",
-                        "badges": ["Exported AI Workspace", provider, "Threat Attribution"],
+                        "category": "Not classified",
+                        "badges": ["Exported AI Workspace", provider] + (["Threat Attribution"] if attr_meta.get("hypothesis") not in (None, "", "Under Analysis") else []),
                         "provider": {"used": [provider]},
                         "attribution_hypothesis": attr_meta.get("hypothesis", ""),
                         "attribution_confidence": attr_meta.get("confidence", ""),

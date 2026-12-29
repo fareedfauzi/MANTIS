@@ -1,17 +1,21 @@
 # API Reference
 
-MANTIS exposes a REST API under `/api/`. The web interface uses the same endpoints. This page lists how the API works. Each feature guide has its own endpoint table.
+MANTIS exposes a REST API under `/api/`. The web interface uses the same endpoints. This page lists how the API works. The [endpoints by feature](development/api-by-feature.md) have their own page.
 
 ## Interactive docs
 
 FastAPI generates interactive docs at `/docs` (Swagger UI) and the schema at `/openapi.json`. Use them to try endpoints.
+
+In MANTIS, **System > API Reference** lists all operations of the running version.
+
+![API Reference](screenshots/settings/api-reference.jpg)
 
 ## Authentication
 
 - Sign in with `POST /api/auth/login`. The session is kept in a cookie.
 - `GET /api/auth/me` returns the signed-in user.
 - Most endpoints require a session. Requests without one return `401`.
-- Roles control what a user can change. See [Getting Started](getting-started.md#roles).
+- Roles control what a user can change. See [Team Server](deployment/team-server.md#accounts).
 
 ## Conventions
 
@@ -23,20 +27,21 @@ FastAPI generates interactive docs at `/docs` (Swagger UI) and the schema at `/o
 
 | Area | Guide | Prefix |
 | --- | --- | --- |
-| IOC lookup and feeds | [IOC Search](ioc-search.md) | `/api/query`, `/api/feeds` |
-| MANTIS AI | [MANTIS AI](mantis-ai.md) | `/api/ai`, `/api/ai/case` |
-| Infrastructure | [Infrastructure Hunting](infrastructure-hunting.md) | `/api/infra-hunts`, `/api/exposure-monitor` |
-| Threat intelligence | [Threat Intelligence](threat-intelligence.md) | `/api/todays-intelligence`, `/api/ransomware-monitor`, `/api/cti`, `/api/intel-reports`, `/api/poc`, `/api/osv`, `/api/aof-intelligence` |
-| Threat knowledge | [Threat Knowledge](threat-knowledge.md) | `/api/knowledge`, `/api/misp-galaxy`, `/api/ktip`, `/api/vt/hunting`, `/api/malware-db` |
-| Sigma | [Sigma Rules](sigma-rules.md) | `/api/sigma` |
-| YARA | [YARA](yara.md) | `/api/yara`, `/api/ai/yara` |
-| Similarity | [Similarity](similarity.md) | `/api/similarity` |
-| Enterprise Threat Intelligence | CrowdStrike, Recorded Future and Google Threat Intelligence | `/api/enterprise` |
-| Monitoring | [Monitoring](monitoring.md) | `/api/x-monitor`, `/api/breach-watcher`, `/api/credential-stealer` |
-| Telegram | [Telegram Toolkit](telegram-toolkit.md) | `/api/tg` |
-| Binary analysis | [AI Binary Analysis Lab](ai_binary_lab.md) | `/api/binary-lab` |
-| Sample Downloader | [Sample Downloader](vt_bulk_downloader.md) | `/api/samples`, `/api/vt/download` |
-| Settings and users | [Getting Started](getting-started.md) | `/api/auth/users`, `/api/ai/settings`, `/api/config` |
+| IOC lookup and feeds | [IOC Search](features/ioc-search.md) | `/api/query`, `/api/feeds` |
+| MANTIS AI | [MANTIS AI](features/mantis-ai.md) | `/api/ai`, `/api/ai/case` |
+| Infrastructure | [Infra Search](features/infra-search.md) | `/api/infra-hunts`, `/api/exposure-monitor` |
+| Threat intelligence | [Feature guides](README.md#feature-guides) | `/api/todays-intelligence`, `/api/ransomware-monitor`, `/api/cti`, `/api/intel-reports`, `/api/poc`, `/api/osv`, `/api/aof-intelligence` |
+| Threat knowledge | [Knowledge Base](features/knowledge-base.md) | `/api/knowledge`, `/api/misp-galaxy`, `/api/ktip`, `/api/vt/hunting`, `/api/malware-db` |
+| Sigma | [SIGMA](features/sigma.md) | `/api/sigma` |
+| YARA | [YARA](features/yara.md) | `/api/yara`, `/api/ai/yara` |
+| Similarity | [Malware Similarity](features/malware-similarity.md) | `/api/similarity` |
+| Enterprise Threat Intelligence | [Enterprise providers](ioc-providers.md#enterprise-providers) and [infrastructure and exposure providers](ioc-providers.md#infrastructure-and-exposure-providers): state, own and shared credentials, lookup, more records, profiles, report references | `/api/enterprise` |
+| Agentic AI | [Agentic AI](features/agentic-ai.md): connection, evidence, analyses, results and adding findings to a case | `/api/agentic` |
+| Monitoring | [X Monitoring](features/x-monitoring.md), [Breach Monitoring](features/breach-monitoring.md), [Stealer Intelligence](features/stealer-intelligence.md) | `/api/x-monitor`, `/api/breach-watcher`, `/api/credential-stealer` |
+| Telegram | [Telegram Toolkit](features/telegram-toolkit.md) | `/api/tg` |
+| Binary analysis | [Malware Analysis](features/malware-analysis.md) | `/api/binary-lab` |
+| Sample Downloader | [Sample Downloader](features/sample-downloader.md) | `/api/samples`, `/api/vt/download` |
+| Settings and users | [Configuration](getting-started/configuration.md) | `/api/auth/users`, `/api/ai/settings`, `/api/config`, `/api/config/deployment`, `/api/staging/list`, `/api/staging/upload` |
 
 ### C2 Hunting Catalog
 
@@ -49,12 +54,18 @@ All paths start with `/api/aem`. A profile that you may not open answers with 40
 | Endpoint | Purpose |
 | --- | --- |
 | `GET, POST /orgs`, `GET, PUT, DELETE /orgs/{id}` | Organization profiles. |
+| `GET /options`, `/reference` | Choices of the forms, and the meaning of categories, states and rules. |
 | `GET /orgs/{id}/overview`, `/audit` | Summary and log of changes. |
-| `/orgs/{id}/assets`, `/technologies` | Inventory, with `/assets/export.csv`. |
-| `GET, POST /orgs/{id}/imports` | Import of inventory, Nuclei, Nmap and SARIF files. |
+| `/orgs/{id}/assets`, `/technologies` | Inventory, with `/assets/export.csv`, `/assets/approvals` for several assets, and `/assets/{id}/context` for records in other modules. |
+| `GET, POST /orgs/{id}/suggestions` | Possible assets from stored records, and the decision about them. |
+| `GET /orgs/{id}/diagram` | Stored relations of one asset or of the whole profile, for Diagram. |
+| `GET, POST /orgs/{id}/imports`, `GET, PATCH, DELETE /imports/{id}` | Import of files, what one covered and changed, its name. Only failed imports can be deleted. |
 | `/orgs/{id}/applicability` | Evaluated CVEs, with `/evaluate` and `/vex.json`. |
-| `/orgs/{id}/findings`, `/relevance` | Findings and relevant threats, with `/relevance/run`. |
-| `GET, POST /catalog` | Assessment library. Loading it is for administrators. |
+| `/orgs/{id}/exposures` | Observations of external providers, with `/providers` for their state, `POST /check` for a request, and `/{item}` with `/create-finding` and `/case`. |
+| `/orgs/{id}/findings`, `/relevance` | Findings, and relevant threats and leaks, with `/relevance/run` and `/relevance/decisions`. |
+| `GET /orgs/{id}/threat-context` | Groups that are active against the country. |
+| `GET, POST /orgs/{id}/findings/{id}/case`, `/relevance/{id}/case` | What a case would keep, and the link after it was added. |
+| `GET, POST /catalog` | Descriptions of public checks. Loading them is for administrators. |
 
 ### Case Manager
 

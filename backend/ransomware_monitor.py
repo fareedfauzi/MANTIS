@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 import urllib.parse
@@ -68,17 +69,21 @@ try:
 except ValueError:
     SNAPSHOT_INTERVAL_SECONDS = 86400
 _SNAPSHOT_LOCK = threading.RLock()
+_WATCHLIST_LOCK = threading.RLock()
 _REFRESH_CONTEXT = threading.local()
 _PROVIDER_STATE: Dict[str, Dict[str, Any]] = {}
 _LAST_RWLIVE_KEY = ""
+RESTRICTED = "restricted"  # below it, one folder for each credential that read from API-PRO
 
 
 def remember_key(key: str) -> None:
-    """For the scheduled refresh on a workstation. On a Team Server the key of one analyst is never used for others."""
+    """For the scheduled refresh on a workstation, also that the key was removed. On a Team Server the key of one analyst is never used for others."""
     global _LAST_RWLIVE_KEY
     import deployment_config
-    if key and not deployment_config.is_server_mode():
+    if not deployment_config.is_server_mode():
         _LAST_RWLIVE_KEY = key
+
+
 _SNAPSHOT_STOP = threading.Event()
 _SNAPSHOT_THREAD: threading.Thread | None = None
 
@@ -261,6 +266,16 @@ def _save_snapshot(category: str, snapshot_id: str, envelope: Dict[str, Any]) ->
         _atomic_json_write(daily, envelope)
 
 
+def _drop_snapshot(category: str, snapshot_id: str) -> None:
+    root = os.path.join(SNAPSHOT_DIR, category)
+    with _SNAPSHOT_LOCK:
+        for day in os.listdir(root) if os.path.isdir(root) else []:
+            try:
+                os.remove(os.path.join(root, day, f"{snapshot_id}.json"))
+            except OSError:
+                pass
+
+
 def _load_snapshot(category: str, snapshot_id: str) -> Dict[str, Any] | None:
     latest, _ = _snapshot_paths(category, snapshot_id)
     candidates = [latest]
@@ -325,15 +340,27 @@ def _live_refresh_scope():
             _REFRESH_CONTEXT.used_fallback = previous_fallback or getattr(_REFRESH_CONTEXT, "used_fallback", False)
 
 
+def drop_scope(scope: str) -> None:
+    """Forgets what was read with one credential. The provider can send it again to whoever still has access."""
+    if re.fullmatch(r"[0-9a-f]{16}-[0-9a-f]{24}", scope or ""):
+        with _SNAPSHOT_LOCK:
+            shutil.rmtree(os.path.join(SNAPSHOT_DIR, RESTRICTED, scope), ignore_errors=True)
+        for key in [k for k in list(_CACHE) if scope in k]:
+            _CACHE.pop(key, None)
+
+
 def _provider_error(provider: str, message: str, **flags: Any) -> Dict[str, Any]:
     return {"provider": provider, "status": "error", "message": _safe_text(message, 300), **flags}
 
 
 def _http_get(provider: str, base: str, path: str, params: Dict[str, Any] | None = None,
-              headers: Dict[str, str] | None = None, ttl: int = 600, timeout: int = 25) -> Any:
+              headers: Dict[str, str] | None = None, ttl: int = 600, timeout: int = 25, scope: str = "") -> Any:
     params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})}
-    fingerprint = hashlib.sha256(str(headers.get("X-API-KEY") or headers.get("Authorization") or "").encode()).hexdigest()[:10]
+    secret = str(headers.get("X-API-KEY") or headers.get("Authorization") or "")
+    # What a provider sends for a key belongs to its holder: never on disk here, and never an answer to anybody else.
+    fingerprint = scope or hashlib.sha256(secret.encode()).hexdigest()
+    saved = (lambda: None) if secret else (lambda: _provider_snapshot_load("json", provider, path, params))
     key = (provider, path, tuple(sorted((str(k), str(v)) for k, v in params.items())), fingerprint)
     request_identity = (provider, path, tuple(sorted((str(k), str(v)) for k, v in params.items())))
     force = bool(getattr(_REFRESH_CONTEXT, "force", False))
@@ -347,21 +374,23 @@ def _http_get(provider: str, base: str, path: str, params: Dict[str, Any] | None
     try:
         resp = requests.get(f"{base}{path}", params=params, headers=headers, timeout=timeout)
     except requests.exceptions.Timeout:
-        fallback = _provider_snapshot_load("json", provider, path, params)
+        fallback = saved()
         return fallback if fallback is not None else _provider_error(provider, "request timeout", timeout=True)
     except Exception as exc:
-        fallback = _provider_snapshot_load("json", provider, path, params)
-        return fallback if fallback is not None else _provider_error(provider, f"request failed: {exc}")
+        logger.warning("%s request failed: %s", provider, type(exc).__name__)  # the message can quote the address
+        fallback = saved()
+        return fallback if fallback is not None else _provider_error(provider, "the source could not be reached")
     if resp.status_code == 200:
         try:
             data = resp.json()
-            _provider_snapshot_save("json", provider, path, params, data)
+            if not secret:
+                _provider_snapshot_save("json", provider, path, params, data)
             _PROVIDER_STATE[provider] = {"provider": provider, "status": "ok", "fetched_at": _utc_text()}
             return _cache_set(key, data)
         except ValueError:
-            fallback = _provider_snapshot_load("json", provider, path, params)
+            fallback = saved()
             return fallback if fallback is not None else _provider_error(provider, "non-JSON response")
-    fallback = _provider_snapshot_load("json", provider, path, params)
+    fallback = saved()
     if fallback is not None:
         return fallback
     if resp.status_code in {401, 403}:
@@ -380,11 +409,11 @@ def _ransomlook(path: str, params: Dict[str, Any] | None = None, ttl: int = 600)
 
 
 def _rwlive(path: str, api_key: str = "", params: Dict[str, Any] | None = None, ttl: int = 900) -> Any:
-    key = (api_key or os.environ.get("RANSOMWARE_LIVE_API_KEY", "") or "").strip()
+    import ransomware_intel
+    key, scope, _ = ransomware_intel.access(api_key)
     if not key:
         return _provider_error("Ransomware.live", "No ransomware.live API-PRO key provided", missing_key=True)
-    remember_key(key)
-    return _http_get("Ransomware.live", RWLIVE_PRO_BASE, path, params=params, headers={"X-API-KEY": key}, ttl=ttl)
+    return _http_get("Ransomware.live", RWLIVE_PRO_BASE, path, params=params, headers={"X-API-KEY": key}, ttl=ttl, scope=scope)
 
 
 def _github_blob_url(path: str) -> str:
@@ -560,7 +589,6 @@ def watchlist_add(entry_type: str, value: str, label: str = "", enabled: bool = 
         value = info["country_code"] or info["country"]
         label = label or info["country"]
     entry_id = hashlib.sha1(f"{entry_type}|{value.lower()}".encode("utf-8")).hexdigest()[:16]
-    entries = [e for e in _read_watchlist() if e.get("id") != entry_id]
     entry = {
         "id": entry_id,
         "type": entry_type,
@@ -569,16 +597,18 @@ def watchlist_add(entry_type: str, value: str, label: str = "", enabled: bool = 
         "enabled": bool(enabled),
         "created_at": _now().isoformat().replace("+00:00", "Z"),
     }
-    entries.append(entry)
-    _write_watchlist(entries)
+    with _WATCHLIST_LOCK:
+        _write_watchlist([*(e for e in _read_watchlist() if e.get("id") != entry_id), entry])
     return entry
 
 
 def watchlist_delete(entry_id: str) -> Dict[str, Any]:
     entry_id = _safe_text(entry_id, 80)
-    entries = _read_watchlist()
-    kept = [e for e in entries if e.get("id") != entry_id]
-    _write_watchlist(kept)
+    with _WATCHLIST_LOCK:
+        entries = _read_watchlist()
+        kept = [e for e in entries if e.get("id") != entry_id]
+        if len(kept) != len(entries):
+            _write_watchlist(kept)
     return {"deleted": len(kept) != len(entries), "id": entry_id}
 
 
@@ -689,7 +719,7 @@ def negotiations_page(params: Dict[str, Any]) -> Dict[str, Any]:
     q = (params.get("q") or "").strip()
     group = (params.get("group") or "").strip() or q
     if query_ransomware_live_negotiations:
-        result = query_ransomware_live_negotiations(group, api_key, limit=int(params.get("limit") or 100), offset=0)
+        result = query_ransomware_live_negotiations(group, getattr(api_key, "key", api_key), limit=int(params.get("limit") or 100), offset=0)
         sources.append(_source_status("Ransomware.live Negotiations", result))
         if isinstance(result, dict) and not result.get("error") and not result.get("status") == "error":
             rows.extend([n for n in (normalize_negotiation(x, "Ransomware.live", group) for x in result.get("negotiations", [])) if n.get("id")])
@@ -899,16 +929,14 @@ def _page_snapshot_params(page_name: str, params: Dict[str, Any]) -> Dict[str, A
         str(key): value for key, value in params.items()
         if key not in {"rwlive_key", "force_refresh", "rebuild_snapshot"} and value not in (None, "")
     }
-    clean["has_rwlive_key"] = bool(
-        (params.get("rwlive_key") or _LAST_RWLIVE_KEY or os.environ.get("RANSOMWARE_LIVE_API_KEY", "")).strip()
-    )
+    import ransomware_intel
+    clean["access"] = ransomware_intel.access(params.get("rwlive_key") or "").scope  # pages of earlier versions have no access and are not read
     clean["page_name"] = page_name
     return clean
 
 
 def _page_builder(page_name: str, params: Dict[str, Any]):
-    key = (params.get("rwlive_key") or _LAST_RWLIVE_KEY or os.environ.get("RANSOMWARE_LIVE_API_KEY", "")).strip()
-    effective = {**params, "rwlive_key": key}
+    effective = dict(params)
     builders = {
         "infrastructure": lambda: infrastructure_page(effective),
         "negotiations": lambda: negotiations_page(effective),
@@ -945,15 +973,16 @@ def serve_page(page_name: str, params: Dict[str, Any] | None = None, force_refre
     """
     import ransomware_intel
     params = dict(params or {})
+    params["rwlive_key"] = ransomware_intel.access(params.get("rwlive_key") or "")
     if page_name in ransomware_intel.PAGES:
         return ransomware_intel.PAGES[page_name]({**params, "force_refresh": bool(force_refresh)})
-    supplied_key = (params.get("rwlive_key") or "").strip()
-    if supplied_key:
-        remember_key(supplied_key)
     clean_params = _page_snapshot_params(page_name, params)
+    scope = clean_params["access"]
     snapshot_id = _snapshot_identity("page", "MANTIS", page_name, clean_params)
-    previous = _load_snapshot("pages", snapshot_id)
-    if previous and not force_refresh and not rebuild_snapshot:
+    on_disk = not scope or ransomware_intel.may_cache_on_disk()
+    category = os.path.join(RESTRICTED, scope, "pages") if scope else "pages"
+    previous = _load_snapshot(category, snapshot_id) if on_disk else _cache_get((scope, "page", snapshot_id), SNAPSHOT_INTERVAL_SECONDS)
+    if previous and not force_refresh and not rebuild_snapshot and page_name != "watchlist":  # an entry that was just added must be in it
         return _snapshot_response(
             previous.get("data", {}), "cache", previous.get("fetched_at", ""),
             "Served from the latest daily snapshot",
@@ -970,12 +999,12 @@ def serve_page(page_name: str, params: Dict[str, Any] | None = None, force_refre
                 result, used_fallback = build()
         else:
             result, used_fallback = build()
-    except Exception as exc:
+    except Exception:
         logger.exception("Ransomware snapshot build failed for %s", page_name)
         if previous:
             return _snapshot_response(
                 previous.get("data", {}), "stale", previous.get("fetched_at", ""),
-                f"Refresh failed; using the last successful snapshot ({_safe_text(exc, 160)})",
+                "Refresh failed; using the last successful snapshot",
             )
         raise
 
@@ -983,7 +1012,8 @@ def serve_page(page_name: str, params: Dict[str, Any] | None = None, force_refre
     any_failed = any(
         source.get("status") == "error" for source in sources if isinstance(source, dict)
     )
-    if any_failed and previous and clean_params.get("has_rwlive_key"):
+    denied = any(source.get("auth_error") for source in sources if isinstance(source, dict))
+    if any_failed and previous and scope and not denied:
         return _snapshot_response(
             previous.get("data", {}), "stale", previous.get("fetched_at", ""),
             "A live provider failed; using the last complete snapshot",
@@ -998,7 +1028,13 @@ def serve_page(page_name: str, params: Dict[str, Any] | None = None, force_refre
         "fetched_at": fetched_at,
         "data": result,
     }
-    _save_snapshot("pages", snapshot_id, envelope)
+    if denied:
+        _drop_snapshot(category, snapshot_id)
+        _CACHE.pop((scope, "page", snapshot_id), None)  # an answer without the denied source is not what this credential may read later
+    elif on_disk:
+        _save_snapshot(category, snapshot_id, envelope)
+    else:
+        _cache_set((scope, "page", snapshot_id), envelope)
     mode = "stale" if used_fallback else "live"
     message = "Live refresh used one or more saved provider snapshots" if used_fallback else "Live providers refreshed successfully"
     return _snapshot_response(result, mode, fetched_at, message)
@@ -1008,7 +1044,7 @@ def refresh_daily_snapshots(reason: str = "scheduled") -> Dict[str, Any]:
     """Refresh the ransomware intelligence data in the background."""
     import ransomware_intel
     logger.info("Starting ransomware intelligence %s refresh", reason)
-    results = ransomware_intel.refresh_all((_LAST_RWLIVE_KEY or os.environ.get("RANSOMWARE_LIVE_API_KEY", "")).strip())
+    results = ransomware_intel.refresh_all()
     logger.info("Ransomware intelligence %s refresh complete: %s", reason, results)
     return results
 

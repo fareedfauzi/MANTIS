@@ -19,8 +19,8 @@ This document tracks known security risks that were evaluated during Phases 2–
 - **Planned resolution:** Persist throttle windows and agent run state in SQLite (or Redis when configured) if multi-worker Team Server scaling is introduced.
 
 ## 4. Pre-Release Verification & Incremental Technical Debt
-- **Linux / Docker Validation (Release Check):** Phases 2–7 were validated on Windows; execute full Team Server and Workstation startup, staging permissions, and reverse-engineering tool discovery checks on Linux/Docker before tagging a public release.
-- **Dependency Advisory Verification (Release Check):** Run automated vulnerability scanning (`pip-audit` / `safety`) in CI against `requirements.txt` and evaluate upgrading `urllib3` from `1.26.20` to `>=2.2.2` when migrating off the 1.26 line.
+- **Linux / Docker Validation (Release Check):** the full test suite and a start in both modes ran on Linux in WSL 1 with Python 3.10 on 29 December 2026. Not checked: Docker, for which the repository has no files, macOS, and the analysis tools on Linux.
+- **Dependency Advisory Verification (Release Check):** a new installation on 29 December 2026 had open advisories only for `pillow` (ImageMath, not used) and `soupsieve` (selectors written by an attacker, MANTIS uses fixed ones). An existing environment keeps old packages until it is updated as described in [UPGRADE.md](../UPGRADE.md). Run automated vulnerability scanning (`pip-audit` / `safety`) in CI against `requirements.txt` and evaluate upgrading `urllib3` from `1.26.20` to `>=2.2.2` when migrating off the 1.26 line.
 - **Incremental Modularization:** Continue extracting remaining domain route groups from `backend/main.py` into `backend/routers/` and self-contained modules from `frontend/app.js` using the established `build_router(...)` and `window.MantisUtils` patterns.
 
 ## 5. Security and Privacy Debt after the IOC Search Closure
@@ -45,6 +45,15 @@ Recorded on 26 December 2026. All are outstanding. The missing permission check 
 | Retention of open directories | Low | Saved directories and file names have no time limit | Decide on a period | `backend/opendir_hunt.py` |
 | Retention of investigations | Low | Every lookup and search for related hosts is saved for its analyst, without a limit | Decide on a period or a number | `backend/infra_hunt_service.py` |
 | Telegram secrets at rest | Medium | Bot tokens are stored as plain text in `telegram_intel.db`, and the Telegram session and API hash as plain text in `.env` | Encrypt them with the existing key storage of MANTIS, and keep old entries readable | `backend/tg_intel.py` |
+
+Added by the full application QA on 29 December 2026:
+
+| Issue | Priority | Current limitation | Proposed resolution | Affected components |
+| --- | --- | --- | --- | --- |
+| Password hashes | Medium | PBKDF2-SHA256 with 120,000 rounds. Current advice is 600,000. A person needs a copy of `users.db` to use this | Store the number of rounds with each hash and raise it at the next sign-in | `backend/auth_service.py` |
+| Downloads of GoReSym and ILSpyCmd | Low | Loaded over HTTPS from GitHub and NuGet with a check of paths, without a fixed checksum | Compare with a checksum for each version | `backend/omni_runtime/genesect/goresym_integration.py`, `backend/omni_idb/dotnet_export.py` |
+| Python module lists of samples | Low | Malware Similarity reads the list in a PyInstaller file with `marshal`, which is not made for hostile data. It runs in a process of its own, not in a sandbox | A small reader for the few types that occur | `backend/sample_similarity/pyinstaller.py` |
+| Description of the API | Low | `/docs` and `/openapi.json` answer without a sign-in on a Team Server. They list operations, no data | Decide if a Team Server should hide them | `backend/main.py` |
 
 ## 6. Functional and Test Debt
 

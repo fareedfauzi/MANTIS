@@ -66,6 +66,7 @@ RUNTIME_DIR = BASE_DIR / "omni_runtime"
 SETTINGS_PATH = Path(os.environ.get("MANTIS_BINARY_LAB_SETTINGS") or (DATA_DIR / "settings.json"))
 MAX_EVENTS = 500
 MAX_LOG_BYTES = 2 * 1024 * 1024
+MAX_CATALOG_STRINGS = 5000
 MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 512
 MAX_ARCHIVE_MEMBER_BYTES = 256 * 1024 * 1024
@@ -223,14 +224,9 @@ def _write_json(path: Path, value: Any) -> None:
         temp.unlink(missing_ok=True)
 
 
-def get_settings(
-    mask: bool = True,
-    *,
-    scope_id: Optional[str] = None,
-    is_admin: bool = True,
-) -> Dict[str, Any]:
+def get_engine_settings() -> Dict[str, Any]:
+    """The saved settings with the paths of the engines, found where none was chosen. It reads nothing about AI providers."""
     _ensure_dirs()
-    resolved_scope = scope_id or _ap_storage.SCOPE_WORKSTATION
     saved = _read_json(SETTINGS_PATH, {})
     settings = {**DEFAULT_SETTINGS, **(saved if isinstance(saved, dict) else {})}
     # Never expose any residual plaintext key from legacy JSON
@@ -270,8 +266,22 @@ def get_settings(
             except Exception:
                 pass
         settings["ilspycmd_path"] = str(detected_ilspy) if detected_ilspy else ""
+    if not settings.get("goresym_path"):
+        # The installer of MANTIS puts it in a folder that the engine does not search by itself.
+        settings["goresym_path"] = deployment_config.find_tool_binary("goresym").get("path") or ""
     resolved_ghidra = resolve_ghidra_headless(settings.get("ghidra_path"))
     settings["ghidra_available"] = bool(resolved_ghidra and resolved_ghidra.exists())
+    return settings
+
+
+def get_settings(
+    mask: bool = True,
+    *,
+    scope_id: Optional[str] = None,
+    is_admin: bool = True,
+) -> Dict[str, Any]:
+    settings = get_engine_settings()
+    resolved_scope = scope_id or _ap_storage.SCOPE_WORKSTATION
 
     # Unified AI profile from encrypted storage (per-scope, independent per-provider)
     bl_state = _ap_storage.get_profile_state(resolved_scope, _ap_storage.PROFILE_BINARY_LAB)
@@ -352,7 +362,9 @@ def save_settings(
 
     for key in _NON_AI_ENGINE_KEYS:
         if key not in payload:
-            clean_engine.setdefault(key, current.get(key, DEFAULT_SETTINGS[key]))
+            # A program that was only detected is not saved as if somebody had chosen it.
+            if key not in _ADMIN_ONLY_TOOL_KEYS:
+                clean_engine.setdefault(key, current.get(key, DEFAULT_SETTINGS[key]))
             continue
         if deployment_config.is_server_mode() and not is_admin and key in _ADMIN_ONLY_TOOL_KEYS:
             if str(payload.get(key) or "").strip() != str(current.get(key) or "").strip():
@@ -419,6 +431,37 @@ def save_settings(
     )
     _write_json(SETTINGS_PATH, clean_engine)
     return get_settings(mask=True, scope_id=resolved_scope, is_admin=is_admin)
+
+
+def save_engine_path(key: str, path: str) -> None:
+    """Changes the path of one engine and nothing else in the settings."""
+    if key not in _ADMIN_ONLY_TOOL_KEYS:
+        raise ValueError("Unknown engine.")
+    with _LOCK:
+        saved = _read_json(SETTINGS_PATH, {})
+        _write_json(SETTINGS_PATH, {**(saved if isinstance(saved, dict) else {}), key: path})
+
+
+_ROOT_FOLDER = re.compile("|".join(sorted({re.escape(form) for folder in (BASE_DIR.parent, Path.home())
+                                           for form in (str(folder), folder.as_posix())}, key=len, reverse=True)),
+                          re.IGNORECASE if os.name == "nt" else 0)
+
+
+def without_host_paths(value: Any, programs: tuple = (), folders: Optional[re.Pattern] = None) -> Any:
+    """A copy of a job, a log or the settings without folders of the host and without the paths of its programs."""
+    if isinstance(value, dict):
+        settings = value.get("settings") if isinstance(value.get("settings"), dict) else {}
+        found = {str(source.get(key) or "") for source in (value, settings) for key in _ADMIN_ONLY_TOOL_KEYS}
+        programs = tuple(sorted({*programs, *(path for path in found if len(path) > 3)}, key=len, reverse=True))
+        return {key: without_host_paths(item, programs, folders) for key, item in value.items()
+                if key not in _ADMIN_ONLY_TOOL_KEYS and key not in ("engine_root", "output_root")}
+    if isinstance(value, (list, tuple)):
+        return [without_host_paths(item, programs, folders) for item in value]
+    if isinstance(value, str) and ("/" in value or "\\" in value):
+        for program in programs:
+            value = value.replace(program, re.split(r"[\\/]", program)[-1])
+        return _ROOT_FOLDER.sub("[server]", folders.sub("[server]", value) if folders else value)
+    return value
 
 
 def clear_provider_api_key(
@@ -774,12 +817,14 @@ def create_job_from_path(
     path_str = str(path or "").strip()
     if not path_str:
         raise ValueError("A valid local file or directory path is required.")
-    if deployment_config.is_server_mode():
+    if path_str.startswith("staging:"):
+        path_str = deployment_config.resolve_staging_ref(path_str, "samples")
+    elif deployment_config.is_server_mode():
         resolved = Path(path_str).resolve()
         staging_root = Path(deployment_config.STAGING_SAMPLES_DIR).resolve()
         if resolved != staging_root and staging_root not in resolved.parents:
             raise AISecurityError(
-                "In Team Server mode, path-based Binary Lab jobs are restricted to the server staging/samples directory."
+                "On a Team Server, choose a file from Shared Storage or upload it. Other folders of the server cannot be analyzed."
             )
     return start_job([path_str], overrides, scope_id=scope_id, is_admin=is_admin)
 
@@ -1135,10 +1180,35 @@ def _iso_mtime(path: Path) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(path.stat().st_mtime))
 
 
+def _attribution_support(text: str, hypothesis: str, from_lookup: bool) -> tuple[str, str]:
+    """How far the saved evidence supports an attribution: supported, unverified, ai, inconclusive or empty, with the reason.
+    Reports of older versions could reach a high confidence through general words, so the evidence rows are read again."""
+    from omni_idb.threat_attribution import GENERIC_STOP_WORDS, WEAK_ARTICLE_MATCHES
+
+    name = hypothesis.strip().lower()
+    if not name:
+        return "", ""
+    if name.startswith(("unknown", "inconclusive", "under analysis", "no candidate", "none", "not stated")):
+        return "inconclusive", "The report found no candidate that its evidence supports."
+    if not from_lookup:
+        return "ai", "Stated by the AI report. MANTIS did not check it against other sources."
+    if name in GENERIC_STOP_WORDS:
+        return "unverified", f"\u201c{hypothesis}\u201d is a general word that also occurs in ordinary programs."
+
+    def rows(heading: str) -> List[List[str]]:
+        part = re.search(rf"^### {re.escape(heading)}[^\n]*\n(.*?)(?=^#|\Z)", text, re.MULTILINE | re.DOTALL)
+        lines = [line for line in (part.group(1).splitlines() if part else []) if line.startswith("|")]
+        return [[cell.strip(" *`") for cell in line.strip("|").split(" | ")] for line in lines[2:]]
+
+    if any(len(row) > 4 and row[3] not in WEAK_ARTICLE_MATCHES for row in rows("2.1")) or rows("2.2"):
+        return "supported", "At least one source names an indicator of this sample."
+    return "unverified", "The matches are general words or the file name. No source names an indicator of this sample."
+
+
 def _attribution(files: List[Path], markdown: Optional[Path]) -> Dict[str, Any]:
     """What the attribution report or the analysis report of one sample states. Missing values stay empty."""
     source = next((p for p in files if "threat_attribution" in p.name.lower() and p.suffix.lower() == ".md"), None)
-    out = {"has": source is not None, "hypothesis": "", "confidence": "", "report": source}
+    out = {"has": source is not None, "hypothesis": "", "confidence": "", "report": source, "support": "", "note": ""}
     path = source or markdown
     if not path:
         return out
@@ -1152,6 +1222,7 @@ def _attribution(files: List[Path], markdown: Optional[Path]) -> Dict[str, Any]:
         out["hypothesis"] = found.group(1).strip().strip("*`").strip() if found else ""
         found = re.search(r"Confidence(?: Level)?(?:\*\*:|:\*\*|:)\s*\**([A-Za-z0-9_-]+)", text, re.IGNORECASE)
         out["confidence"] = found.group(1) if found else ""
+        out["support"], out["note"] = _attribution_support(text, out["hypothesis"], source is not None)
     return out
 
 
@@ -1200,6 +1271,8 @@ def _folder_report(root: Path, folder: Path, sample_name: str) -> List[Dict[str,
             "has_attribution": attribution["has"],
             "attribution_hypothesis": attribution["hypothesis"],
             "attribution_confidence": attribution["confidence"],
+            "attribution_support": attribution["support"],
+            "attribution_note": attribution["note"],
             "attribution_report_path": rel(attribution["report"]),
             "pdf_path": None,
             "md_path": None,
@@ -1219,7 +1292,7 @@ def _folder_report(root: Path, folder: Path, sample_name: str) -> List[Dict[str,
     attribution = _attribution(files, markdown)
     return [{
         "path": rel(primary), "name": primary.name,
-        "title": f"{sample_name} Malware Analysis Report" if sample_name else "Malware Analysis & Threat Attribution Report",
+        "title": f"{sample_name} Analysis Report" if sample_name else "Analysis Report",
         "sample_name": sample_name, "category": "Publication Report",
         "has_report": True,
         "is_html": primary.suffix.lower() in (".html", ".htm"),
@@ -1227,6 +1300,8 @@ def _folder_report(root: Path, folder: Path, sample_name: str) -> List[Dict[str,
         "has_attribution": attribution["has"],
         "attribution_hypothesis": attribution["hypothesis"],
         "attribution_confidence": attribution["confidence"],
+        "attribution_support": attribution["support"],
+        "attribution_note": attribution["note"],
         "attribution_report_path": rel(attribution["report"]),
         "pdf_path": rel(companion(".pdf")), "md_path": rel(markdown),
         "workspace_path": rel(workspace_marker.parent) if workspace_marker else None,
@@ -1317,6 +1392,9 @@ def get_job_catalogs(job_id: str, sample_index: int = 0) -> Dict[str, Any]:
         "sample_name": sample_name,
         "functions": [],
         "variables": [],
+        "strings": [],
+        "strings_total": 0,
+        "imports": [],
         "triage": {},
         "summary": {},
     }
@@ -1336,6 +1414,28 @@ def get_job_catalogs(job_id: str, sample_index: int = 0) -> Dict[str, Any]:
                 out["functions"] = _read_json(fn_path, [])
             except Exception:
                 pass
+
+        texts = _read_json(catalog_dir / "strings.json", [])
+        texts = texts.get("strings") if isinstance(texts, dict) else texts
+        texts = [item if isinstance(item, dict) else {"text": item} for item in texts if isinstance(item, (dict, str))] if isinstance(texts, list) else []  # .NET: plain texts
+        out["strings_total"] = len(texts)
+        out["strings"] = [{
+            "address": str(item.get("address") or ""), "text": str(item.get("text") or item.get("value") or "")[:2000],
+            "categories": item.get("categories") or [], "referenced_by": (item.get("referenced_by") or [])[:20],
+        } for item in texts[:MAX_CATALOG_STRINGS]]
+
+        found = _read_json(catalog_dir / "imports.json", [])
+        if isinstance(found, dict):
+            found = found.get("imports") or [{**item, "name": item.get("function")} for item in found.get("pinvoke_imports") or [] if isinstance(item, dict)] or [item for group in (found.get("by_capability") or {}).values() if isinstance(group, list) for item in group]
+        imports: Dict[tuple, Dict[str, Any]] = {}  # an import with two capabilities is listed in both groups
+        for item in found if isinstance(found, list) else []:
+            if isinstance(item, dict) and item.get("name"):
+                module = str(item.get("module") or item.get("library") or "")
+                imports.setdefault((module, item["name"]), {
+                    "module": module, "name": item["name"], "address": str(item.get("address") or ""),
+                    "capabilities": item.get("capabilities") or [], "called_by": (item.get("called_by") or [])[:20],
+                })
+        out["imports"] = list(imports.values())
 
         var_path = catalog_dir / "function_variables.json"
         if var_path.is_file():
@@ -1484,25 +1584,6 @@ def list_jobs(limit: int = 50, *, scope_id: Optional[str] = None, is_admin: bool
             continue
         if job.get("status") in _ACTIVE and job_id not in _CANCEL:
             job = _mark_interrupted(job_id) or job
-        if "has_html_report" not in job or "has_attribution_report" not in job:
-            root = OUTPUT_DIR / job.get("job_id", "")
-            if root.is_dir():
-                has_html = False
-                has_attr = False
-                for p in root.rglob("*"):
-                    if p.is_file():
-                        nl = p.name.lower()
-                        if nl.endswith((".html", ".htm")):
-                            has_html = True
-                        if "threat_attribution" in nl:
-                            has_attr = True
-                        if has_html and has_attr:
-                            break
-                job["has_html_report"] = has_html
-                job["has_attribution_report"] = has_attr
-            else:
-                job["has_html_report"] = False
-                job["has_attribution_report"] = False
         # The history shows no events. The job itself has them.
         rows.append({key: value for key, value in job.items() if key != "events"})
     return {"jobs": rows}
@@ -1520,6 +1601,21 @@ def _mark_interrupted(job_id: str) -> Dict[str, Any]:
             except OSError:
                 pass
         return job
+
+
+def recover_interrupted_jobs() -> int:
+    """Marks the jobs that were active when MANTIS stopped. Their finished samples stay, and resume is available."""
+    if not JOBS_DIR.is_dir():
+        return 0
+    found = 0
+    for path in JOBS_DIR.glob("*.json"):
+        job_id = path.stem
+        if not re.fullmatch(r"bl_[a-f0-9]{16}", job_id) or job_id in _CANCEL:
+            continue
+        job = _read_json(path, None)
+        if isinstance(job, dict) and job.get("job_id") == job_id and job.get("status") in _ACTIVE:
+            found += _mark_interrupted(job_id).get("status") == "interrupted"
+    return found
 
 
 def _require_control(job: Dict[str, Any], scope_id: Optional[str], is_admin: bool, action: str) -> None:
@@ -1779,7 +1875,7 @@ def _load_sample_catalogs(output_root_str: str, result: Dict[str, Any]) -> Dict[
             domain_re = re.compile(r"^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$")
             seen_net = set()
             for item in (s_data if isinstance(s_data, list) else []):
-                val = str(item.get("value") or item.get("text") or "").strip()
+                val = str((item.get("value") or item.get("text") or "") if isinstance(item, dict) else item).strip()
                 if not val or len(val) < 4:
                     continue
                 lower = val.lower()
@@ -1803,7 +1899,7 @@ def _load_sample_catalogs(output_root_str: str, result: Dict[str, Any]) -> Dict[
         try:
             i_data = json.loads(i_file.read_text(encoding="utf-8"))
             if isinstance(i_data, dict):
-                i_data = i_data.get("imports") or [
+                i_data = i_data.get("imports") or [{**x, "name": x.get("function")} for x in i_data.get("pinvoke_imports") or [] if isinstance(x, dict)] or [
                     item for group in (i_data.get("by_capability") or {}).values()
                     if isinstance(group, list) for item in group
                 ]

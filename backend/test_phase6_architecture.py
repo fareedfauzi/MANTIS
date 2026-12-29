@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 import auth_service  # noqa: E402
 import credential_stealer  # noqa: E402
 import main as mantis_main  # noqa: E402
+from routers.api_catalog_routes import every_route
 
 
 class Phase6ArchitectureTests(unittest.TestCase):
@@ -52,7 +53,7 @@ class Phase6ArchitectureTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_domain_routers_mounted_and_lifespan_active(self):
-        paths = {getattr(r, "path", "") for r in mantis_main.app.routes}
+        paths = {getattr(r, "path", "") for r in list(every_route(mantis_main.app))}
         self.assertIn("/api/malware-db/samples", paths)
         self.assertIn("/api/credential-stealer/credentials", paths)
         self.assertIn("/api/credential-stealer/credentials/migrate-encryption", paths)

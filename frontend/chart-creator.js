@@ -206,7 +206,7 @@
         const list = $('cc-chart-list');
         if (!list) return;
         list.innerHTML = state.charts.map((c) => `
-            <div class="cc-chart-item ${c.id === state.activeId ? 'active' : ''}" data-cc-id="${esc(c.id)}">
+            <div class="cc-chart-item ${c.id === state.activeId ? 'active' : ''}" role="button" tabindex="0" data-cc-id="${esc(c.id)}">
                 <div class="cc-chart-item-main">
                     <div class="cc-chart-item-title">${esc(c.title)}</div>
                     <div class="cc-chart-item-meta">${esc(typeInfo(c.type).label)} · ${c.rows.length} rows</div>
@@ -252,7 +252,7 @@
         if (!chart || !wrap) return;
         const head = chart.headers.map((h, j) => `<th><input class="cc-input cc-head" data-cc-head="${j}" value="${esc(h)}" aria-label="Column ${j + 1} name"></th>`).join('');
         const body = chart.rows.map((r, i) => `<tr>${chart.headers.map((_, j) =>
-            `<td><input class="cc-input" data-cc-r="${i}" data-cc-c="${j}" value="${esc(r[j] == null ? '' : r[j])}"></td>`).join('')}
+            `<td><input class="cc-input" aria-label="Row ${i + 1}, column ${j + 1}" data-cc-r="${i}" data-cc-c="${j}" value="${esc(r[j] == null ? '' : r[j])}"></td>`).join('')}
             <td class="cc-rowdel"><button type="button" class="cc-icon-btn" data-cc-delrow="${i}" title="Delete row"><span class="material-symbols-outlined" aria-hidden="true">close</span></button></td></tr>`).join('');
         wrap.innerHTML = `<table class="cc-table"><thead><tr>${head}<th class="cc-rowdel"></th></tr></thead><tbody>${body}</tbody></table>`;
     }
@@ -293,7 +293,7 @@
     async function deleteChart() {
         const c = getActive();
         if (!c) return;
-        const ok = await window.mantisConfirm({ title: 'Delete chart', message: `Delete "${esc(c.title)}"? This cannot be undone.`, confirmText: 'Delete', danger: true });
+        const ok = await window.mantisConfirm({ title: 'Delete chart', message: `Delete "${c.title}"? This cannot be undone.`, confirmText: 'Delete', danger: true });
         if (!ok) return;
         state.charts = state.charts.filter((x) => x.id !== c.id);
         if (!state.charts.length) { const n = newChart('Untitled chart 1'); state.charts.push(n); }
@@ -486,9 +486,9 @@
                     <section class="cc-main">
                         <div class="cc-toolbar">
                             <input id="cc-title" class="cc-input cc-title-input" aria-label="Chart title" placeholder="Untitled chart">
-                            <div class="cc-toolbar-group">
-                                <button type="button" id="cc-dup" class="cc-btn" title="Duplicate chart"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Duplicate</button>
-                            </div>
+                            <div class="cc-workspace"></div>
+                            <span class="cc-toolbar-sep"></span>
+                            <button type="button" id="cc-dup" class="cc-btn" title="Duplicate chart" aria-label="Duplicate chart"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span></button>
                             <span class="cc-toolbar-sep"></span>
                             <div class="cc-toolbar-group">
                                 <select id="cc-png-background" class="cc-input" aria-label="PNG background"><option value="dark">Dark</option><option value="white">White</option><option value="transparent">Transparent</option></select>
@@ -498,7 +498,6 @@
                             <span class="cc-toolbar-sep"></span>
                             <button type="button" id="cc-del" class="cc-btn cc-btn-danger" title="Delete chart"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button>
                         </div>
-                        <div class="cc-workspace"></div>
                         <div class="cc-body">
                             <div class="cc-editor">
                                 <div class="cc-panel">
@@ -518,7 +517,7 @@
                                     <details class="cc-import">
                                         <summary>Paste or import CSV / tab-separated data</summary>
                                         <p class="cc-muted">First row = column headers. Replaces the current table.</p>
-                                        <textarea id="cc-import-text" class="cc-input" rows="5" placeholder="Label,Count&#10;Phishing,42&#10;Ransomware,17"></textarea>
+                                        <textarea id="cc-import-text" aria-label="Data to import" class="cc-input" rows="5" placeholder="Label,Count&#10;Phishing,42&#10;Ransomware,17"></textarea>
                                         <button type="button" id="cc-import" class="cc-btn cc-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">upload_file</span> Import</button>
                                     </details>
                                     <div id="cc-issues"></div>

@@ -639,6 +639,12 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                     if (ti) ti.value = state.title;
                     const ed = document.getElementById('md-textarea');
                     if (ed) ed.value = state.markdown;
+                    const font = document.getElementById('md-select-font');
+                    if (font && typeof p.font === 'string') {
+                        font.value = p.font;
+                        font.dispatchEvent(new Event('change'));
+                    }
+                    if (['dark', 'white'].includes(p.theme)) pane.querySelector(`.md-theme-pill[data-theme="${p.theme}"]`)?.click();
                     saveToStorage(true);
                     updateLineNumbers();
                     updateStats();
@@ -665,6 +671,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
         });
         bindEvents(pane);
         updateLineNumbers();
+        new ResizeObserver(updateLineNumbers).observe(document.getElementById('md-textarea'));
         updateStats();
         renderPreview();
         ensureMarkedLoaded(() => { renderPreview(); });
@@ -685,14 +692,14 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                         <span class="md-status" id="md-status-pill">LIVE BUFFER</span>
                     </div>
                     <div class="md-tools">
-                        <div class="md-seg" role="tablist" aria-label="Editor View">
-                            <button type="button" role="tab" data-md-view="code" class="${state.view === "code" ? "active" : ""}" title="Editor Only">
+                        <div class="mantis-tabs md-seg" role="group" aria-label="Editor View">
+                            <button type="button" data-md-view="code" class="${state.view === "code" ? "active" : ""}" title="Editor Only">
                                 <span class="material-symbols-outlined" aria-hidden="true">code</span><span>Editor</span>
                             </button>
-                            <button type="button" role="tab" data-md-view="split" class="${state.view === "split" ? "active" : ""}" title="Side-by-Side Split">
+                            <button type="button" data-md-view="split" class="${state.view === "split" ? "active" : ""}" title="Side-by-Side Split">
                                 <span class="material-symbols-outlined" aria-hidden="true">view_column</span><span>Split</span>
                             </button>
-                            <button type="button" role="tab" data-md-view="preview" class="${state.view === "preview" ? "active" : ""}" title="Rendered Preview">
+                            <button type="button" data-md-view="preview" class="${state.view === "preview" ? "active" : ""}" title="Rendered Preview">
                                 <span class="material-symbols-outlined" aria-hidden="true">visibility</span><span>Preview</span>
                             </button>
                         </div>
@@ -800,7 +807,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                         </div>
                         <div class="md-editor-body">
                             <div class="md-gutter" id="md-gutter">1</div>
-                            <textarea class="md-textarea dark-scroll" id="md-textarea" spellcheck="false" placeholder="Write or paste Markdown here...">${esc(state.markdown)}</textarea>
+                            <textarea class="md-textarea dark-scroll" id="md-textarea" aria-label="Markdown source" spellcheck="false" placeholder="Write or paste Markdown here...">${esc(state.markdown)}</textarea>
                         </div>
                     </section>
                     <div class="md-divider" id="md-divider" title="Drag to resize editor & preview (Double-click to reset 50/50)"></div>
@@ -824,7 +831,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                         <span id="md-stat-reading-time">~1 MIN READ</span>
                     </div>
                     <div class="md-stats-pills">
-                        <span><kbd>Ctrl+S</kbd> Save .md</span>
+                        <span><kbd>Ctrl+S</kbd> Save</span>
                         <span><kbd>Ctrl+P</kbd> Print/PDF</span>
                         <span><kbd>Tab</kbd> Indent</span>
                     </div>
@@ -837,19 +844,19 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                                 <span class="material-symbols-outlined" style="color:var(--md-accent);" aria-hidden="true">auto_awesome</span>
                                 <span>Markdown Presets</span>
                             </div>
-                            <div style="font-size:0.75rem;color:#64748b;margin-top:2px;">Cyber Threat Intel, DFIR & Engineering Templates</div>
+                            <div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">Cyber Threat Intel, DFIR & Engineering Templates</div>
                         </div>
-                        <button type="button" class="dd-close-btn" id="md-btn-close-presets" style="background:none;border:none;color:#94a3b8;font-size:16px;cursor:pointer;">
+                        <button type="button" class="dd-close-btn" id="md-btn-close-presets" aria-label="Close presets" style="background:none;border:none;color:#94a3b8;font-size:16px;cursor:pointer;">
                             <span class="material-symbols-outlined" aria-hidden="true">close</span>
                         </button>
                     </div>
                     <div style="flex:1;overflow-y:auto;padding:16px;" class="dark-scroll">
                         <div style="display:flex;flex-direction:column;gap:12px;">
                             ${Object.entries(PRESETS).map(([key, p]) => `
-                                <div class="dd-preset-card" data-md-preset="${key}" style="background:#090e17;border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:14px;cursor:pointer;transition:all 0.15s;">
+                                <div class="dd-preset-card" role="button" tabindex="0" data-md-preset="${key}" style="background:#090e17;border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:14px;cursor:pointer;transition:all 0.15s;">
                                     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
                                         <span style="font-size:0.68rem;font-weight:700;padding:2px 7px;border-radius:4px;background:rgba(255,204,0,0.12);color:#ffcc00;">${esc(p.badge)}</span>
-                                        <span style="font-size:0.72rem;color:#64748b;">${esc(p.category)}</span>
+                                        <span style="font-size:0.72rem;color:var(--text-muted);">${esc(p.category)}</span>
                                     </div>
                                     <div style="font-weight:700;font-size:0.86rem;color:#f1f5f9;margin-bottom:4px;">${esc(p.title)}</div>
                                     <div style="font-size:0.76rem;color:#94a3b8;line-height:1.4;">${esc(p.desc)}</div>
@@ -970,9 +977,6 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                 } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
                     e.preventDefault();
                     surroundSelection('[', '](https://example.com)', 'link text');
-                } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                    e.preventDefault();
-                    downloadMarkdownFile();
                 } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
                     e.preventDefault();
                     exportPdfDocument();
@@ -1121,6 +1125,7 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
                 const key = card.getAttribute('data-md-preset');
                 const preset = PRESETS[key];
                 if (preset) {
+                    window.MantisStudio?.startNewDocument('markdown');
                     state.title = preset.title;
                     state.markdown = preset.markdown;
                     if (titleInput) titleInput.value = state.title;
@@ -1227,10 +1232,25 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
         const ta = document.getElementById('md-textarea');
         const gutter = document.getElementById('md-gutter');
         if (!ta || !gutter) return;
-        const count = Math.max(1, ta.value.split('\n').length);
-        const nums = [];
-        for (let i = 1; i <= count; i++) nums.push(i);
-        gutter.textContent = nums.join('\n');
+        // Long lines wrap, so each number is as tall as its line. A hidden copy of the text gives the heights.
+        const copy = document.createElement('div');
+        const style = getComputedStyle(ta);
+        copy.style.cssText = `position:absolute;visibility:hidden;box-sizing:border-box;width:${ta.clientWidth}px;padding:0 ${style.paddingRight} 0 ${style.paddingLeft};font:${style.font};line-height:${style.lineHeight};white-space:pre-wrap;word-break:${style.wordBreak};overflow-wrap:${style.overflowWrap};tab-size:${style.tabSize}`;
+        ta.value.split('\n').forEach((line) => {
+            const row = document.createElement('div');
+            row.textContent = line || '\u200b';
+            copy.append(row);
+        });
+        ta.after(copy);
+        const heights = [...copy.children].map((row) => row.getBoundingClientRect().height);
+        copy.remove();
+        gutter.replaceChildren(...heights.map((height, i) => {
+            const number = document.createElement('div');
+            number.textContent = i + 1;
+            number.style.height = `${height}px`;
+            return number;
+        }));
+        updateGutterScroll();
     }
 
     function updateGutterScroll() {
@@ -1478,7 +1498,10 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
         if (!file) return;
         const reader = new FileReader();
         reader.onload = (e) => {
-            state.markdown = e.target.result || '';
+            const text = window.MantisStudio.fileText(e.target.result);
+            if (text === null) return;
+            window.MantisStudio.startNewDocument('markdown');
+            state.markdown = text;
             const name = file.name.replace(/\.[^/.]+$/, '');
             state.title = name;
             const titleInput = document.getElementById('md-title-input');
@@ -1496,12 +1519,5 @@ When an alert with SEV-1 or SEV-2 triggers on the SIEM:
     window.openMarkdownDraw = function () {
         initMarkdownStudio();
     };
-
-    document.addEventListener('DOMContentLoaded', () => {
-        const pane = document.getElementById('markdown-draw-pane');
-        if (pane && pane.style.display !== 'none') {
-            initMarkdownStudio();
-        }
-    });
 
 })();

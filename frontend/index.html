@@ -22,36 +22,38 @@
 
     <link rel="manifest" href="site.webmanifest">
 
-    <link rel="stylesheet" href="assets/fonts/workspace-fonts.css">
-    <link rel="stylesheet" href="styles.css?v=55">
-    <link rel="stylesheet" href="settings.css?v=6">
+    <link rel="stylesheet" href="assets/fonts/workspace-fonts.css?v=2">
+    <link rel="stylesheet" href="styles.css?v=61">
+    <link rel="stylesheet" href="settings.css?v=14">
     <link rel="stylesheet" href="ai-availability.css?v=3">
-    <link rel="stylesheet" href="startup-loader.css?v=1">
+    <link rel="stylesheet" href="startup-loader.css?v=3">
+    <link rel="stylesheet" href="home.css?v=2">
 
-    <link rel="stylesheet" href="infra-hunt.css?v=17">
-    <link rel="stylesheet" href="exposure-monitor.css?v=10">
-    <link rel="stylesheet" href="aem.css?v=1">
-    <link rel="stylesheet" href="binary-lab.css?v=6">
-    <link rel="stylesheet" href="binary-reversing.css?v=9">
-    <link rel="stylesheet" href="similarity.css?v=4">
-    <link rel="stylesheet" href="top-nav.css?v=64">
-    <link rel="stylesheet" href="intel-redesign.css?v=21">
-    <link rel="stylesheet" href="ioc-search.css?v=23">
-    <link rel="stylesheet" href="data-feeds.css?v=5">
-    <link rel="stylesheet" href="vulnerability-intel.css?v=2">
-    <link rel="stylesheet" href="country-landscape.css?v=4">
-    <link rel="stylesheet" href="credential-stealer.css?v=13">
-    <link rel="stylesheet" href="diagram-draw.css?v=19">
-    <link rel="stylesheet" href="studios.css?v=17">
+    <link rel="stylesheet" href="infra-hunt.css?v=19">
+    <link rel="stylesheet" href="exposure-monitor.css?v=13">
+    <link rel="stylesheet" href="aem.css?v=4">
+    <link rel="stylesheet" href="binary-lab.css?v=12">
+    <link rel="stylesheet" href="agentic-analysis.css?v=2">
+    <link rel="stylesheet" href="binary-reversing.css?v=11">
+    <link rel="stylesheet" href="similarity.css?v=8">
+    <link rel="stylesheet" href="top-nav.css?v=67">
+    <link rel="stylesheet" href="intel-redesign.css?v=24">
+    <link rel="stylesheet" href="ioc-search.css?v=27">
+    <link rel="stylesheet" href="data-feeds.css?v=9">
+    <link rel="stylesheet" href="vulnerability-intel.css?v=5">
+    <link rel="stylesheet" href="country-landscape.css?v=8">
+    <link rel="stylesheet" href="credential-stealer.css?v=14">
+    <link rel="stylesheet" href="diagram-draw.css?v=20">
+    <link rel="stylesheet" href="studios.css?v=19">
     <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
-    <link rel="stylesheet" href="opendir.css?v=7">
-    <link rel="stylesheet" href="sigma-rules.css?v=32">
-    <link rel="stylesheet" href="deployment-mode.css?v=2">
-    <link rel="stylesheet" href="auth.css?v=6">
+    <link rel="stylesheet" href="opendir.css?v=9">
+    <link rel="stylesheet" href="sigma-rules.css?v=39">
+    <link rel="stylesheet" href="deployment-mode.css?v=3">
+    <link rel="stylesheet" href="auth.css?v=7">
     <link rel="stylesheet" href="malware-db.css?v=3">
-    <link rel="stylesheet" href="ti-cases.css?v=4">
-    <link rel="stylesheet" href="mantis-dialog.css?v=1">
-    <link rel="stylesheet" href="chart-creator.css?v=3">
+    <link rel="stylesheet" href="ti-cases.css?v=6">
+    <link rel="stylesheet" href="mantis-dialog.css?v=2">
+    <link rel="stylesheet" href="chart-creator.css?v=4">
     <link rel="stylesheet" href="dashboard-charts.css?v=3">
 </head>
 
@@ -61,35 +63,8 @@
 
     <div class="ambient-glow"></div>
 
-    <!-- Dedicated Fullscreen Login Overlay for Team Server Mode (hides all MANTIS UI until authenticated) -->
-    <div id="mantis-login-overlay" class="mantis-login-overlay">
-        <div class="login-card">
-            <div class="login-header">
-                <div class="login-logo">
-                    <img src="android-chrome-192x192.png" alt="MANTIS" class="login-mantis-logo">
-                </div>
-                <h2>MANTIS</h2>
-                <p class="login-subtitle">Multi-sources Analysis &amp; Threat Intelligence Search</p>
-            </div>
-            <form id="mantis-login-form" class="login-form">
-                <div id="login-modal-error" class="login-error" style="display:none;"></div>
-                <div class="login-field">
-                    <label for="login-username"><span class="material-symbols-outlined" aria-hidden="true">person</span> Username</label>
-                    <input type="text" id="login-username" required autocomplete="username" placeholder="Enter username" autofocus>
-                </div>
-                <div class="login-field">
-                    <label for="login-password"><span class="material-symbols-outlined" aria-hidden="true">lock</span> Password</label>
-                    <input type="password" id="login-password" required autocomplete="current-password" placeholder="Enter password">
-                </div>
-                <button type="submit" class="btn-primary login-btn" id="login-submit-btn">
-                    <span class="material-symbols-outlined" aria-hidden="true">login</span> Sign In to MANTIS
-                </button>
-                <div class="login-footer">
-                    <span><span class="material-symbols-outlined" aria-hidden="true">terminal</span> Administrator password is generated in server console on startup</span>
-                </div>
-            </form>
-        </div>
-    </div>
+    <!-- Covers MANTIS until it is known who uses it. auth.js puts the sign-in form of a Team Server here. -->
+    <div id="mantis-login-overlay" class="mantis-login-overlay"></div>
 
     <div class="app-container">
         <header id="top-nav" class="top-nav"></header>
@@ -434,7 +409,7 @@
 
                         <span class="material-symbols-outlined" aria-hidden="true">code</span>
 
-                        <span>GitHub Repos</span>
+                        <span>GitHub Intel Sources</span>
 
                     </button>
 
@@ -445,9 +420,13 @@
                         <span>MANTIS AI</span>
 
                     </button>
+                    <button type="button" class="settings-nav-item" data-settings-section="agentic-ai">
+                        <span class="material-symbols-outlined" aria-hidden="true">smart_toy</span>
+                        <span>Agentic AI</span>
+                    </button>
                     <button type="button" class="settings-nav-item" data-settings-section="deployment" id="settings-nav-deployment" style="display: none;">
                         <span class="material-symbols-outlined" aria-hidden="true">dns</span>
-                        <span>Deployment Mode</span>
+                        <span>Deployment &amp; Storage</span>
                     </button>
                     <button type="button" class="settings-nav-item" data-settings-section="analysis-tools" id="settings-nav-analysis-tools" style="display: none;">
                         <span class="material-symbols-outlined" aria-hidden="true">build</span>
@@ -475,6 +454,29 @@
             <header id="workspace-header" class="workspace-header" aria-label="Workspace navigation">
                 <nav id="workspace-breadcrumbs" class="ws-breadcrumbs" aria-label="Breadcrumb"></nav>
                 <div class="ws-header-actions" id="workspace-header-actions">
+                    <div id="ws-activity" class="ws-activity" hidden>
+                        <button type="button" id="ws-activity-btn" class="ws-action-btn" aria-expanded="false" aria-controls="ws-activity-panel">
+                            <span class="material-symbols-outlined ws-action-icon" aria-hidden="true">progress_activity</span>
+                            <span class="ws-action-label"></span><span class="ws-activity-count"></span><span class="ws-activity-failed"></span>
+                        </button>
+                        <div id="ws-activity-panel" class="ws-activity-panel" role="region" aria-label="Background activity" hidden>
+                            <div class="ws-activity-top">
+                                <div class="ws-activity-head"><h2>Background Activity</h2><button type="button" id="ws-activity-close" class="sgm-icon-btn" title="Close" aria-label="Close background activity"><span class="material-symbols-outlined" aria-hidden="true">close</span></button></div>
+                                <div id="ws-activity-total"></div>
+                                <p id="ws-activity-text" hidden></p>
+                            </div>
+                            <div id="ws-activity-scroll" class="ws-activity-scroll dark-scroll">
+                                <section id="ws-activity-running" hidden><h3 class="ws-activity-title"><span class="material-symbols-outlined" aria-hidden="true">download</span>Downloading<span class="ws-activity-number"></span></h3><div class="ws-activity-list"></div></section>
+                                <section id="ws-activity-failed" hidden><h3 class="ws-activity-title"><span class="material-symbols-outlined" aria-hidden="true">error</span>Failed<span class="ws-activity-number"></span></h3><div class="ws-activity-list"></div></section>
+                                <section id="ws-activity-waiting" hidden><h3 class="ws-activity-title"><span class="material-symbols-outlined" aria-hidden="true">schedule</span>Waiting<span class="ws-activity-number"></span></h3><div class="ws-activity-list"></div></section>
+                                <details id="ws-activity-ready" hidden><summary class="ws-activity-title"><span class="material-symbols-outlined" aria-hidden="true">check_circle</span>Completed<span class="ws-activity-number"></span></summary><div class="ws-activity-list"></div></details>
+                                <details id="ws-activity-cached" hidden><summary class="ws-activity-title"><span class="material-symbols-outlined" aria-hidden="true">database</span>Cached<span class="ws-activity-number"></span></summary><div class="ws-activity-list"></div></details>
+                                <details id="ws-activity-unused" hidden><summary class="ws-activity-title"><span class="material-symbols-outlined" aria-hidden="true">block</span>Not in use<span class="ws-activity-number"></span></summary><div class="ws-activity-list"></div></details>
+                            </div>
+                            <button type="button" id="ws-activity-dismiss" class="sigma-btn-secondary hd-small" hidden>Hide until something changes</button>
+                        </div>
+                    </div>
+                    <span id="ws-activity-status" class="sr-only" role="status"></span>
                     <button type="button" id="ws-quick-lookup-btn" class="ws-action-btn" title="Quick IOC Lookup (Ctrl+K)">
                         <span class="material-symbols-outlined ws-action-icon" aria-hidden="true">search</span>
                         <span class="ws-action-label">Quick Lookup</span>
@@ -487,158 +489,31 @@
 
         <main class="main-content">
 
-            <!-- MANTIS Cyber HUD Homepage (Minimalist Banner Theme) -->
-
-            <div id="mantis-home-pane" class="mantis-home-pane dark-scroll">
-
-                <div class="m-home-hud m-home-minimal" id="m-home-hud">
-
-                    <!-- Dynamic Grid & Ambient Canvas -->
-
-                    <canvas id="m-home-canvas" class="m-home-canvas"></canvas>
-
-                    <div id="m-home-cursor-glow" class="m-home-cursor-glow"></div>
-
-
-
-                    <!-- Floating Burger Menu to toggle Sidebar -->
-
-                    <button type="button" id="m-home-sidebar-toggle" class="m-home-burger-btn" title="Toggle Sidebar Menu" aria-label="Toggle Sidebar Menu">
-
-                        <span class="material-symbols-outlined" aria-hidden="true">menu</span>
-
-                    </button>
-
-
-
-                    <!-- Clean Hero Banner Layout: Center Reticle + Right Holographic Globe -->
-
-                    <div class="m-home-minimal-stage">
-
-                        <!-- Left balancing spacer to ensure Reticle stays dead center -->
-
-                        <div class="m-home-col-spacer"></div>
-
-
-
-                        <!-- Center Reticle with glowing MANTIS title (Clickable -> Opens Sidebar & IOC Search) -->
-
-                        <div class="m-home-col-center">
-
-                            <div class="m-radar-wrap" id="m-radar-wrap">
-
-                                <div class="m-radar-ring ring-outer"></div>
-
-                                <div class="m-radar-ring ring-middle"></div>
-
-                                <div class="m-radar-ring ring-inner"></div>
-
-                                <div class="m-radar-sweep"></div>
-
-
-
-                                <div class="m-reticle-corner corner-tl"></div>
-
-                                <div class="m-reticle-corner corner-tr"></div>
-
-                                <div class="m-reticle-corner corner-bl"></div>
-
-                                <div class="m-reticle-corner corner-br"></div>
-
-
-
-                                <!-- Glowing Hero Title (Click to open sidebar & start IOC Search) -->
-
-                                <div class="m-hero-title-box" id="m-home-enter-btn" title="Click MANTIS to open menu & start IOC Search">
-
-                                    <h1 class="m-hero-title">M<span class="m-hero-lambda">Λ</span>NTIS</h1>
-
-                                    <div class="m-hero-subtitle">
-
-                                        <span class="m-acrostic"><span class="m-hl">M</span>ULTI-SOURCE</span>
-
-                                        <span class="m-acrostic"><span class="m-hl">A</span>NALYSIS</span> &amp;
-
-                                        <br>
-
-                                        <span class="m-acrostic"><span class="m-hl">T</span>HREAT</span>
-
-                                        <span class="m-acrostic"><span class="m-hl">I</span>NTELLIGENCE</span>
-
-                                        <span class="m-acrostic"><span class="m-hl">S</span>EARCH</span>
-
-                                    </div>
-
-                                    <div class="m-hero-enter-hint"><span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span> CLICK TO ENTER</div>
-
-                                </div>
-
-                            </div>
-
-                        </div>
-
-
-
-                        <!-- Right Column: Interactive 3D Holographic Globe & Telemetry -->
-
-                        <div class="m-home-col-right">
-
-                            <div class="m-globe-stage" id="m-globe-stage">
-
-                                <canvas id="m-globe-canvas" class="m-globe-canvas"></canvas>
-
-
-
-                                <!-- Callout 1 (Top Right) -->
-
-                                <div class="m-globe-callout callout-top">
-
-                                    <div class="m-callout-bracket"></div>
-
-                                    <div class="m-callout-text">
-
-                                        <div class="m-callout-head">GLOBAL INTELLIGENCE</div>
-
-                                        <div class="m-callout-sub">THREAT ACTORS</div>
-
-                                        <div class="m-callout-sub">INFRASTRUCTURE</div>
-
-                                        <div class="m-callout-sub">MALWARE CAMPAIGNS</div>
-
-                                    </div>
-
-                                </div>
-
-
-
-                                <!-- Callout 2 (Bottom Right) -->
-
-                                <div class="m-globe-callout callout-bottom">
-
-                                    <div class="m-callout-bracket"></div>
-
-                                    <div class="m-callout-text">
-
-                                        <div class="m-callout-head">OPEN SOURCES</div>
-
-                                        <div class="m-callout-sub">THREAT FEEDS</div>
-
-                                        <div class="m-callout-sub">MULTI-SOURCE</div>
-
-                                        <div class="m-callout-sub">REAL-TIME INSIGHTS</div>
-
-                                    </div>
-
-                                </div>
-
-                            </div>
-
-                        </div>
-
-                    </div>
-
+            <!-- Home (home.js, home.css) -->
+            <div id="mantis-home-pane" class="mantis-home-pane">
+                <canvas id="home-particles" class="home-particles" aria-hidden="true"></canvas>
+                <canvas id="home-globe" class="home-globe" aria-hidden="true"></canvas>
+                <div class="home-content">
+                    <header class="home-brand">
+                        <h1 class="m-hero-title">MANTIS</h1>
+                        <p class="home-acronym"><b>M</b>ulti-source <b>An</b>alysis &amp; <b>T</b>hreat <b>I</b>ntelligence <b>S</b>earch</p>
+                    </header>
+                    <form id="home-search" class="home-search" role="search">
+                        <span class="material-symbols-outlined" aria-hidden="true">search</span>
+                        <input type="text" id="home-search-input" placeholder="Enter an IP, domain, URL, hash or keyword..." aria-label="IP, domain, URL, hash or keyword" autocomplete="off" autocapitalize="off" spellcheck="false">
+                        <button type="submit" class="sigma-btn-primary">Search</button>
+                    </form>
+                    <nav class="home-shortcuts" aria-label="Investigation modules">
+                        <button type="button" class="home-shortcut" data-home-go="infra"><span class="material-symbols-outlined" aria-hidden="true">track_changes</span><strong>Infrastructure</strong><small>Pivot from a host, domain or certificate.</small></button>
+                        <button type="button" class="home-shortcut" data-home-go="ti-cases"><span class="material-symbols-outlined" aria-hidden="true">folder_managed</span><strong>Case Manager</strong><small>Manage cases, evidence and investigations.</small></button>
+                        <button type="button" class="home-shortcut" data-home-go="binary-lab"><span class="material-symbols-outlined" aria-hidden="true">memory</span><strong>Malware Analysis</strong><small>Analyze samples and review analysis jobs.</small></button>
+                        <button type="button" class="home-shortcut" data-home-go="todays-intel"><span class="material-symbols-outlined" aria-hidden="true">light_mode</span><strong>Threat Intelligence</strong><small>Read today's intelligence.</small></button>
+                    </nav>
+                    <section class="home-recent" aria-labelledby="home-recent-title">
+                        <h2 id="home-recent-title">Recent Investigations</h2>
+                        <div id="home-recent-list" class="home-recent-list"></div>
+                    </section>
                 </div>
-
             </div>
 
 
@@ -931,8 +806,8 @@
             <section id="history-pane" aria-label="Lookup history" style="display: none;">
                 <div id="infra-investigations" hidden></div>
                 <div id="history-older" hidden><h3>Older lookups in this browser</h3><p class="hd-muted">Infrastructure lookups of IOC Search from before Infra Search saved investigations. They stay in this browser.</p></div>
-                <div class="history-toolbar">
-                    <div id="history-subtabs" role="group" aria-label="History category">
+                <div class="tabs-row">
+                    <div id="history-subtabs" class="mantis-tabs" role="group" aria-label="History category">
                         <button type="button" class="galaxy-subtab active" aria-pressed="true" data-histtype="all">All <span class="history-tab-count" hidden></span></button>
                         <button type="button" class="galaxy-subtab" aria-pressed="false" data-histtype="hash">Hash <span class="history-tab-count" hidden></span></button>
                         <button type="button" class="galaxy-subtab" aria-pressed="false" data-histtype="domain">Domain <span class="history-tab-count" hidden></span></button>
@@ -1032,7 +907,7 @@
                             </select>
                         </div>
                         <div class="df-tools">
-                            <div class="df-segmented" role="group" aria-label="Feed layout">
+                            <div class="mantis-tabs df-segmented" role="group" aria-label="Feed layout">
                                 <button type="button" id="df-view-grouped" class="df-seg-btn active" data-df-view="grouped" aria-pressed="true" title="Group feeds by provider">
                                     <span class="material-symbols-outlined" aria-hidden="true">layers</span><span>Grouped</span>
                                 </button>
@@ -1140,7 +1015,7 @@
                             </button>
                         </div>
                         <div id="df-drawer-quick-actions" class="df-drawer-quick-actions"></div>
-                        <div class="df-drawer-tabs" role="tablist" aria-label="Feed detail sections">
+                        <div class="mantis-tabs df-drawer-tabs" role="tablist" aria-label="Feed detail sections">
                             <button type="button" class="df-drawer-tab active" role="tab" data-df-drawer-tab="overview" aria-selected="true">Overview</button>
                             <button type="button" class="df-drawer-tab" role="tab" data-df-drawer-tab="indicators" aria-selected="false">Indicators</button>
                             <button type="button" class="df-drawer-tab" role="tab" data-df-drawer-tab="licensing" aria-selected="false">Source &amp; Licensing</button>
@@ -1165,20 +1040,20 @@
 
 
 
-                <!-- GitHub Repositories Isolated Section -->
+                <!-- GitHub Intelligence Sources -->
 
                 <section id="settings-section-github" class="settings-panel" data-settings-section-panel="github">
                     <div id="github-repos-box" class="gh-workbench">
-                        <header class="gh-header">
-                            <div class="gh-header-title">
-                                <span class="material-symbols-outlined page-header-icon" data-nav-icon-settings="github" aria-hidden="true">code</span>
-                                <div>
-                                    <h3>GitHub Target Repositories</h3>
-                                    <p>Structured repository catalog queried during keyword hunting and daily intelligence collection.</p>
+                        <header class="page-header">
+                            <div class="page-header-main">
+                                <div class="page-header-title-row">
+                                    <span class="material-symbols-outlined page-header-icon" data-nav-icon-settings="github" aria-hidden="true">code</span>
+                                    <h1 class="page-header-title">GitHub Intelligence Sources</h1>
                                 </div>
+                                <p class="page-header-description">Manage GitHub repositories used for threat intelligence discovery and keyword hunting.</p>
                             </div>
-                            <div class="gh-header-actions">
-                                <span class="gh-count-meta" id="gh-repo-count">0 repositories</span>
+                            <div class="page-header-actions">
+                                <span class="gh-count-meta" id="gh-repo-count">0 sources</span>
                                 <button type="button" class="ai-btn ai-btn-ghost" id="gh-toggle-bulk">
                                     <span class="material-symbols-outlined" aria-hidden="true">code</span> Bulk Edit
                                 </button>
@@ -1186,22 +1061,22 @@
                         </header>
 
                         <div class="gh-add-bar">
-                            <input type="text" id="gh-repo-add-input" class="ak-input" placeholder="owner/repository (e.g. SigmaHQ/sigma or mthcht/ThreatHunting-Keywords)" autocomplete="off" spellcheck="false" aria-label="Add GitHub repository">
+                            <input type="text" id="gh-repo-add-input" class="ak-input" placeholder="owner/repository (e.g. SigmaHQ/sigma or mthcht/ThreatHunting-Keywords)" autocomplete="off" spellcheck="false" aria-label="GitHub repository to add as a source">
                             <button type="button" class="ai-btn ai-btn-primary" id="gh-repo-add-btn">
-                                <span class="material-symbols-outlined" aria-hidden="true">add</span> Add Repo
+                                <span class="material-symbols-outlined" aria-hidden="true">add</span> Add Source
                             </button>
                         </div>
                         <div class="ak-inline-error" id="gh-add-error" hidden></div>
 
-                        <div class="gh-list-panel" id="gh-repo-list" aria-label="Configured GitHub repositories"></div>
+                        <div class="gh-list-panel" id="gh-repo-list" aria-label="GitHub intelligence sources"></div>
 
                         <div class="gh-bulk-wrap" id="gh-bulk-wrap" hidden>
-                            <label for="github-repos" class="gh-bulk-label">Raw repository list (one <code>owner/repository</code> per line)</label>
+                            <label for="github-repos" class="gh-bulk-label">All sources, one <code>owner/repository</code> per line</label>
                             <textarea id="github-repos" class="gh-textarea" placeholder="mthcht/ThreatHunting-Keywords&#10;mthcht/ThreatIntel-Reports&#10;alexander-hanel/APTnotes-md&#10;blackorbird/APT_REPORT&#10;ThreatLabz/ransomware_notes" rows="8"></textarea>
                         </div>
 
-                        <div class="gh-footer">
-                            <div class="gh-footer-left">
+                        <div class="ai-actions-footer">
+                            <div class="ai-footer-status">
                                 <span class="ai-state-chip neutral" id="gh-dirty-chip">
                                     <span class="material-symbols-outlined" aria-hidden="true">check_circle</span> Saved
                                 </span>
@@ -1210,10 +1085,15 @@
                                 </button>
                             </div>
                             <button type="button" class="ai-btn ai-btn-primary" id="btn-save-repos">
-                                <span class="material-symbols-outlined" aria-hidden="true">save</span> Save Repositories
+                                <span class="material-symbols-outlined" aria-hidden="true">save</span> Save Sources
                             </button>
                         </div>
                     </div>
+                </section>
+
+                <!-- Agentic AI Section: optional Hermes connection -->
+                <section id="settings-section-agentic-ai" class="settings-panel" data-settings-section-panel="agentic-ai">
+                    <div id="settings-agentic-ai-mount"></div>
                 </section>
 
                 <!-- Deployment Mode Section -->
@@ -1248,7 +1128,7 @@
                     <div class="hd-stats" id="yara-stats" role="status" aria-label="YARA index statistics"></div>
                 </header>
                 <div class="sigma-header-nav">
-                    <div class="sigma-nav-tabs">
+                    <div class="mantis-tabs sigma-nav-tabs">
                         <button type="button" class="sigma-nav-tab active" data-yara-tab="yara-explorer">
                             <span class="material-symbols-outlined" aria-hidden="true">checklist</span> <span>Rules Explorer</span>
                         </button>
@@ -1288,7 +1168,7 @@
                                     <summary class="sgm-icon-btn" title="More actions" aria-label="More actions"><span class="material-symbols-outlined" aria-hidden="true">more_vert</span></summary>
                                     <div class="hd-menu-items">
                                         <button type="button" id="yara-exp-download-valid"><span class="material-symbols-outlined" aria-hidden="true">folder_zip</span> Download valid rules (ZIP)</button>
-                                        <button type="button" id="yara-exp-delete-invalid" class="danger"><span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete invalid rules</button>
+                                        <button type="button" id="yara-exp-delete-invalid" data-admin-only class="danger"><span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete invalid rules</button>
                                     </div>
                                 </details>
                             </div>
@@ -1384,7 +1264,7 @@
                                         <button type="button" id="yara-wb-execute" class="sigma-btn-primary"><span class="material-symbols-outlined" aria-hidden="true">play_arrow</span> Run Test</button>
                                     </div>
                                 </div>
-                                <div id="yara-wb-det-tabs" class="hd-subtabs" style="display: none;">
+                                <div id="yara-wb-det-tabs" class="mantis-tabs hd-subtabs" style="display: none;">
                                     <button type="button" class="sigma-nav-tab active" data-dtab="det">Detections</button>
                                     <button type="button" class="sigma-nav-tab" data-dtab="miss">Undetected</button>
                                     <button type="button" class="sigma-nav-tab" data-dtab="strings">String Matches</button>
@@ -1427,14 +1307,14 @@
                         <p class="page-header-description">Search, inspect, manage, and convert community and custom Sigma detection rules.</p>
                     </div>
                     <div class="page-header-actions">
-                        <button type="button" class="sigma-btn-sync" id="sigma-btn-sync" title="Sync & pull latest upstream rules from GitHub">
+                        <button type="button" class="sigma-btn-sync" id="sigma-btn-sync" data-admin-only title="Sync & pull latest upstream rules from GitHub">
                             <span class="material-symbols-outlined" aria-hidden="true">sync</span> <span>Sync Repos</span>
                         </button>
                     </div>
                 </header>
                 <!-- Header Sub-Navigation Bar -->
                 <div class="sigma-header-nav">
-                    <div class="sigma-nav-tabs">
+                    <div class="mantis-tabs sigma-nav-tabs">
                         <button type="button" class="sigma-nav-tab active" data-tab="sigma-rules">
                             <span class="material-symbols-outlined" aria-hidden="true">checklist</span> <span>Rules Explorer</span>
                         </button>
@@ -1468,7 +1348,7 @@
                             <div class="sigma-filters-inputs-row">
                                 <div class="sigma-search-wrap">
                                     <span class="material-symbols-outlined" aria-hidden="true">search</span>
-                                    <input type="text" class="sigma-search-input" id="sigma-search-input" placeholder="Search title, description, tags, CVE, author, or filename...">
+                                    <input type="text" class="sigma-search-input" id="sigma-search-input" placeholder="Search title, description, tags, CVE, author, or filename..." aria-label="Search rules">
                                 </div>
                                 <select class="sigma-filter-select" id="sigma-filter-level">
                                     <option value="">All Severities</option>
@@ -1513,28 +1393,28 @@
                             <div class="sigma-stat-card blue">
                                 <div class="info">
                                     <h4>Total Indexed Rules</h4>
-                                    <div class="number" id="sigma-stat-total-rules">0</div>
+                                    <div class="number" id="sigma-stat-total-rules">&hellip;</div>
                                 </div>
                                 <div class="stat-icon"><span class="material-symbols-outlined" aria-hidden="true">shield</span></div>
                             </div>
                             <div class="sigma-stat-card green">
                                 <div class="info">
                                     <h4>Curated Repositories</h4>
-                                    <div class="number" id="sigma-stat-total-repos">0</div>
+                                    <div class="number" id="sigma-stat-total-repos">&hellip;</div>
                                 </div>
                                 <div class="stat-icon"><span class="material-symbols-outlined" aria-hidden="true">database</span></div>
                             </div>
                             <div class="sigma-stat-card amber">
                                 <div class="info">
                                     <h4>Active MITRE Tactics</h4>
-                                    <div class="number" id="sigma-stat-total-tactics">0</div>
+                                    <div class="number" id="sigma-stat-total-tactics">&hellip;</div>
                                 </div>
                                 <div class="stat-icon"><span class="material-symbols-outlined" aria-hidden="true">track_changes</span></div>
                             </div>
                             <div class="sigma-stat-card rose">
                                 <div class="info">
                                     <h4>Emerging Threat Rules</h4>
-                                    <div class="number" id="sigma-stat-emerging-count">0</div>
+                                    <div class="number" id="sigma-stat-emerging-count">&hellip;</div>
                                 </div>
                                 <div class="stat-icon"><span class="material-symbols-outlined" aria-hidden="true">local_fire_department</span></div>
                             </div>
@@ -1590,22 +1470,22 @@
 
                         <div class="sigma-emerging-nav" id="sigma-emerging-nav">
                             <button type="button" class="sigma-emerging-btn active" data-cat="all">
-                                <span class="material-symbols-outlined" aria-hidden="true">language</span> All Emerging <span class="sigma-emerging-count">0</span>
+                                <span class="material-symbols-outlined" aria-hidden="true">language</span> All Emerging <span class="sigma-emerging-count">&hellip;</span>
                             </button>
                             <button type="button" class="sigma-emerging-btn" data-cat="cve">
-                                <span class="material-symbols-outlined" aria-hidden="true">bug_report</span> CVE & Exploits <span class="sigma-emerging-count">0</span>
+                                <span class="material-symbols-outlined" aria-hidden="true">bug_report</span> CVE & Exploits <span class="sigma-emerging-count">&hellip;</span>
                             </button>
                             <button type="button" class="sigma-emerging-btn" data-cat="ransomware">
-                                <span class="material-symbols-outlined" aria-hidden="true">dangerous</span> Ransomware <span class="sigma-emerging-count">0</span>
+                                <span class="material-symbols-outlined" aria-hidden="true">dangerous</span> Ransomware <span class="sigma-emerging-count">&hellip;</span>
                             </button>
                             <button type="button" class="sigma-emerging-btn" data-cat="apt">
-                                <span class="material-symbols-outlined" aria-hidden="true">groups</span> APT Groups <span class="sigma-emerging-count">0</span>
+                                <span class="material-symbols-outlined" aria-hidden="true">groups</span> APT Groups <span class="sigma-emerging-count">&hellip;</span>
                             </button>
                             <button type="button" class="sigma-emerging-btn" data-cat="lolbas">
-                                <span class="material-symbols-outlined" aria-hidden="true">build</span> LOLBAS <span class="sigma-emerging-count">0</span>
+                                <span class="material-symbols-outlined" aria-hidden="true">build</span> LOLBAS <span class="sigma-emerging-count">&hellip;</span>
                             </button>
                             <div style="margin-left: auto; min-width: 260px;">
-                                <input type="text" class="sigma-search-input" id="sigma-emerging-search" placeholder="Filter emerging threats...">
+                                <input type="text" class="sigma-search-input" id="sigma-emerging-search" placeholder="Filter emerging threats..." aria-label="Filter emerging threats">
                             </div>
                         </div>
 
@@ -1618,13 +1498,13 @@
                         <div class="sigma-panel sgm-panel">
                             <div class="sigma-panel-header sgm-head">
                                 <h3><span class="material-symbols-outlined" style="color:#FFCC00;" aria-hidden="true">account_tree</span> Rule Sources</h3>
-                                <button type="button" class="sigma-btn-sync" id="sgm-btn-sync-all"><span class="material-symbols-outlined" aria-hidden="true">sync</span> <span>Sync All</span></button>
+                                <button type="button" class="sigma-btn-sync" id="sgm-btn-sync-all" data-admin-only><span class="material-symbols-outlined" aria-hidden="true">sync</span> <span>Sync All</span></button>
                             </div>
-                            <form class="sgm-add-form" id="sgm-source-form" autocomplete="off">
-                                <input type="text" id="sgm-src-url" placeholder="https://github.com/owner/repo  (or .../tree/branch/path)" required>
-                                <input type="text" id="sgm-src-name" placeholder="Display name (optional)">
-                                <input type="text" id="sgm-src-branch" placeholder="Branch (default: main)">
-                                <input type="text" id="sgm-src-subpath" placeholder="Rules sub-folder (optional)">
+                            <form class="sgm-add-form" id="sgm-source-form" data-admin-only autocomplete="off">
+                                <input type="text" id="sgm-src-url" placeholder="https://github.com/owner/repo  (or .../tree/branch/path)" aria-label="Repository address" required>
+                                <input type="text" id="sgm-src-name" placeholder="Display name (optional)" aria-label="Display name (optional)">
+                                <input type="text" id="sgm-src-branch" placeholder="Branch (default: main)" aria-label="Branch (default: main)">
+                                <input type="text" id="sgm-src-subpath" placeholder="Rules sub-folder (optional)" aria-label="Rules sub-folder (optional)">
                                 <button type="submit" class="sigma-btn-sync" id="sgm-src-add"><span class="material-symbols-outlined" aria-hidden="true">add</span> <span>Add Source</span></button>
                             </form>
                             <div class="sgm-msg" id="sgm-src-msg"></div>
@@ -1637,8 +1517,8 @@
                                 <button type="button" class="sigma-btn-sync" id="sgm-btn-new-rule"><span class="material-symbols-outlined" aria-hidden="true">add</span> <span>New Rule</span></button>
                             </div>
                             <div class="sgm-add-form sgm-filter-row">
-                                <select id="sgm-rule-repo" class="sigma-filter-select"></select>
-                                <input type="text" id="sgm-rule-search" placeholder="Search rules by title, tag, filename...">
+                                <select id="sgm-rule-repo" class="sigma-filter-select" aria-label="Repository"></select>
+                                <input type="text" id="sgm-rule-search" placeholder="Search rules by title, tag, filename..." aria-label="Search rules in this repository">
                             </div>
                             <div class="sgm-list" id="sgm-rules-list"></div>
                             <div class="sgm-pager" id="sgm-rules-pager"></div>
@@ -1658,7 +1538,7 @@
                         <!-- Top Conversion Control Bar -->
                         <div class="sigma-convert-header-bar">
                             <!-- Conversion Modes -->
-                            <div class="sigma-convert-modes" id="sigma-convert-mode-selector">
+                            <div class="mantis-tabs sigma-convert-modes" role="group" aria-label="Conversion type" id="sigma-convert-mode-selector">
                                 <button type="button" class="sigma-mode-btn active" data-mode="standard">
                                     <span class="material-symbols-outlined" aria-hidden="true">bolt</span> Standard (pySigma)
                                 </button>
@@ -1672,7 +1552,7 @@
 
                             <!-- Primary Action Buttons -->
                             <div class="sigma-convert-actions">
-                                <button type="button" class="sigma-btn-warning" id="sigma-btn-repair-with-ai" style="display: none;">
+                                <button type="button" class="sigma-btn-secondary" id="sigma-btn-repair-with-ai" style="display: none;">
                                     <span class="material-symbols-outlined" aria-hidden="true">build</span> Switch to Repair
                                 </button>
                                 <button type="button" class="sigma-btn-primary" id="sigma-btn-run-convert">
@@ -1704,7 +1584,7 @@
                                 <div class="sigma-ai-setting-group">
                                     <label for="sigma-convert-ai-model"><span class="material-symbols-outlined" aria-hidden="true">memory</span> Model</label>
                                     <div class="sigma-ai-input-wrap">
-                                        <input type="text" class="sigma-input-text" id="sigma-convert-ai-model" placeholder="Model (default)" />
+                                        <input type="text" class="hd-input" id="sigma-convert-ai-model" placeholder="Model (default)" />
                                     </div>
                                 </div>
                             </div>
@@ -1724,7 +1604,7 @@
                                         </select>
                                     </div>
                                 </div>
-                                <textarea class="sigma-editor-area dark-scroll" id="sigma-convert-input" placeholder="Paste or type a Sigma rule YAML here..."></textarea>
+                                <textarea class="sigma-editor-area dark-scroll" id="sigma-convert-input" placeholder="Paste or type a Sigma rule YAML here..." aria-label="Sigma rule YAML"></textarea>
                             </div>
 
                             <!-- Right: Target Query Output -->
@@ -1747,7 +1627,7 @@
                                     </div>
                                 </div>
                                 <!-- Target Tabs -->
-                                <div class="sigma-targets-tabs" id="sigma-convert-target-tabs">
+                                <div class="mantis-tabs sigma-targets-tabs" role="group" aria-label="Target platform" id="sigma-convert-target-tabs">
                                     <button type="button" class="sigma-target-tab-btn active" data-target="splunk">Splunk SPL</button>
                                     <button type="button" class="sigma-target-tab-btn" data-target="sentinel">Sentinel KQL</button>
                                     <button type="button" class="sigma-target-tab-btn" data-target="defender">Defender XDR</button>
@@ -1801,14 +1681,14 @@
             <!-- 2-COLUMN WORKSTATION MODAL                                    -->
             <!-- ============================================================= -->
             <div id="sigma-rule-modal-overlay">
-                <div class="sigma-modal-box">
+                <div class="sigma-modal-box" role="dialog" aria-modal="true" aria-labelledby="sigma-modal-title">
                     <div class="sigma-modal-topbar">
                         <div class="sigma-modal-topbar-left">
                             <span class="material-symbols-outlined" style="color: #FFCC00;" aria-hidden="true">layers</span>
                             <h3 id="sigma-modal-title">Rule Specification & Code</h3>
                         </div>
                         <div class="sigma-modal-actions">
-                            <div class="sigma-toggle-switch" id="sigma-modal-mode-toggle" role="radiogroup" aria-label="Modal Mode">
+                            <div class="mantis-tabs sigma-toggle-switch" id="sigma-modal-mode-toggle" role="radiogroup" aria-label="View or edit">
                                 <button type="button" class="sigma-toggle-btn active" id="sigma-btn-modal-view" role="radio" aria-checked="true">
                                     <span class="material-symbols-outlined" aria-hidden="true">visibility</span> <span>View</span>
                                 </button>
@@ -1816,7 +1696,7 @@
                                     <span class="material-symbols-outlined" aria-hidden="true">edit_square</span> <span>Edit Rule</span>
                                 </button>
                             </div>
-                            <button type="button" class="sigma-btn-close-modal" id="sigma-btn-modal-close" title="Close rule viewer">
+                            <button type="button" class="sigma-btn-close-modal" id="sigma-btn-modal-close" title="Close" aria-label="Close rule details">
                                 <span class="material-symbols-outlined" aria-hidden="true">close</span>
                             </button>
                         </div>
@@ -1840,7 +1720,7 @@
                             </div>
                             <div class="sigma-modal-code-stack">
                                 <pre id="sigma-modal-code-view" class="sigma-modal-code-pre dark-scroll"><code id="sigma-modal-code-hl" class="hljs language-yaml"></code></pre>
-                                <textarea class="sigma-code-editor dark-scroll" id="sigma-modal-code" style="display:none;" spellcheck="false"></textarea>
+                                <textarea class="sigma-code-editor dark-scroll" id="sigma-modal-code" aria-label="Sigma rule source" style="display:none;" spellcheck="false"></textarea>
                             </div>
                             <p id="sigma-modal-msg" class="hd-alert error" role="alert" hidden></p>
                         </div>
@@ -1848,7 +1728,7 @@
 
                     <div class="sigma-modal-footer">
                         <div>
-                            <button type="button" class="sigma-btn-danger" id="sigma-btn-modal-delete">
+                            <button type="button" class="sigma-btn-danger" id="sigma-btn-modal-delete" data-admin-only>
                                 <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Rule
                             </button>
                         </div>
@@ -1872,11 +1752,12 @@
             <div id="cti-pane" data-ai-source="cti_articles" class="hd-page dark-scroll" style="display: none;">
                 <header class="page-header"><div class="page-header-main"><div class="page-header-title-row"><span class="material-symbols-outlined page-header-icon" aria-hidden="true">article</span><h1 class="page-header-title">CTI Articles</h1></div>
                     <p class="page-header-description">A library of threat intelligence research collected from your sources.</p></div>
-                    <div class="page-header-actions"><button type="button" id="ca-sync" class="sigma-btn-secondary hd-tool" data-ca="sync"><span class="material-symbols-outlined" aria-hidden="true">refresh</span> Collect Articles</button></div></header>
-                <div class="sigma-header-nav"><div class="sigma-nav-tabs">
+                    <div class="page-header-actions"><button type="button" id="ca-sync" data-admin-only class="sigma-btn-secondary hd-tool" data-ca="sync"><span class="material-symbols-outlined" aria-hidden="true">refresh</span> Collect Articles</button><button type="button" id="kr-refresh" class="sigma-btn-secondary hd-tool" hidden><span class="material-symbols-outlined" aria-hidden="true">refresh</span> Refresh Reports</button></div></header>
+                <div class="sigma-header-nav"><div class="mantis-tabs sigma-nav-tabs">
                     <button type="button" class="sigma-nav-tab active" data-ctiview="articles"><span class="material-symbols-outlined" aria-hidden="true">article</span> <span>Articles</span></button>
                     <button type="button" class="sigma-nav-tab" data-ctiview="malware"><span class="material-symbols-outlined" aria-hidden="true">bug_report</span> <span>Malware.news</span></button>
                     <button type="button" class="sigma-nav-tab" id="cti-ktip-tab" data-ctiview="ktip" hidden><span class="material-symbols-outlined" aria-hidden="true">description</span> <span>Kaspersky TIP Reports</span></button>
+                    <button type="button" class="sigma-nav-tab" id="cti-enterprise-tab" data-ctiview="enterprise" hidden><span class="material-symbols-outlined" aria-hidden="true">shield</span> <span>Enterprise Reports</span></button>
                     <button type="button" class="sigma-nav-tab" data-ctiview="sources"><span class="material-symbols-outlined" aria-hidden="true">rss_feed</span> <span>Sources</span></button>
                 </div></div>
                 <div class="sigma-content-area">
@@ -1887,11 +1768,13 @@
                             <div id="ca-sources"></div>
                             <select id="ca-category" class="sigma-filter-select" aria-label="Category"><option value="">All categories</option></select>
                             <select id="ca-range" class="sigma-filter-select" aria-label="Period"><option value="0">All time</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select>
+                            <div class="hd-checks" role="group" aria-label="Limit articles">
                             <label class="hd-check"><input type="checkbox" id="ca-has-iocs"> Has IOCs</label>
                             <label class="hd-check"><input type="checkbox" id="ca-has-cves"> Has CVEs</label>
                             <label class="hd-check"><input type="checkbox" id="ca-has-attack"> Has ATT&amp;CK</label>
                             <label class="hd-check"><input type="checkbox" id="ca-saved"> Saved only</label>
                             <label class="hd-check"><input type="checkbox" id="ca-other"> Include other topics</label>
+                            </div>
                         </div>
                         <p id="ca-health" class="hd-muted" role="status"></p>
                         <p id="ca-count" class="hd-muted" role="status"></p>
@@ -1901,17 +1784,34 @@
                     <div id="ca-view-sources" hidden>
                         <section class="dc-panel"><h4>Articles per day, last 30 days</h4><div class="dc-chart dc-short" id="ca-chart"></div></section>
                         <div class="tgm-toolbar"><div class="sigma-search-wrap"><span class="material-symbols-outlined" aria-hidden="true">search</span><input type="text" id="ca-source-search" class="sigma-search-input" placeholder="Search sources" aria-label="Search sources"></div>
-                            <button type="button" class="sigma-btn-primary hd-tool" data-ca="add"><span class="material-symbols-outlined" aria-hidden="true">add</span> Add Source</button></div>
+                            <button type="button" class="sigma-btn-primary hd-tool" data-ca="add" data-admin-only><span class="material-symbols-outlined" aria-hidden="true">add</span> Add Source</button></div>
                         <div id="ca-source-table"></div>
                         <div id="ca-source-pager" class="sigma-pagination-bar tgm-pager" style="display: none;"><span class="sigma-pagination-info"></span><div class="sigma-pagination-controls"></div></div>
                         <datalist id="ca-category-list"></datalist>
                     </div>
-                    <section id="ktip-report-search" class="ktip-report-panel " aria-labelledby="cti-ktip-tab" hidden>
-                        <form id="ktip-report-form">
-                            <label class="cti-search"><span class="material-symbols-outlined" aria-hidden="true">search</span><input name="query" type="search" placeholder="Actor, malware, CVE, or indicator" aria-label="Search Kaspersky TIP reports" required maxlength="500"></label>
-                            <button class="btn-secondary" type="submit" disabled>Search reports</button>
+                    <section id="enterprise-reports" aria-labelledby="cti-enterprise-tab" data-ai-withheld hidden>
+                        <form id="er-form" class="tgm-toolbar">
+                            <select id="er-provider" class="sigma-filter-select" aria-label="Provider"></select>
+                            <div class="sigma-search-wrap"><span class="material-symbols-outlined" aria-hidden="true">search</span><input type="search" id="er-search" class="sigma-search-input" placeholder="Search reports at the provider, or leave empty for the newest" aria-label="Search enterprise reports" maxlength="200" autocomplete="off"></div>
+                            <button type="submit" id="er-submit" class="sigma-btn-primary hd-tool">Search</button>
                         </form>
-                        <div id="ktip-report-results" data-ai-withheld class="ktip-report-results" data-ktip-report-output></div>
+                        <p id="er-note" class="hd-muted"></p>
+                        <p id="er-count" class="hd-muted" role="status"></p>
+                        <div id="er-list" class="ca-list"></div>
+                    </section>
+                    <section id="ktip-report-search" aria-labelledby="cti-ktip-tab" data-ai-withheld hidden>
+                        <form id="kr-form" class="tgm-toolbar">
+                            <div class="sigma-search-wrap"><span class="material-symbols-outlined" aria-hidden="true">search</span><input type="search" id="kr-search" class="sigma-search-input" placeholder="Filter by title, actor, malware, CVE or tag" aria-label="Filter Kaspersky TIP reports" maxlength="500" autocomplete="off"></div>
+                            <button type="submit" id="kr-fulltext" class="sigma-btn-secondary hd-tool" title="Search inside the text of all reports at Kaspersky. Each search is one request.">Search full text</button>
+                            <select id="kr-group" class="sigma-filter-select" aria-label="Report group"><option value="">All groups</option><option value="apt">APT</option><option value="fin">Crimeware</option><option value="ics">Industrial</option></select>
+                            <select id="kr-type" class="sigma-filter-select" aria-label="Report type"><option value="">All report types</option></select>
+                            <select id="kr-range" class="sigma-filter-select" aria-label="Period"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option><option value="custom">Custom period</option></select>
+                            <span id="kr-dates" class="kr-dates" hidden><input type="date" id="kr-start" class="hd-input" aria-label="First day"><span aria-hidden="true">to</span><input type="date" id="kr-end" class="hd-input" aria-label="Last day"><button type="button" id="kr-apply" class="sigma-btn-secondary hd-tool">Apply</button></span>
+                        </form>
+                        <p id="kr-note" class="hd-muted" role="status"></p>
+                        <p id="kr-count" class="hd-muted" role="status"></p>
+                        <div id="kr-list" class="ca-list"></div>
+                        <div id="kr-pager" class="sigma-pagination-bar tgm-pager" style="display: none;"><span class="sigma-pagination-info"></span><div class="sigma-pagination-controls"></div></div>
                     </section>
                 </div>
             </div>
@@ -1940,7 +1840,7 @@
 
                             <div id="tg-monitor-content" hidden>
                                 <div class="sigma-header-nav">
-                                    <div class="sigma-nav-tabs">
+                                    <div class="mantis-tabs sigma-nav-tabs">
                                         <button type="button" class="sigma-nav-tab active" data-tgtab="live-feed"><span class="material-symbols-outlined" aria-hidden="true">rss_feed</span> <span>Live Feed</span></button>
                                         <button type="button" class="sigma-nav-tab" data-tgtab="channels"><span class="material-symbols-outlined" aria-hidden="true">checklist</span> <span>Channels</span></button>
                                         <button type="button" class="sigma-nav-tab" data-tgtab="targets"><span class="material-symbols-outlined" aria-hidden="true">track_changes</span> <span>Targets</span></button>
@@ -1960,7 +1860,7 @@
                                             <select id="tg-feed-cat-filter" class="sigma-filter-select" aria-label="Channel category"><option value="">All Categories</option></select>
                                             <label class="hd-check"><input type="checkbox" id="tg-feed-targets"> Target matches only</label>
                                             <button type="button" id="tg-feed-refresh" class="sigma-btn-secondary hd-tool"><span class="material-symbols-outlined" aria-hidden="true">refresh</span> Refresh Feed</button>
-                                            <div class="sigma-nav-tabs tgm-views" role="group" aria-label="Feed layout">
+                                            <div class="mantis-tabs sigma-nav-tabs tgm-views" role="group" aria-label="Feed layout">
                                                 <button type="button" id="tg-feed-view-card" class="sigma-nav-tab active"><span class="material-symbols-outlined" aria-hidden="true">grid_view</span> <span>Cards</span></button>
                                                 <button type="button" id="tg-feed-view-list" class="sigma-nav-tab"><span class="material-symbols-outlined" aria-hidden="true">format_list_bulleted</span> <span>List</span></button>
                                             </div>
@@ -1971,7 +1871,7 @@
 
                                     <!-- CHANNELS -->
                                     <div id="tg-subtab-channels" class="sigma-view">
-                                        <form id="tg-add-chan-form" class="tgm-toolbar">
+                                        <form id="tg-add-chan-form" data-admin-only class="tgm-toolbar">
                                             <input type="text" id="tg-add-chan-input" class="hd-input" placeholder="@channel_name or invite link" aria-label="Channel username or invite link">
                                             <select id="tg-add-chan-cat" class="sigma-filter-select" aria-label="Category for the new channel"></select>
                                             <button type="submit" id="tg-add-chan-btn" class="sigma-btn-primary hd-tool"><span class="material-symbols-outlined" aria-hidden="true">add</span> Add Channel</button>
@@ -1981,7 +1881,7 @@
 
                                     <!-- TARGETS -->
                                     <div id="tg-subtab-targets" class="sigma-view">
-                                        <form id="tg-target-form" class="tgm-toolbar">
+                                        <form id="tg-target-form" data-admin-only class="tgm-toolbar">
                                             <input type="text" id="tg-target-val" class="hd-input" placeholder="Domain or keyword to watch, e.g. company.com" aria-label="Target value">
                                             <select id="tg-target-type" class="sigma-filter-select" aria-label="Target type">
                                                 <option value="domain">Domain (company.com)</option>
@@ -2009,13 +1909,13 @@
                     <!-- Telegram Auth Settings View -->
                     <div id="tg-auth-settings-view" class="tg-auth-page" style="display: none;">
                         <div id="tg-auth-container" class="tg-auth-workbench">
-                            <header class="st-header">
-                                <div class="st-header-title">
-                                    <span class="material-symbols-outlined page-header-icon" data-nav-icon-settings="tg-auth-settings" aria-hidden="true">verified_user</span>
-                                    <div>
-                                        <h3>Telegram Authentication</h3>
-                                        <p>Manage your MTProto account session used for Telegram channel monitoring and message dumps.</p>
+                            <header class="page-header">
+                                <div class="page-header-main">
+                                    <div class="page-header-title-row">
+                                        <span class="material-symbols-outlined page-header-icon" data-nav-icon-settings="tg-auth-settings" aria-hidden="true">verified_user</span>
+                                        <h1 class="page-header-title">Telegram Auth Settings</h1>
                                     </div>
+                                    <p class="page-header-description">Manage the Telegram account session used for channel monitoring and message dumps.</p>
                                 </div>
                             </header>
 
@@ -2172,7 +2072,6 @@
                             <details class="tg-help-details" id="tg-auth-help">
                                 <summary class="tg-help-summary">
                                     <span>How to obtain Telegram API credentials</span>
-                                    <span class="material-symbols-outlined tg-help-caret" aria-hidden="true">keyboard_arrow_down</span>
                                 </summary>
                                 <div class="tg-help-body">
                                     <p>Sign in at <a href="https://my.telegram.org" target="_blank" rel="noopener noreferrer">my.telegram.org</a>, open <strong>API development tools</strong>, and create an application to obtain your <code>API ID</code> and <code>API Hash</code>. Credentials and the generated MTProto session string are stored locally on the MANTIS host.</p>
@@ -2183,7 +2082,7 @@
 
 
 
-                    <div id="tg-toolkit-tabs" class="tg-toolkit-tabs" role="tablist" aria-label="Telegram Toolkit sections" style="display: none;">
+                    <div id="tg-toolkit-tabs" class="mantis-tabs tg-toolkit-tabs" role="tablist" aria-label="Telegram Toolkit sections" style="display: none;">
                         <button type="button" role="tab" class="tg-toolkit-tab active" id="tg-tab-dump" data-tg-toolkit-tab="tg-invest" aria-selected="true" aria-controls="tg-invest-view">
                             <span class="material-symbols-outlined" aria-hidden="true">drafts</span>
                             <span>Dump Messages</span>
@@ -2479,13 +2378,13 @@
                             <span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="breach-watcher" aria-hidden="true">admin_panel_settings</span>
                             <h1 class="page-header-title">Breach Monitoring</h1>
                         </div>
-                        <p class="page-header-description">Follow public breach reports and check whether a value appears in known breach data.</p>
+                        <p class="page-header-description">Follow public breach reports and check whether a domain of your organization is listed in known breaches.</p>
                     </div>
                 </header>
-                <div class="sigma-header-nav"><div class="sigma-nav-tabs">
+                <div class="sigma-header-nav"><div class="mantis-tabs sigma-nav-tabs">
                     <button type="button" class="sigma-nav-tab active" data-bw-tab="live-feed"><span class="material-symbols-outlined" aria-hidden="true">rss_feed</span> <span>Live Breach Feed</span></button>
                     <button type="button" class="sigma-nav-tab" data-bw-tab="hibp-catalog"><span class="material-symbols-outlined" aria-hidden="true">database</span> <span>HaveIBeenPwned Catalog</span></button>
-                    <button type="button" class="sigma-nav-tab" data-bw-tab="leak-lookup"><span class="material-symbols-outlined" aria-hidden="true">search</span> <span>Leak-Lookup Search</span></button>
+                    <button type="button" class="sigma-nav-tab" data-bw-tab="leak-lookup"><span class="material-symbols-outlined" aria-hidden="true">search</span> <span>Leak-Lookup</span></button>
                 </div></div>
                 <div class="sigma-content-area">
                     <div id="bw-subtab-live-feed" class="sigma-view active">
@@ -2501,7 +2400,7 @@
                             <select id="bw-feed-source-filter" class="sigma-filter-select" aria-label="Source"><option value="">All sources</option></select>
                             <button type="button" id="bw-feed-reset" class="sigma-btn-secondary hd-tool">Reset</button>
                             <button type="button" id="bw-refresh-btn" class="sigma-btn-secondary hd-tool"><span class="material-symbols-outlined" aria-hidden="true">refresh</span> Refresh Feed</button>
-                            <div class="sigma-nav-tabs tgm-views" role="group" aria-label="Feed layout">
+                            <div class="mantis-tabs sigma-nav-tabs tgm-views" role="group" aria-label="Feed layout">
                                 <button type="button" class="sigma-nav-tab active" data-bw-view="cards"><span class="material-symbols-outlined" aria-hidden="true">grid_view</span> <span>Cards</span></button>
                                 <button type="button" class="sigma-nav-tab" data-bw-view="list"><span class="material-symbols-outlined" aria-hidden="true">format_list_bulleted</span> <span>List</span></button>
                             </div>
@@ -2524,10 +2423,9 @@
                         <div id="bw-hibp-pagination" class="sigma-pagination-bar tgm-pager" style="display: none;"><span class="sigma-pagination-info"></span><div class="sigma-pagination-controls"></div></div>
                     </div>
                     <div id="bw-subtab-leak-lookup" class="sigma-view">
-                        <p class="hd-muted">Check whether a value you are authorized to assess is listed in Leak-Lookup. <span id="bw-ll-access"></span></p>
-                        <form id="bw-ll-form" class="tgm-toolbar">
-                            <select id="bw-ll-type" class="sigma-filter-select" aria-label="Value type"><option value="domain">Domain</option><option value="email_address">Email Address</option><option value="username">Username</option><option value="ipaddress">IP Address</option></select>
-                            <input type="text" id="bw-ll-query" class="hd-input" placeholder="Value to check, e.g. company.com" aria-label="Value to check" autocomplete="off" spellcheck="false">
+                        <p class="hd-muted">Check whether a domain of your organization is listed in Leak-Lookup. <span id="bw-ll-access"></span></p>
+                        <form id="bw-ll-form" class="tgm-toolbar" hidden>
+                            <select id="bw-ll-domain" class="sigma-filter-select" aria-label="Domain to check"></select>
                             <button type="submit" id="bw-ll-search-btn" class="sigma-btn-primary hd-tool"><span class="material-symbols-outlined" aria-hidden="true">search</span> Check</button>
                         </form>
                         <div id="bw-ll-results"></div>
@@ -2549,17 +2447,18 @@
         <div class="galaxy-modal exposure-modal" role="dialog" aria-modal="true" aria-labelledby="exposure-modal-title">
             <header class="galaxy-modal-header">
                 <div class="galaxy-modal-heading">
-                    <span class="galaxy-modal-eyebrow">C2 &amp; ATTACK TOOL EXPOSURE</span>
                     <h2 id="exposure-modal-title">Evidence</h2>
                     <span id="exposure-modal-subtitle"></span>
                 </div>
                 <div class="exposure-modal-actions">
-                    <button id="exposure-copy-all" type="button" aria-label="Copy all host leads" disabled><span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Copy all</button>
-                    <button id="exposure-modal-close" class="galaxy-modal-close" type="button" aria-label="Close evidence"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>
+                    <button id="exposure-copy-all" class="sigma-btn-secondary hd-small" type="button" hidden></button>
+                    <button id="exposure-modal-close" class="galaxy-modal-close" type="button" aria-label="Close details"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>
                 </div>
             </header>
+            <div id="exposure-drawer-tabs" class="mantis-tabs exposure-drawer-tabs" role="tablist" aria-label="Tool detail sections"></div>
+            <div id="exposure-check" class="exposure-check" hidden></div>
             <div id="exposure-modal-body" class="galaxy-modal-body dark-scroll"></div>
-            <footer class="exposure-modal-footer"><span id="exposure-modal-count"></span><span id="exposure-modal-feedback" role="status" aria-live="polite"></span></footer>
+            <p id="exposure-modal-feedback" class="exposure-feedback" role="status" aria-live="polite"></p>
         </div>
     </div>
 
@@ -2573,7 +2472,7 @@
                     <span id="yara-rule-modal-origin" class="sigma-badge status"></span>
                 </div>
                 <div class="sigma-modal-actions">
-                    <div class="sigma-toggle-switch" role="group" aria-label="View or edit">
+                    <div class="mantis-tabs sigma-toggle-switch" role="group" aria-label="View or edit">
                         <button type="button" class="sigma-toggle-btn active" id="yara-rule-modal-tab-view"><span class="material-symbols-outlined" aria-hidden="true">visibility</span> <span>View</span></button>
                         <button type="button" class="sigma-toggle-btn" id="yara-rule-modal-tab-edit"><span class="material-symbols-outlined" aria-hidden="true">edit_square</span> <span>Edit Rule</span></button>
                     </div>
@@ -2609,7 +2508,7 @@
                 </div>
             </div>
             <div class="sigma-modal-footer">
-                <button type="button" id="yara-rule-modal-delete" class="sigma-btn-danger"><span class="material-symbols-outlined" aria-hidden="true">delete</span> <span>Delete Rule</span></button>
+                <button type="button" id="yara-rule-modal-delete" data-admin-only class="sigma-btn-danger"><span class="material-symbols-outlined" aria-hidden="true">delete</span> <span>Delete Rule</span></button>
                 <div class="hd-pane-actions" style="margin-left: auto;">
                     <button type="button" id="yara-rule-modal-case" class="sigma-btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">add</span> Add to Case</button>
                     <button type="button" id="yara-rule-modal-download" class="sigma-btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">download</span> Download Rule</button>
@@ -2626,109 +2525,114 @@
 
 
 
-    <script src="startup-loader.js"></script>
-    <script src="top-nav.js?v=54"></script>
-    <script src="app-utils.js?v=15"></script>
-    <script src="case-tools.js?v=3"></script>
-    <script src="case-report.js?v=1"></script>
-    <script src="ti-cases.js?v=9"></script>
-    <script src="api-keys-ui.js?v=17"></script>
-    <script src="enterprise-settings.js?v=1"></script>
-    <script src="ioc-search.js?v=18"></script>
-    <script src="ioc-history.js?v=3"></script>
-    <script src="ioc-virustotal.js?v=9"></script>
-    <script src="ioc-enterprise.js?v=2"></script>
+    <script src="startup-loader.js?v=4"></script>
+    <script src="top-nav.js?v=60"></script>
+    <script src="app-utils.js?v=19"></script>
+    <script src="shared-controls.js?v=1"></script>
+    <script src="case-tools.js?v=5"></script>
+    <script src="case-report.js?v=2"></script>
+    <script src="agentic-analysis.js?v=3"></script>
+    <script src="ti-cases.js?v=16"></script>
+    <script src="api-keys-ui.js?v=20"></script>
+    <script src="enterprise-settings.js?v=3"></script>
+    <script src="agentic-settings.js?v=4"></script>
+    <script src="ioc-search.js?v=21"></script>
+    <script src="ioc-history.js?v=5"></script>
+    <script src="home.js?v=1"></script>
+    <script src="ioc-virustotal.js?v=10"></script>
+    <script src="ioc-enterprise.js?v=4"></script>
+    <script src="enterprise-intel.js?v=1"></script>
     <script src="ioc-threatfox.js?v=2"></script>
     <script src="ioc-feeds.js?v=2"></script>
     <script src="ioc-otx.js?v=3"></script>
-    <script src="ioc-pulsedive.js?v=4"></script>
+    <script src="ioc-pulsedive.js?v=6"></script>
     <script src="ioc-threatbook.js?v=3"></script>
-    <script src="ioc-abuseipdb.js?v=4"></script>
+    <script src="ioc-abuseipdb.js?v=6"></script>
     <script src="ioc-network-context.js?v=3"></script>
-    <script src="ioc-malwarebazaar.js?v=2"></script>
+    <script src="ioc-malwarebazaar.js?v=3"></script>
     <script src="ioc-malshare.js?v=3"></script>
-    <script src="ioc-sandbox.js?v=3"></script>
+    <script src="ioc-sandbox.js?v=5"></script>
     <script src="ioc-yaraify.js?v=3"></script>
-    <script src="ioc-ktip.js?v=11"></script>
+    <script src="ioc-ktip.js?v=14"></script>
     <script src="ioc-malwarenews.js?v=2"></script>
     <script src="ioc-github.js?v=1"></script>
-    <script src="ioc-shodan.js?v=1"></script>
-    <script src="ioc-observations.js?v=5"></script>
+    <script src="ioc-shodan.js?v=2"></script>
+    <script src="ioc-observations.js?v=6"></script>
     <script src="ioc-fofa.js?v=1"></script>
     <script src="ioc-zoomeye.js?v=1"></script>
     <script src="ioc-netlas.js?v=1"></script>
-    <script src="ioc-leakix.js?v=2"></script>
-    <script src="ioc-silentpush.js?v=2"></script>
-    <script src="ioc-validin.js?v=2"></script>
-    <script src="ioc-censys.js?v=1"></script>
-    <script src="ioc-dnsdumpster.js?v=1"></script>
+    <script src="ioc-leakix.js?v=3"></script>
+    <script src="ioc-silentpush.js?v=4"></script>
+    <script src="ioc-validin.js?v=3"></script>
+    <script src="ioc-censys.js?v=2"></script>
+    <script src="ioc-dnsdumpster.js?v=2"></script>
     <script src="ioc-driftnet.js?v=2"></script>
-    <script src="ioc-etugen.js?v=2"></script>
-    <script src="ioc-urlscan.js?v=1"></script>
+    <script src="ioc-etugen.js?v=3"></script>
+    <script src="ioc-urlscan.js?v=2"></script>
     <script src="ioc-captures.js?v=1"></script>
     <script src="ioc-internet-archive.js?v=1"></script>
     <script src="ioc-commoncrawl.js?v=1"></script>
     <script src="ioc-urlhaus.js?v=1"></script>
-    <script src="ioc-phishstats.js?v=1"></script>
+    <script src="ioc-phishstats.js?v=2"></script>
     <script src="ioc-openphish.js?v=1"></script>
     <script src="ioc-orkl.js?v=1"></script>
     <script src="ioc-threatcluster.js?v=2"></script>
-    <script src="ioc-claims.js?v=1"></script>
+    <script src="ioc-claims.js?v=2"></script>
     <script src="ioc-ransomlook.js?v=1"></script>
     <script src="ioc-ransomwarelive.js?v=1"></script>
     <script src="ioc-twitter.js?v=2"></script>
-    <script src="ioc-tweetfeed.js?v=1"></script>
+    <script src="ioc-tweetfeed.js?v=2"></script>
     <script src="ioc-misp.js?v=2"></script>
     <script src="ioc-threatactorusernames.js?v=1"></script>
     <script src="ioc-netapi.js?v=2"></script>
     <script src="ioc-crtsh.js?v=1"></script>
     <script src="ioc-ripestat.js?v=2"></script>
     <script src="ioc-local.js?v=2"></script>
-    <script src="ioc-aof.js?v=1"></script>
+    <script src="ioc-aof.js?v=2"></script>
     <script src="ioc-c2-exposure.js?v=2"></script>
     <script src="ioc-local-yara.js?v=2"></script>
-    <script src="ioc-galaxy-kb.js?v=1"></script>
+    <script src="ioc-galaxy-kb.js?v=2"></script>
     <script src="ioc-vulnerability-intel.js?v=1"></script>
-    <script src="ioc-cti-articles.js?v=1"></script>
+    <script src="ioc-cti-articles.js?v=2"></script>
     <script src="ioc-x-monitor.js?v=1"></script>
-    <script src="app.js?v=141"></script>
-    <script src="github-repos-ui.js?v=1"></script>
+    <script src="app.js?v=150"></script>
+    <script src="github-repos-ui.js?v=2"></script>
 
-    <script src="infra-intel.js?v=3"></script>
-    <script src="infra-results.js?v=6"></script>
-    <script src="infra-hunt.js?v=23"></script>
-    <script src="infra-history.js?v=2"></script>
-    <script src="exposure-monitor.js?v=18"></script>
+    <script src="infra-intel.js?v=4"></script>
+    <script src="infra-results.js?v=9"></script>
+    <script src="infra-hunt.js?v=24"></script>
+    <script src="infra-history.js?v=3"></script>
+    <script src="exposure-monitor.js?v=22"></script>
     <script src="samples-downloader.js?v=6"></script>
-    <script src="breach-monitoring.js?v=2"></script>
+    <script src="breach-monitoring.js?v=4"></script>
 
     <script src="ai-availability.js?v=6"></script>
-    <script src="ai-provider-ui.js?v=4"></script>
-    <script src="ai.js?v=12"></script>
-    <script src="similarity.js?v=5"></script>
+    <script src="ai-provider-ui.js?v=6"></script>
+    <script src="ai.js?v=15"></script>
+    <script src="similarity.js?v=9"></script>
 
-    <script src="binary-lab.js?v=21"></script>
-    <script src="binary-reversing.js?v=10"></script>
-    <script src="analysis-tools.js?v=2"></script>
+    <script src="binary-lab.js?v=26"></script>
+    <script src="binary-reversing.js?v=13"></script>
+    <script src="analysis-tools.js?v=3"></script>
 
-    <script src="knowledge-base.js?v=5"></script>
-    <script src="credential-stealer.js?v=20"></script>
-    <script src="diagram-draw.js?v=19"></script>
-    <script src="flowchart-draw.js?v=6"></script>
-    <script src="mindmap-draw.js?v=12"></script>
-    <script src="mermaid-draw.js?v=9"></script>
+    <script src="knowledge-base.js?v=11"></script>
+    <script src="credential-stealer.js?v=23"></script>
+    <script src="diagram-draw.js?v=20"></script>
+    <script src="flowchart-draw.js?v=7"></script>
+    <script src="mindmap-draw.js?v=13"></script>
+    <script src="mermaid-draw.js?v=12"></script>
     <script src="chart.umd.min.js"></script>
-    <script src="dashboard-charts.js?v=4"></script>
-    <script src="chart-creator.js?v=2"></script>
+    <script src="dashboard-charts.js?v=6"></script>
+    <script src="chart-creator.js?v=3"></script>
     <script src="html2canvas.min.js"></script>
-    <script src="mapchart-draw.js?v=12"></script>
+    <script src="mapchart-draw.js?v=14"></script>
     <script src="vendor/marked.min.js"></script>
     <script src="vendor/purify.min.js"></script>
     <script src="vendor/highlight.min.js"></script>
-    <script src="studio-common.js?v=3"></script>
-    <script src="studio-canvas-core.js?v=1"></script>
-    <script src="markdown-draw.js?v=6"></script>
-    <script src="sigma-rules.js?v=19"></script>
+    <script src="studio-common.js?v=4"></script>
+    <script src="studio-canvas-core.js?v=2"></script>
+    <script src="markdown-draw.js?v=9"></script>
+    <script src="sigma-rules.js?v=21"></script>
 
 
 
@@ -2738,28 +2642,29 @@
 
 
 
-    <script src="intel-reports.js?v=11"></script>
-    <script src="cti-structured.js?v=2"></script>
-    <script src="cti-articles.js?v=6"></script>
-    <script src="x-monitoring.js?v=6"></script>
-    <script src="vulnerability-intel.js?v=7"></script>
-<script src="todays-intelligence.js?v=6"></script>
-<script src="ransomware-intel.js?v=3"></script>
-<script src="aof-intelligence.js?v=4"></script>
-    <script src="malicious-packages.js?v=2"></script>
-    <script src="opendir-evidence.js?v=1"></script>
-    <script src="opendir.js?v=10"></script>
-    <script src="discord-c2-dump.js?v=5"></script>
-    <link rel="stylesheet" href="discord-c2-dump.css?v=5">
-    <script src="api-endpoints.js?v=3"></script>
-    <link rel="stylesheet" href="api-endpoints.css?v=4">
-    <script src="hunting-library.js?v=10"></script>
-    <script src="mantis-dialog.js?v=2"></script>
-    <script src="deployment-mode.js?v=2"></script>
-    <script src="auth.js?v=14"></script>
+    <script src="intel-reports.js?v=14"></script>
+    <script src="cti-structured.js?v=4"></script>
+    <script src="cti-articles.js?v=10"></script>
+    <script src="ktip-reports.js?v=1"></script>
+    <script src="x-monitoring.js?v=8"></script>
+    <script src="vulnerability-intel.js?v=10"></script>
+<script src="todays-intelligence.js?v=8"></script>
+<script src="ransomware-intel.js?v=6"></script>
+<script src="aof-intelligence.js?v=6"></script>
+    <script src="malicious-packages.js?v=3"></script>
+    <script src="opendir-evidence.js?v=3"></script>
+    <script src="opendir.js?v=12"></script>
+    <script src="discord-c2-dump.js?v=6"></script>
+    <link rel="stylesheet" href="discord-c2-dump.css?v=6">
+    <script src="api-endpoints.js?v=4"></script>
+    <link rel="stylesheet" href="api-endpoints.css?v=5">
+    <script src="hunting-library.js?v=11"></script>
+    <script src="mantis-dialog.js?v=3"></script>
+    <script src="deployment-mode.js?v=5"></script>
+    <script src="auth.js?v=16"></script>
     <script src="static-triage.js?v=1"></script>
-    <script src="malware-db.js?v=5"></script>
-    <script src="aem.js?v=1"></script>
+    <script src="malware-db.js?v=8"></script>
+    <script src="aem.js?v=6"></script>
 </body>
 
 

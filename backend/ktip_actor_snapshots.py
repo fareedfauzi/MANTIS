@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-import os
 from hashlib import sha256
 import threading
+import logging
 from typing import Any, Callable, Dict
 
+import deployment_config
 import persistent_snapshot
-from intel_query import query_tip_actors, query_tip_actor_profile, query_tip_actor_samples
+from intel_query import TIP_KEY_ENVS, provider_server_key, query_tip_actors, query_tip_actor_profile, query_tip_actor_samples
+
+logger = logging.getLogger("mantis.ktip_actor_snapshots")
 
 
 INTERVAL_SECONDS = 24 * 3600
@@ -24,12 +27,8 @@ def _snapshot_key(kind: str, identity: str, key: str) -> Dict[str, str]:
 
 
 def _configured_key() -> str:
-    return (
-        _LAST_KEY
-        or os.environ.get("KASPERSKY_TIP_API_KEY", "")
-        or os.environ.get("MANTIS_KASPERSKY_TIP_KEY", "")
-        or os.environ.get("KTIP_API_KEY", "")
-    ).strip()
+    """The key for the daily refresh. A Team Server uses its key only when the administrator shares it."""
+    return _LAST_KEY or provider_server_key("tip", TIP_KEY_ENVS)
 
 
 def _cached(kind: str, identity: str, api_key: str, fetch: Callable[[], Dict[str, Any]],
@@ -38,8 +37,11 @@ def _cached(kind: str, identity: str, api_key: str, fetch: Callable[[], Dict[str
     key = (api_key or _configured_key()).strip()
     if not key:
         return {"error": "No API Key provided"}
-    new_runtime_key = not bool(_LAST_KEY)
-    _LAST_KEY = key
+    # On a Team Server the key belongs to one analyst, so the daily refresh must not use it later.
+    personal = deployment_config.is_server_mode()
+    new_runtime_key = not personal and not _LAST_KEY
+    if not personal:
+        _LAST_KEY = key
     snapshot_key = _snapshot_key(kind, identity, key)
     previous = persistent_snapshot.load("kaspersky_threat_actors", snapshot_key)
     if previous and not force_refresh:
@@ -59,10 +61,13 @@ def _cached(kind: str, identity: str, api_key: str, fetch: Callable[[], Dict[str
     try:
         data = fetch()
     except Exception as exc:
-        data = {"error": str(exc)}
+        logger.warning("Kaspersky TIP actors were not loaded: %s", type(exc).__name__)
+        data = {"error": "Kaspersky TIP could not be reached."}
     if isinstance(data, dict) and not data.get("error"):
         envelope = persistent_snapshot.save("kaspersky_threat_actors", snapshot_key, data)
         return persistent_snapshot.decorate(data, "live", envelope, "Kaspersky TIP refreshed successfully")
+    if isinstance(data, dict) and data.get("error") in {"Status 401", "Status 403"}:
+        return {"error": "Kaspersky TIP refused the API token or its license does not include actor profiles. Check the token in Settings."}
     if previous:
         return persistent_snapshot.decorate(
             previous.get("data", {}), "stale", previous,

@@ -1,11 +1,15 @@
 """Investigation reports and indicator exports, built only from what a case contains."""
 import csv
 import io
+import ipaddress
 import json
+import logging
 import re
 from datetime import datetime, timezone
 
 import ti_cases as store
+
+logger = logging.getLogger("mantis.cases")
 
 SECTIONS = {
     "summary": "Executive Summary", "background": "Investigation Background", "findings": "Analyst Findings",
@@ -79,6 +83,18 @@ def summary_text(case):
     return " ".join(parts)
 
 
+def exposure_origin(row, user):
+    """{state, text}: whether the original of this evidence still exists in Exposure Management. None for other evidence."""
+    if row["source"] != "Exposure Management" or not row["record_id"].startswith("aem:"):
+        return None
+    from aem import db as aem
+    try:
+        return aem.source_state(row["record_id"], row["created_at"], user)
+    except Exception as exc:  # the case stays readable without the other module
+        logger.warning("Exposure Management could not be read for a case (%s)", type(exc).__name__)
+        return {"state": "unavailable", "text": "Exposure Management could not be read, so MANTIS does not know whether the original still exists."}
+
+
 def load(case_id, visualizations=(), *, actor="", is_admin=True):
     case = store.case_detail(case_id, actor, is_admin)
     evidence = store.list_evidence(case_id, actor=actor, is_admin=is_admin)
@@ -113,6 +129,8 @@ def build(case, sections=None, defanged=True, include_empty=False):
         lines = [f"**E{number}. {plain(row['title'])}**", plain(", ".join(filter(None, facts))), "Verified by an analyst." if row["verified"] else "Reported by the source, not verified."]
         if row["url"]:
             lines.append("Reference: " + (f"<{row['url']}>" if WEB.fullmatch(row["url"]) else code(row["url"])))
+        if (origin := exposure_origin(row, {})) and origin["state"] == "deleted":
+            lines.append(origin["text"])
         if row["note"]:
             lines.append(f"Analyst note: {plain(row['note'])}")
         parts.append("  \n".join(lines))
@@ -250,6 +268,15 @@ def _stix_pattern(value: str, kind: str) -> str:
         return f"[file:hashes.'SHA-1' = '{escaped}']"
     if k == "md5":
         return f"[file:hashes.MD5 = '{escaped}']"
+    if k == "other":  # the registry has no type of its own for these
+        if asn := re.fullmatch(r"(?i)as\s?(\d{1,10})", value.strip()):
+            return f"[autonomous-system:number = {int(asn[1])}]"
+        try:
+            network = ipaddress.ip_network(value.strip(), strict=False) if "/" in value else None
+        except ValueError:
+            network = None
+        if network:
+            return f"[ipv{network.version}-addr:value = '{network}']"
     fields = {"filename": "file:name", "mutex": "mutex:name", "registry": "windows-registry-key:key"}
     field = fields.get(k)
     return f"[{field} = '{escaped}']" if field else ""
@@ -280,6 +307,12 @@ def export_stix(rows, case=None):
     for row in rows:
         val = str(row.get("value") or "")
         kind = str(row.get("type") or "")
+        if kind == "other" and re.fullmatch(r"(?i)CVE-\d{4}-\d{4,}", val.strip()):
+            cve, at = val.strip().upper(), timestamp(row.get("created_at") or now_ts)
+            objects.append({"type": "vulnerability", "spec_version": "2.1", "id": f"vulnerability--{uuid.uuid4()}", "created_by_ref": identity_id, "created": at, "modified": at,
+                            "name": cve, "external_references": [{"source_name": "cve", "external_id": cve}]})
+            object_refs.append(objects[-1]["id"])
+            continue
         pattern = _stix_pattern(str(row.get("normalized") or val), kind)
         if not val or not pattern:
             continue

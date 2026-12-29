@@ -117,11 +117,11 @@
     }
 
     // ---- Host ----
-    const place = l => [l?.city, l?.country].map(text).filter(Boolean).join(', ');
+    const place = l => M.place([text(l?.city)], text(l?.country));
     function overview(norm, data) {
         const services = list(norm.services), ports = [...new Set([...list(norm.ports), ...services.map(s => s.port)])].filter(has).sort((a, b) => a - b), tags = list(norm.tags);
         const names = list(norm.hostnames), domains = list(norm.domains), links = (values, type) => html(values.slice(0, 12).map(v => pivot(v, type)).join(', ') + (values.length > 12 ? more(`${values.length - 12} more`, values.slice(12).map(v => pivot(v, type)).join(', ')) : ''));
-        return `${rows([['Organization', text(norm.organization) || 'Not stated'], ['Provider', text(norm.isp) || 'Not stated'], ['Network', html(text(norm.asn) ? pivot(norm.asn, 'infra') : 'Not stated')], ['Location by IP address', place(norm.location) || 'Not stated'], ['Operating system', text(norm.os) || 'Not identified'],
+        return `${rows([['Organization', text(norm.organization) || 'Not stated'], ['Provider', text(norm.isp) || 'Not stated'], ['Network', html(text(norm.asn) ? pivot(norm.asn, 'infra') : 'Not stated')], ['Location by IP address', html(place(norm.location) || 'Not stated')], ['Operating system', text(norm.os) || 'Not identified'],
             ['Last indexed', utc(norm.last_update) || 'Not stated'], ['Ports', html(ports.map(p => search('port', String(p))).join(', ') || 'Not stated')], ['Host names', names.length ? links(names, 'domain') : 'None reported'], ['Domains', domains.length ? links(domains, 'domain') : 'None reported'], ['Tags', tags.join(', ')]])}
             ${note(`Shodan scans the internet at intervals. These are its last indexed observations, not the current state of the host, and no sign of malicious use.${data?.cached ? ` This answer was collected ${esc(utc(data.collected_at))} and came from the memory of MANTIS.` : ''}`)}`;
     }

@@ -10,7 +10,10 @@ import sqlite3
 import subprocess
 import threading
 import time
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 import zipfile
 from contextlib import closing
 from datetime import datetime, timezone
@@ -20,6 +23,7 @@ from urllib.parse import quote
 import requests
 import yaml
 import startup_progress as progress
+from data_safety import add_column
 
 DB_PATH = os.environ.get("MANTIS_THREAT_HUNTING_DB") or os.path.join(
     os.path.dirname(__file__), "data", "threat_hunting.db")
@@ -145,20 +149,12 @@ def _db():
         CREATE TABLE IF NOT EXISTS hl_migrations (name TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS hl_removed_repos (name TEXT PRIMARY KEY);
     """)
-    repo_cols = {r[1] for r in conn.execute("PRAGMA table_info(hl_repos)")}
     for key in ("head_sha", "etag", "last_modified", "pinned_ref", "subpath"):
-        if key not in repo_cols:
-            conn.execute(f"ALTER TABLE hl_repos ADD COLUMN {key} TEXT NOT NULL DEFAULT ''")
-    query_cols = {r[1] for r in conn.execute("PRAGMA table_info(hl_queries)")}
-    if "framework" not in query_cols:
-        conn.execute("ALTER TABLE hl_queries ADD COLUMN framework TEXT NOT NULL DEFAULT ''")
-    if "entry_type" not in query_cols:
-        conn.execute("ALTER TABLE hl_queries ADD COLUMN entry_type TEXT NOT NULL DEFAULT 'Hunting query'")
-    src_cols = {r[1] for r in conn.execute("PRAGMA table_info(hl_sources)")}
-    if "tags" not in src_cols:
-        conn.execute("ALTER TABLE hl_sources ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
-    if "references_json" not in src_cols:
-        conn.execute("ALTER TABLE hl_sources ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]'")
+        add_column(conn, "hl_repos", key, "TEXT NOT NULL DEFAULT ''")
+    add_column(conn, "hl_queries", "framework", "TEXT NOT NULL DEFAULT ''")
+    add_column(conn, "hl_queries", "entry_type", "TEXT NOT NULL DEFAULT 'Hunting query'")
+    add_column(conn, "hl_sources", "tags", "TEXT NOT NULL DEFAULT ''")
+    add_column(conn, "hl_sources", "references_json", "TEXT NOT NULL DEFAULT '[]'")
     if not conn.execute("SELECT 1 FROM hl_migrations WHERE name='route_sigma_yara_out_of_hunting_v1'").fetchone():
         # Remove any misclassified Sigma/YARA/individual NIDS/Zeek/WAF rows from Threat Hunting Library
         # (Sigma rules belong in the dedicated SIGMA module; YARA rules belong in the dedicated YARA module).
@@ -1032,11 +1028,11 @@ def _sync_one(name):
         changed = [(path, sha, data) for path, sha, data in files if (path, sha) not in known]
         progress.set_unit(key, "files")
         progress.set_total(key, len(changed) or 1)
-        progress.advance(key, 0, f"Indexing {len(changed)} changed files")
+        progress.advance(key, 0, "Indexing changed files")
         parsed = []
         for path, sha, data in changed:
             parsed.append((path, sha, extract(path, data.decode("utf-8", "replace"))))
-            progress.advance(key, 1, f"Indexed {len(parsed)}/{len(changed)} files")
+            progress.advance(key, 1, "Indexing changed files")
 
         stamp = datetime.now(timezone.utc).isoformat()
         ref_for_url = head or quote(branch, safe="")
@@ -1171,7 +1167,7 @@ def start_scheduler():
                 for repo in repos():
                     key = progress_key(repo["name"])
                     if not repo["enabled"]:
-                        progress.skip(key, "Disabled")
+                        progress.skip(key, "Turned off", inactive=True)
                         continue
                     try:
                         last = datetime.fromisoformat(repo["last_sync"]).timestamp() if repo["last_sync"] else 0

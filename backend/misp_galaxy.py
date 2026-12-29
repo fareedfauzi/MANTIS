@@ -172,6 +172,8 @@ _galaxy_normalized_cache: Dict[str, Dict[str, Any]] = {}  # category -> {"values
 _cache_lock = threading.Lock()
 _malpedia_lock = threading.Lock()
 _malpedia_retry_after = 0.0
+_RETRY_SECONDS = 60
+_retry_after: Dict[str, float] = {}  # file name, or "*" when the source cannot be reached at all
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +222,19 @@ def _fetch_and_cache(filename: str) -> Optional[Dict[str, Any]]:
         return data
     except Exception as e:
         logger.warning("galaxy fetch failed for %s: %s", filename, e)
+        if isinstance(e, (requests.ConnectionError, requests.Timeout)):
+            _retry_after["*"] = time.monotonic() + _RETRY_SECONDS
         return None
+
+
+def _fetch_missing(filename: str) -> Optional[Dict[str, Any]]:
+    """Without a connection a search over all catalogs would wait for each of them in turn, so one failure counts for all for a minute."""
+    if time.monotonic() < max(_retry_after.get("*", 0.0), _retry_after.get(filename, 0.0)):
+        return None
+    data = _fetch_and_cache(filename)
+    if data is None:
+        _retry_after[filename] = time.monotonic() + _RETRY_SECONDS
+    return data
 
 
 def _load_malpedia_cluster(category: str, refresh: bool) -> Optional[Dict[str, Any]]:
@@ -331,11 +345,11 @@ def load_galaxy(category: str, refresh: bool = False, offline: bool = False) -> 
     else:
         data = None if refresh else _read_local_file(filename)
         if data is None:
-            data = _fetch_and_cache(filename)
+            data = _fetch_and_cache(filename) if refresh else _fetch_missing(filename)
     if data is None and refresh:
         data = _read_local_file(filename)  # fall back to stale disk copy
-    if data is None and category in MALPEDIA_CATEGORIES:
-        return []
+    if data is None:
+        return cached["values"] if cached else []  # not remembered, so the catalog appears once the source answers
     values = data.get("values", []) if isinstance(data, dict) else []
     if not isinstance(values, list):
         values = []

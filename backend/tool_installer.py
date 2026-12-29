@@ -587,12 +587,8 @@ def locate_ida_folder(folder: str) -> Dict[str, Any]:
     folder = (folder or "").strip().strip('"')
     if not folder or not os.path.isdir(folder):
         raise ValueError("That folder does not exist.")
-    candidates = ["idat64.exe", "ida64.exe"]
-    found = next((os.path.join(folder, n) for n in candidates if os.path.isfile(os.path.join(folder, n))), "")
-    if not found:
-        raise ValueError("No idat64.exe or ida64.exe in that folder. Pick the IDA Pro installation folder.")
-    import binary_lab
-    binary_lab.save_settings({"ida_path": os.path.abspath(found)})
+    import analysis_engines
+    analysis_engines.set_path("ida", folder)
     return status()
 
 

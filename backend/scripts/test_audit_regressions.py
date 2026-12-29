@@ -381,8 +381,9 @@ class TestSessionCookieSecure(unittest.TestCase):
 
         self.assertFalse(main._cookie_secure(Req("http")))
         self.assertTrue(main._cookie_secure(Req("https")))
-        self.assertTrue(main._cookie_secure(Req("http", {"x-forwarded-proto": "https"})))
-        self.assertFalse(main._cookie_secure(Req("https", {"x-forwarded-proto": "http"})))
+        # The header alone proves nothing. Uvicorn applies it to the scheme when the proxy is trusted.
+        self.assertFalse(main._cookie_secure(Req("http", {"x-forwarded-proto": "https"})))
+        self.assertTrue(main._cookie_secure(Req("https", {"x-forwarded-proto": "http"})))
 
 
 class TestEncryptionKeySplit(unittest.TestCase):

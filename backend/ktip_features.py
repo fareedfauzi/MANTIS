@@ -1,5 +1,6 @@
-"""On-demand Kaspersky TIP features shared by IOC Search and Binary Lab."""
+"""On-demand Kaspersky TIP features shared by IOC Search, CTI Articles and Binary Lab."""
 
+import base64
 import io
 import ipaddress
 import json
@@ -10,6 +11,7 @@ import threading
 import time
 import uuid
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -368,6 +370,127 @@ def report_search(query, key, skip=0):
     if not isinstance(reporting, dict) or not isinstance(reporting.get("items"), list):
         raise TipError("Kaspersky report results are unavailable. Check Reporting access.")
     return reporting
+
+
+# ---- Report library (Reporting API) ----
+# The list holds names, dates and tags. It is kept in memory only, for one token, and never written to disk.
+# A report file is fetched only when the analyst asks for it, and MANTIS keeps no copy.
+REPORT_LIMIT = 1000  # the most reports Kaspersky lists for one request
+REPORT_TTL = 3600
+REPORT_GROUPS = ("apt", "fin", "ics")
+REPORT_FILES = {  # name -> (value of include_info, field of the answer, file ending, media type)
+    "pdf": ("pdf", "report_pdf", ".pdf", "application/pdf"),
+    "summary": ("execsum", "report_execsum", "-summary.pdf", "application/pdf"),
+    "yara": ("yara", "report_yara", ".yar", "text/plain"),
+    "iocs": ("iocs", "report_iocs", ".ioc", "application/xml"),
+    "suricata": ("suricata", "report_suricata", ".rules", "text/plain"),
+}
+_REPORT_REFUSED = {
+    402: "Kaspersky TIP has no valid license for these reports, or the download quota is used up (HTTP 402).",
+    403: "The Kaspersky TIP subscription does not include Threat Intelligence Reporting (HTTP 403).",
+}
+_report_lists = {}  # (account, first day, last day) -> (answer, time it expires)
+_report_locks = {}  # account -> lock
+
+
+def _publications(path, key, params, timeout=60):
+    try:
+        answer = request(f"/publications/{path}", key, method="POST", timeout=timeout, params=params)
+    except TipError as exc:
+        raise TipError(_REPORT_REFUSED.get(exc.status, str(exc)), exc.status) from exc
+    data = answer.get("return_data") if isinstance(answer, dict) else None
+    if not isinstance(data, dict) or str(answer.get("status", "")).lower() != "ok":
+        raise TipError("Kaspersky TIP did not return the reports. Try again later.")
+    return data
+
+
+def _report_row(item):
+    """The documented fields of a report, without its files."""
+    if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+        return None
+
+    def words(field):
+        values = item.get(field) if isinstance(item.get(field), list) else []
+        return [str(v)[:200] for v in values if isinstance(v, (str, int)) and str(v).strip()][:200]
+
+    def moment(field):
+        value = item.get(field)
+        try:
+            return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if type(value) is int and value > 0 else ""
+        except (OverflowError, OSError, ValueError):
+            return ""
+
+    return {
+        "id": item["id"][:200], "title": str(item.get("name") or item["id"])[:500], "description": str(item.get("desc") or "")[:20000],
+        "group": str(item.get("report_group") or "").lower()[:40], "type": str(item.get("report_type") or "").lower()[:40],
+        "published": moment("published"), "updated": moment("updated"),
+        "tags": words("tags"), "actors": words("tags_actors"), "regions": words("tags_geo"), "industries": words("tags_industry"),
+        "software": words("tags_software"), "cves": words("cve"), "pdf_languages": words("pdfs"), "summary_languages": words("exec_sums"),
+    }
+
+
+def report_list(start, end, key, refresh=False):
+    """Reports published from one day to another, newest first. A stored list that covers the days is used again."""
+    if not key.strip():
+        raise TipError("Configure a Kaspersky TIP API token in API Keys settings.", 400)
+    account, first, last = _account(key), start.isoformat(), end.isoformat()
+    with _report_locks.setdefault(account, threading.Lock()):  # two open pages must not ask for the same list twice
+        now = time.monotonic()
+        for name in [n for n, (_, until) in list(_report_lists.items()) if until <= now or (refresh and n[0] == account)]:
+            _report_lists.pop(name, None)
+        for (owner, stored_first, stored_last), (answer, _) in list(_report_lists.items()):
+            exact = (stored_first, stored_last) == (first, last)
+            if owner == account and (exact or (stored_first <= first and stored_last >= last and not answer["truncated"])):
+                items = [r for r in answer["items"] if exact or first <= r["published"][:10] <= last]
+                return {**answer, "items": items, "start": first, "end": last, "cached": True}
+        begin = datetime(start.year, start.month, start.day, tzinfo=timezone.utc)
+        finish = datetime(end.year, end.month, end.day, 23, 59, 59, tzinfo=timezone.utc)
+        data = _publications("get_list", key, {
+            "date_start": max(1, int(begin.timestamp())), "date_end": min(int(finish.timestamp()), int(time.time())), "count": REPORT_LIMIT,
+        })
+        if not isinstance(data.get("publications"), list):
+            raise TipError("Kaspersky TIP did not return the reports. Try again later.")
+        rows = {row["id"]: row for row in map(_report_row, data["publications"]) if row}
+        answer = {
+            "items": sorted(rows.values(), key=lambda r: (r["published"], r["id"]), reverse=True),
+            "truncated": len(data["publications"]) >= REPORT_LIMIT, "loaded_at": _now(), "start": first, "end": last,
+        }
+        while len(_report_lists) >= 12:
+            _report_lists.pop(next(iter(_report_lists)), None)
+        _report_lists[(account, first, last)] = (answer, time.monotonic() + REPORT_TTL)
+        return {**answer, "cached": False}
+
+
+def report_details(report_id, key):
+    """The details of one report without its files."""
+    name = f"publication:{_account(key)}:{report_id}"
+    if saved := _cached(name):
+        return saved
+    row = _report_row(_publications("get_one", key, {"publication_id": report_id}))
+    if not row:
+        raise TipError("Kaspersky TIP did not return this report. The subscription may not include it.", 404)
+    return _keep(name, row, "hit")
+
+
+def report_file(report_id, kind, language, key):
+    """One file of a report, as (content, file ending, media type). Nothing is stored."""
+    include, field, ending, media = REPORT_FILES[kind]
+    params = {"publication_id": report_id, "include_info": include}
+    if language:
+        params["lang"] = language
+    packed = _publications("get_one", key, params, timeout=120).get(field)
+    if not packed or not isinstance(packed, str):
+        raise TipError("Kaspersky TIP did not return this file. The report may not have it, or the subscription may not include it.", 404)
+    try:
+        unpack = zlib.decompressobj(zlib.MAX_WBITS | 16)
+        content = unpack.decompress(base64.b64decode(packed, validate=True), 3 * MAX_REPORT_BYTES)
+    except (ValueError, zlib.error) as exc:
+        raise TipError("The file from Kaspersky TIP could not be read.") from exc
+    if not unpack.eof:
+        raise TipError("The file from Kaspersky TIP is damaged or exceeds the download size limit.")
+    if media == "application/pdf" and not content.startswith(b"%PDF"):
+        raise TipError("The file from Kaspersky TIP is not a PDF.")
+    return content, ending, media
 
 
 def _sandbox_report(task_id, key):

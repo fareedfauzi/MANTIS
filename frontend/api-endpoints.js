@@ -618,7 +618,7 @@
                     <div class="apic-search-wrap">
                         <span class="material-symbols-outlined apic-search-icon" aria-hidden="true">search</span>
                         <input type="text" id="apic-search" class="apic-search-input"
-                               placeholder="Search by path, summary, method, or category (e.g. /api/sigma, /api/agent)..."
+                               placeholder="Search by path, summary, method, or category (e.g. /api/sigma, /api/agent)..." aria-label="Search operations"
                                value="${esc(state.search)}"
                                autocomplete="off" spellcheck="false">
                         <button type="button" class="apic-search-clear" id="apic-search-clear" title="Clear search" aria-label="Clear search" ${state.search ? '' : 'hidden'}>

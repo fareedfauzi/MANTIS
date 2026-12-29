@@ -66,20 +66,20 @@
         const extraPkgs = Number(item.affected_count || 0) > 1 ? ` <span class="sigma-badge status">+${item.affected_count - 1} more</span>` : '';
         const withdrawnBadge = item.is_withdrawn ? ' <span class="sigma-badge medium" title="This advisory was withdrawn by the source">Withdrawn</span>' : '';
         const statusNote = item.detail_status === 'not_retrieved'
-            ? '<span class="hd-muted">Cached locally as index entry; open Details to retrieve full advisory.</span>'
+            ? '<span class="hd-muted">Only the identifier is saved. Details asks OSV.dev for the advisory.</span>'
             : item.detail_status === 'stale'
                 ? '<span class="hd-muted">Cached advisory (newer upstream update available).</span>'
                 : '';
         return `<tr>
             <td><button type="button" class="ti-linkbtn hd-mono mp-name" data-mp-detail="${esc(item.id)}">${esc(item.name || item.id)}</button>${extraPkgs}${withdrawnBadge}
                 <span class="mp-eco-name" style="color:${color}">${logo(item.ecosystem)} ${esc(ECOSYSTEMS[item.ecosystem]?.[0] || item.ecosystem)}</span></td>
-            <td><p class="vi-summary">${item.finding ? esc(item.finding) : (statusNote || `<span class="hd-muted">${item.available === false ? 'Advisory details not yet retrieved.' : 'The advisory gives no further details.'}</span>`)}</p>${item.reported_by ? `<span class="hd-muted">Reported by ${esc([item.reported_by].flat().join(', '))}</span>` : ''}</td>
+            <td><p class="vi-summary">${item.finding ? esc(item.finding) : (statusNote || `<span class="hd-muted">${item.available === false ? 'Advisory details not yet retrieved.' : 'The advisory gives no further details.'}</span>`)}</p>${[item.reported_by || []].flat().some(Boolean) ? `<span class="hd-muted">Reported by ${esc([item.reported_by].flat().filter(Boolean).join(', '))}</span>` : ''}</td>
             <td><span class="hd-clip mp-versions" title="${esc(versions)}">${esc(versions || 'Not stated')}</span></td>
             <td>${day(item.published)}</td>
             <td>${day(item.modified)}</td>
             <td style="white-space:nowrap;">
                 <button type="button" class="sigma-btn-secondary hd-small" data-mp-detail="${esc(item.id)}">${icon('info')} Details</button>
-                <a class="mp-link" href="https://osv.dev/vulnerability/${encodeURIComponent(item.id)}" target="_blank" rel="noopener noreferrer" title="Open on OSV.dev" style="margin-left:6px;"><span class="hd-mono">${esc(item.id)}</span> ${icon('open_in_new')}</a>
+                <a class="mp-link" href="https://osv.dev/vulnerability/${encodeURIComponent(item.id)}" target="_blank" rel="noopener noreferrer" title="Open on OSV.dev" aria-label="Open ${esc(item.id)} on OSV.dev" style="margin-left:6px;">${icon('open_in_new')}</a>
             </td>
         </tr>`;
     }
@@ -199,19 +199,19 @@
                 const q = e.currentTarget.dataset.mpCti;
                 modal.mantisClose?.(true);
                 if (typeof window.openCtiArticlesSearch === 'function') window.openCtiArticlesSearch(q);
-                else document.querySelector('.nav-item[data-tab="cti-articles"]')?.click();
+                else document.querySelector('.nav-item[data-tab="cti"]')?.click();
             });
             footer.querySelector('[data-mp-kb]')?.addEventListener('click', e => {
                 const q = e.currentTarget.dataset.mpKb;
                 modal.mantisClose?.(true);
                 if (typeof window.openKnowledgeBaseSearch === 'function') window.openKnowledgeBaseSearch('malware-tools', q);
-                else document.querySelector('.nav-item[data-tab="malware-tools"]')?.click();
+                else document.querySelector('.nav-item[data-tab="mwtools"]')?.click();
             });
             footer.querySelector('[data-mp-cve]')?.addEventListener('click', e => {
                 const cve = e.currentTarget.dataset.mpCve;
                 modal.mantisClose?.(true);
                 if (typeof window.openVulnIntelCve === 'function') window.openVulnIntelCve(cve);
-                else document.querySelector('.nav-item[data-tab="vulnerability-intel"]')?.click();
+                else document.querySelector('.nav-item[data-tab="poc-index"]')?.click();
             });
         } catch (err) {
             if (!modal.isConnected) return;

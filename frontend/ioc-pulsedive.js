@@ -52,7 +52,7 @@
         const groups = new Map();
         records.forEach(r => groups.set(r.name, [...(groups.get(r.name) || []), r]));
         const dated = records.some(r => r.seen), out = [];
-        for (const [name, items] of groups) [...items].sort(bySeen).forEach((r, i) => out.push(`<tr><td>${i ? `<span class="vtr-na">${esc(labelOf(name))}</span>` : esc(labelOf(name))}${!i && items.length > 1 ? ` <small>${items.length} values</small>` : ''}</td><td>${valueCell(r.value)}</td>${dated ? `<td>${esc(stamp(r.seen)) || na}${!history && r.latest === null ? ' <small title="Pulsedive did not mark this value as latest or historical">not marked</small>' : ''}</td>` : ''}</tr>`));
+        for (const [name, items] of groups) [...items].sort(bySeen).forEach((r, i) => out.push(`<tr><td>${i ? `<span class="vtr-na">${esc(labelOf(name))}</span>` : esc(labelOf(name))}${!i && items.length > 1 ? ` <small>${items.length} values</small>` : ''}</td><td>${/^country/i.test(name) ? M.country(r.value) : valueCell(r.value)}</td>${dated ? `<td>${esc(stamp(r.seen)) || na}${!history && r.latest === null ? ' <small title="Pulsedive did not mark this value as latest or historical">not marked</small>' : ''}</td>` : ''}</tr>`));
         const heads = ['Property', 'Value', ...(dated ? ['Observed'] : [])];
         return table(heads, out.slice(0, 40).join('')) + (out.length > 40 ? more('More values', table(heads, out.slice(40).join('')), String(out.length - 40)) : '');
     }
@@ -75,7 +75,7 @@
     function properties(data, history = false, busy = false) {
         const details = plain(data.details), iid = plain(data.indicator).iid || plain(plain(data.normalized).indicator).iid, loaded = !!details.history && !failure(details.history), stored = propertiesOf(data).some(r => !r.current);
         const body = history && busy ? `<p class="vtr-note" role="status">${icon('progress_activity', 'ms-spin')} Loading the history</p>` : history && !loaded && !stored ? `<p class="vtr-note${failure(details.history) ? ' is-warn' : ''}">${failure(details.history) ? `The history could not be loaded: ${esc(failure(details.history))}.` : iid ? 'The history is not part of this saved lookup. Loading it sends one request to Pulsedive.' : 'Pulsedive gave no record number, so the history cannot be loaded.'}</p>${iid ? `<button type="button" class="sigma-btn-secondary hd-small" data-pdx="history">${failure(details.history) ? `${icon('refresh')} Try Again` : `${icon('history')} Load Historical Properties`}</button>` : ''}` : propertiesBody(data, history);
-        return `<div class="vtr" data-pdx-properties="${history ? 'historical' : 'latest'}"><div class="pdr-switch" role="group" aria-label="Property view"><button type="button" data-pdx="latest" aria-pressed="${!history}">Latest Properties</button><button type="button" data-pdx="historical" aria-pressed="${history}">Historical Properties</button></div>
+        return `<div class="vtr" data-pdx-properties="${history ? 'historical' : 'latest'}"><div class="mantis-tabs pdr-switch" role="group" aria-label="Property view"><button type="button" data-pdx="latest" aria-pressed="${!history}">Latest Properties</button><button type="button" data-pdx="historical" aria-pressed="${history}">Historical Properties</button></div>
             ${!history && failure(details.properties) ? `<p class="vtr-note is-warn">The dated properties could not be collected: ${esc(failure(details.properties))}. The values below may be incomplete or lack an observation time.</p>` : ''}${body}</div>`;
     }
 

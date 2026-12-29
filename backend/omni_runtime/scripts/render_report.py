@@ -62,13 +62,15 @@ def render_markdown(model: Dict[str, Any]) -> str:
     def section(title: str, level: int = 2) -> None:
         L.extend(["#" * level + " " + title, ""])
 
-    section("Malware Category")
+    section("Category")
     badges = ", ".join(model.get("badges", []))
     category = model.get("category") or "Unclassified"
     L.extend([category + (" (%s)" % badges if badges else ""), ""])
 
     if model.get("executive_summary"):
         section("Executive Summary")
+        if model.get("synthesis_status") == "ok":
+            L.extend(["> Written by AI from the evidence below. Treat conclusions as unverified until you have checked them.", ""])
         L.extend([model["executive_summary"], ""])
         if model.get("nutshell"):
             L.extend(["This report in a nutshell:", ""] + ["- %s" % _md(p) for p in model["nutshell"]] + [""])
@@ -102,8 +104,8 @@ def render_markdown(model: Dict[str, Any]) -> str:
             L.extend(_table(["Stage", "Description", "Evidence"],
                             [[s.get("stage"), s.get("description"), s.get("evidence")] for s in model["execution_flow"]]))
         if model.get("capabilities"):
-            section("Capabilities", 3)
-            L.extend(_table(["Capability", "What the evidence supports", "Evidence"],
+            section("Possible Capabilities", 3)
+            L.extend(_table(["Possible capability", "What the evidence supports", "Evidence"],
                             [[c.get("name"), c.get("description"), c.get("evidence")] for c in model["capabilities"]]))
 
 
@@ -143,7 +145,7 @@ def render_markdown(model: Dict[str, Any]) -> str:
         )
         if is_dn:
             section("Key Methods for Decompiler Navigation (dnSpy / ILSpy)")
-            L.append("The following table prioritizes critical managed classes and methods for reverse engineers to inspect in dnSpy or ILSpy. Use the method tokens or locations to locate decompiled logic.")
+            L.append("These managed methods are a starting point for a review in dnSpy or ILSpy. Use the method tokens or locations to locate decompiled logic.")
             L.append("")
             headers = ["Type / Namespace", "Method Name", "Location / Token", "Classification", "Assessment & What to Inspect in Decompiler"]
             rows = []
@@ -151,28 +153,28 @@ def render_markdown(model: Dict[str, Any]) -> str:
                 t_ns = "`%s`" % _md(f.get("type_namespace") or f.get("namespace") or "-")
                 fn_name = "`%s`" % _md(f.get("name", ""))
                 loc = "`%s`" % _md(f.get("location") or f.get("token") or f.get("address") or "-")
-                verd = f.get("verdict") or "Suspicious"
+                verd = f.get("verdict") or "Not assessed"
                 guidance = f.get("triage_guidance") or f.get("summary") or "Inspect method logic in decompiler."
                 rows.append([t_ns, fn_name, loc, verd, guidance])
             L.extend(_table(headers, rows))
         else:
             section("Key Functions for Reverse Engineering & IDB Navigation")
-            L.append("The following table prioritizes critical subroutines for reverse engineers to inspect in IDA Pro. Use the function addresses to jump directly (`G` in IDA) to relevant disassembly and decompiled logic.")
+            L.append("Every address below exists in the analyzed database (press `G` in IDA to go there). A possible capability follows from the functions that the code uses. It says nothing about intent.")
             L.append("")
-            headers = ["Address", "Function Name", "Original Name", "Classification", "Assessment & What to Inspect in IDB"]
+            headers = ["Address", "Function Name", "Original Name", "Observed Evidence", "Possible Capability", "Assessment", "What to Inspect"]
             rows = []
             for f in model["key_functions"]:
                 addr = "`%s`" % _md(f.get("address", "")) if f.get("address") else "-"
                 fn_name = "`%s`" % _md(f.get("name", ""))
                 orig = "`%s`" % _md(f.get("original_name")) if f.get("original_name") and f.get("original_name") != "-" else "-"
-                verd = f.get("verdict") or "Suspicious"
+                verd = f.get("verdict") or "Not assessed"
                 guidance = f.get("triage_guidance") or f.get("summary") or "Inspect subroutine logic in IDA."
-                rows.append([addr, fn_name, orig, verd, guidance])
+                rows.append([addr, fn_name, orig, f.get("observed") or "-", f.get("possible_capability") or "-", verd, guidance])
             L.extend(_table(headers, rows))
         for fn in model["key_functions"]:
             extras = []
             if fn.get("behaviors"):
-                extras.append("- **Observed Behaviors**: " + "; ".join(_md(b) for b in fn["behaviors"]))
+                extras.append("- **Behavior described by the AI, not verified**: " + "; ".join(_md(b) for b in fn["behaviors"]))
             if fn.get("apis"):
                 extras.append("- **APIs Referenced**: " + ", ".join("`%s`" % a for a in fn["apis"]))
             if extras:
@@ -189,7 +191,7 @@ def render_markdown(model: Dict[str, Any]) -> str:
             section("Suggested Next Steps", 3)
             L.extend([demote_headings(model["analyst_notes"], 2), ""])
         if model.get("imports"):
-            section("Suspicious Imports", 3)
+            section("Notable Imports", 3)
             L.extend(_table(["API Name", "Category", "Module"],
                             [[i.get("name"), i.get("category"), i.get("module", "")] for i in model["imports"][:150]]))
         if model.get("strings"):
@@ -200,11 +202,11 @@ def render_markdown(model: Dict[str, Any]) -> str:
             L.extend(_table(["Original", "Renamed to", "Address"],
                             [[r.get("old"), r.get("new"), r.get("address")] for r in model["renamed_functions"][:300]]))
         if model.get("findings"):
-            section("Verified Findings", 3)
+            section("Findings of the AI Agent", 3)
             for i, f in enumerate(model["findings"], 1):
                 L.append("#### %d. %s" % (i, _md(f.get("claim"))))
                 L.append("")
-                L.append("- **Confidence**: `%s`" % str(f.get("confidence", "")).upper())
+                L.append("- **Confidence**: `%s`" % (str(f.get("confidence") or "").upper() or "UNKNOWN"))
                 if f.get("tags"):
                     L.append("- **Tags**: %s" % ", ".join(_md(t) for t in f["tags"]))
                 for ev in f.get("evidence") or []:
@@ -367,7 +369,7 @@ def render_html(markdown: str, model: Dict[str, Any]) -> str:
             if "function" in header_strs or "method" in header_strs:
                 key_fn_count += len(b[2])
 
-    cards = [("CLASSIFICATION", model.get("category") or "Malware Analysis Report")]
+    cards = [("CLASSIFICATION", model.get("category") or "Not classified")]
     platform = " ".join(str(x) for x in (sample.get("file_type"), sample.get("architecture")) if x)
     if platform:
         cards.append(("PLATFORM", platform))

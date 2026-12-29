@@ -242,8 +242,8 @@
         animateFlows: true,
         searchQuery: '',
         activeCatFilter: 'all',
-        paletteCollapsed: false,
-        inspectorCollapsed: false,
+        userMoved: false, // the user panned or zoomed, so do not refit on their behalf
+        beforeDrag: null,
         collapsedCats: new Set(),
 
         panX: 20,
@@ -643,19 +643,35 @@
         } catch (_) {}
     };
 
-    const pushHistory = () => {
-        state.undoStack.push(serializeDiagram());
+    const pushHistory = (snapshot = serializeDiagram()) => {
+        state.undoStack.push(snapshot);
         if (state.undoStack.length > 40) state.undoStack.shift();
         state.redoStack = [];
         saveToLocalStorage();
         updateToolbarButtons();
     };
 
+    // A press on the canvas only becomes an undo step once something really changes.
+    const armHistory = () => { state.beforeDrag = serializeDiagram(); };
+    const commitHistory = () => {
+        if (state.beforeDrag) pushHistory(state.beforeDrag);
+        state.beforeDrag = null;
+    };
+
+    const syncCanvasSettings = () => {
+        const wrap = document.getElementById('fc-canvas-wrap');
+        if (wrap) wrap.className = `dd-canvas-wrap theme-${state.canvasTheme}${state.showGrid ? '' : ' no-grid'}`;
+        document.getElementById('fc-btn-snap')?.setAttribute('aria-pressed', String(state.snapToGrid));
+    };
+
     const applySnapshot = (snapData) => {
         if (!snapData) return;
         state.title = snapData.title || 'Untitled Flowchart';
         state.defaultFont = snapData.defaultFont || 'Plus Jakarta Sans';
-        if (snapData.canvasTheme) state.canvasTheme = snapData.canvasTheme;
+        if (['dark', 'white', 'transparent'].includes(snapData.canvasTheme)) state.canvasTheme = snapData.canvasTheme;
+        for (const key of ['showGrid', 'snapToGrid', 'animateFlows']) {
+            if (typeof snapData[key] === 'boolean') state[key] = snapData[key];
+        }
         state.zones = JSON.parse(JSON.stringify(snapData.zones || []));
         state.nodes = JSON.parse(JSON.stringify(snapData.nodes || []));
         state.edges = JSON.parse(JSON.stringify(snapData.edges || []));
@@ -667,10 +683,9 @@
             if (n.imageSrc) getOrLoadImage(n.imageSrc);
         });
 
-        const topFont = document.getElementById('fc-global-font');
-        if (topFont) topFont.value = state.defaultFont;
         const disp = document.getElementById('fc-diagram-title-input');
         if (disp) disp.value = state.title;
+        syncCanvasSettings();
 
         saveToLocalStorage();
         updateToolbarButtons();
@@ -678,17 +693,26 @@
         requestRender();
     };
 
+    // Undo restores the diagram, not how the canvas is displayed.
+    const restoreStep = (snapshot) => applySnapshot({
+        ...snapshot,
+        canvasTheme: state.canvasTheme,
+        showGrid: state.showGrid,
+        snapToGrid: state.snapToGrid,
+        animateFlows: state.animateFlows,
+    });
+
     const undo = () => {
         if (!state.undoStack.length) return;
         state.redoStack.push(serializeDiagram());
-        applySnapshot(state.undoStack.pop());
+        restoreStep(state.undoStack.pop());
         showToast('Undid last action');
     };
 
     const redo = () => {
         if (!state.redoStack.length) return;
         state.undoStack.push(serializeDiagram());
-        applySnapshot(state.redoStack.pop());
+        restoreStep(state.redoStack.pop());
         showToast('Redid action');
     };
 
@@ -1048,7 +1072,10 @@
     // Auto-Layout & Multi-Node Alignment (Draw.io Arrange Tools)
     // =========================================================================
     const autoLayoutFlowchart = (direction = 'TB') => {
-        if (state.nodes.length < 2) return;
+        if (state.nodes.length < 2) {
+            showToast('Add at least two shapes to arrange', true);
+            return;
+        }
         pushHistory();
         const inDeg = new Map(state.nodes.map((n) => [n.id, 0]));
         const adj = new Map(state.nodes.map((n) => [n.id, []]));
@@ -1160,7 +1187,7 @@
             ctx.fillRect(0, 0, width, height);
         }
 
-        if (showGrid && !isTransparent && isExport) {
+        if (showGrid && !isTransparent) {
             ctx.fillStyle = isWhite ? 'rgba(15, 23, 42, 0.10)' : 'rgba(148, 163, 184, 0.12)';
             const step = 24;
             for (let gx = step / 2; gx < width; gx += step) {
@@ -1707,6 +1734,15 @@
         showToast(`Downloaded Flowchart PNG (${bgTheme} background)`);
     };
 
+    const copyDiagramPNG = async (bgTheme) => {
+        try {
+            await window.MantisCanvasCore.copyCanvasPng(renderOffscreenCanvas(bgTheme));
+            showToast('Copied the flow chart as PNG');
+        } catch (err) {
+            showToast(`Copy failed: ${err.message}`, true);
+        }
+    };
+
     const exportSVG = (bgTheme = 'transparent') => {
         const bounds = computeDiagramBounds();
         const isWhite = bgTheme === 'white';
@@ -1809,16 +1845,20 @@
         showToast(`Saved ${slug}.${ext}`);
     };
 
+    // A template, blank canvas or file replaces the diagram: undoable, and never written over the open saved document.
+    const loadDiagram = (diagram) => {
+        window.MantisStudio?.startNewDocument('flowchart');
+        pushHistory();
+        applySnapshot(diagram);
+        fitToScreen();
+    };
+
     const importProjectFile = (file) => {
         if (!file) return;
         const reader = new FileReader();
         reader.onload = () => {
             try {
-                const raw = JSON.parse(String(reader.result || '{}'));
-                const diag = raw.diagram || raw;
-                pushHistory();
-                applySnapshot(diag);
-                setTimeout(fitToScreen, 30);
+                loadDiagram(window.MantisCanvasCore.readProject(String(reader.result), 'flow chart', (raw) => raw.diagram || raw));
                 showToast(`Imported ${file.name}`);
             } catch (err) {
                 showToast(`Failed to import file: ${err.message}`, true);
@@ -1880,9 +1920,11 @@
         const rect = canvas.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
         const b = computeDiagramBounds();
-        const padTop = 64;
-        const padBottom = 56;
-        const padX = 56;
+        state.userMoved = false;
+        // Room for the floating toolbar and the zoom controls; the bounds already include a margin.
+        const padTop = 48;
+        const padBottom = 40;
+        const padX = 8;
         const availW = Math.max(200, rect.width - padX * 2);
         const availH = Math.max(180, rect.height - padTop - padBottom);
         state.zoom = Math.max(0.3, Math.min(1.12, Math.min(availW / b.w, availH / b.h)));
@@ -1897,7 +1939,7 @@
     const openInlineEditor = (targetItem, targetKind) => {
         const wrap = document.getElementById('fc-canvas-wrap');
         if (!wrap) return;
-        document.getElementById('fc-inline-editor')?.remove();
+        document.getElementById('fc-inline-editor')?.fcFinish(true);
 
         const textarea = document.createElement('textarea');
         textarea.id = 'fc-inline-editor';
@@ -1916,8 +1958,16 @@
         textarea.focus();
         textarea.select();
 
-        const commit = () => {
-            if (!textarea.isConnected) return;
+        // Removing the field fires its blur event, so only the first call counts
+        let finished = false;
+        const finish = textarea.fcFinish = (save) => {
+            if (finished) return;
+            finished = true;
+            const before = targetKind === 'note' ? targetItem.text : targetItem.label;
+            if (!save || textarea.value === (before || '')) {
+                textarea.remove();
+                return;
+            }
             pushHistory();
             if (targetKind === 'note') targetItem.text = textarea.value;
             else targetItem.label = textarea.value;
@@ -1927,13 +1977,14 @@
             requestRender();
         };
 
-        textarea.addEventListener('blur', commit);
+        textarea.addEventListener('blur', () => finish(true));
         textarea.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter' && !ev.shiftKey) {
                 ev.preventDefault();
-                commit();
+                finish(true);
             } else if (ev.key === 'Escape') {
-                textarea.remove();
+                ev.preventDefault();
+                finish(false);
             }
         });
     };
@@ -1957,7 +2008,7 @@
         </div>
     `;
 
-    const CAT_PILLS = [
+    const CATEGORY_CHOICES = [
         { id: 'all', label: 'All Shapes' },
         { id: 'flowchart', label: 'Flowchart' },
         { id: 'general', label: 'General' },
@@ -1971,20 +2022,25 @@
         pane.innerHTML = `
             <header class="dd-topbar">
                 <div class="dd-topbar-left">
-                    <div class="dd-brand-icon" style="color:#ffcc00; border-color:rgba(255,204,0,0.4);"><span class="material-symbols-outlined" aria-hidden="true">account_tree</span></div>
-                    <div class="dd-brand-title-wrap">
-                        <input type="text" id="fc-diagram-title-input" class="dd-brand-title-input" value="${esc(state.title)}" title="Click to rename flowchart">
-                    </div>
+                    <div class="dd-brand-icon"><span class="material-symbols-outlined" aria-hidden="true">account_tree</span></div>
+                    <input type="text" id="fc-diagram-title-input" class="dd-brand-title-input" value="${esc(state.title)}" title="Rename flow chart" aria-label="Flow chart name">
                 </div>
 
                 <div class="dd-topbar-center">
                     <div class="dd-dropdown" id="fc-templates-dropdown">
-                        <button type="button" class="dd-btn dd-btn-surface" id="fc-btn-templates">
-                            <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">auto_awesome</span>
-                            <span>Flowchart Templates</span>
-                            <span class="material-symbols-outlined" style="font-size:14px; opacity:0.65;" aria-hidden="true">keyboard_arrow_down</span>
+                        <button type="button" class="dd-btn dd-btn-surface" id="fc-btn-templates" title="New canvas, open a file or start from a template" aria-label="Templates">
+                            <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
+                            <span class="dd-btn-label">Templates</span>
+                            <span class="material-symbols-outlined" aria-hidden="true">keyboard_arrow_down</span>
                         </button>
-                        <div class="dd-dropdown-menu dark-scroll">
+                        <div class="dd-dropdown-menu dd-menu-start dark-scroll">
+                            <div class="dd-dropdown-sec">Start from</div>
+                            <button type="button" class="dd-dropdown-item" id="fc-btn-clear-all">
+                                <span class="material-symbols-outlined" aria-hidden="true">add</span> Blank canvas
+                            </button>
+                            <button type="button" class="dd-dropdown-item" id="fc-menu-import-file">
+                                <span class="material-symbols-outlined" aria-hidden="true">upload_file</span> Project file (.mantis-flow, .json)
+                            </button>
                             <div class="dd-dropdown-sec">Cyber &amp; SOC Playbooks</div>
                             <button type="button" class="dd-dropdown-item" data-fc-template="soc_playbook">
                                 <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">account_tree</span> SOC Alert Triage Swimlane Flow
@@ -1995,25 +2051,10 @@
                             <button type="button" class="dd-dropdown-item" data-fc-template="vuln_mgmt">
                                 <span class="material-symbols-outlined" style="color:#eab308;" aria-hidden="true">security</span> Vulnerability &amp; Patching Workflow
                             </button>
-                            <div class="dd-dropdown-sec">Auto-Layout</div>
-                            <button type="button" class="dd-dropdown-item" id="fc-menu-layout-tb">
-                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">sort</span> Auto-Layout Top-to-Bottom
-                            </button>
-                            <button type="button" class="dd-dropdown-item" id="fc-menu-layout-lr">
-                                <span class="material-symbols-outlined" style="color:#a855f7;" aria-hidden="true">swap_horiz</span> Auto-Layout Left-to-Right
-                            </button>
-                            <div class="dd-dropdown-sec">Canvas</div>
-                            <button type="button" class="dd-dropdown-item" id="fc-btn-clear-all" style="color:#fca5a5;">
-                                <span class="material-symbols-outlined" style="color:#ef4444;" aria-hidden="true">cleaning_services</span> New Blank Flowchart
-                            </button>
                         </div>
                     </div>
 
-                    <div class="dd-pill-group" role="group" aria-label="Font & History">
-                        <select id="fc-global-font" class="dd-font-select-top" title="Default Flowchart Font">
-                            ${renderFontOptionsHtml(state.defaultFont, false)}
-                        </select>
-                        <span class="dd-divider"></span>
+                    <div class="dd-pill-group" role="group" aria-label="History">
                         <button type="button" class="dd-btn icon-only" id="fc-btn-undo" title="Undo (Ctrl+Z)" disabled>
                             <span class="material-symbols-outlined" aria-hidden="true">undo</span>
                         </button>
@@ -2023,81 +2064,40 @@
                     </div>
                 </div>
 
+                <!-- The Workspace status, Save and Focus controls are added here by studio-common.js -->
                 <div class="dd-topbar-right">
-                    <div class="dd-pill-group" role="group" aria-label="Download PNG">
-                        <span class="dd-export-label"><span class="material-symbols-outlined" aria-hidden="true">download</span> PNG</span>
-                        <button type="button" class="dd-export-btn" id="fc-dl-png-transparent" title="Download PNG (Transparent Background)">
-                            <span class="dd-dot-swatch dd-dot-transparent"></span> Transparent
-                        </button>
-                        <button type="button" class="dd-export-btn" id="fc-dl-png-dark" title="Download PNG (Dark Background)">
-                            <span class="dd-dot-swatch dd-dot-dark"></span> Dark
-                        </button>
-                        <button type="button" class="dd-export-btn" id="fc-dl-png-white" title="Download PNG (White Background)">
-                            <span class="dd-dot-swatch dd-dot-white"></span> White
-                        </button>
-                    </div>
-
-                    <div class="dd-dropdown" id="fc-svg-dropdown">
-                        <button type="button" class="dd-btn dd-btn-surface" id="fc-btn-svg-menu">
-                            <span class="material-symbols-outlined" style="color:var(--dd-emerald);" aria-hidden="true">verified_user</span>
-                            <span>Project / SVG</span>
-                            <span class="material-symbols-outlined" style="font-size:14px; opacity:0.65;" aria-hidden="true">keyboard_arrow_down</span>
-                        </button>
-                        <div class="dd-dropdown-menu">
-                            <div class="dd-dropdown-sec">Editable Project Format (.mantis-flow)</div>
-                            <button type="button" class="dd-dropdown-item" id="fc-menu-export-flow">
-                                <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">download</span> Export .mantis-flow File (Ctrl+S)
-                            </button>
-                            <button type="button" class="dd-dropdown-item" id="fc-menu-import-file">
-                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">upload_file</span> Import .mantis-flow / .json File
-                            </button>
-                            <div class="dd-dropdown-sec">Vector SVG Download</div>
-                            <button type="button" class="dd-dropdown-item" data-fc-svg="transparent">
-                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">grid_on</span> SVG — Transparent BG
-                            </button>
-                            <button type="button" class="dd-dropdown-item" data-fc-svg="dark">
-                                <span class="material-symbols-outlined" style="color:#94a3b8;" aria-hidden="true">dark_mode</span> SVG — Dark BG
-                            </button>
-                            <button type="button" class="dd-dropdown-item" data-fc-svg="white">
-                                <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">light_mode</span> SVG — White BG
-                            </button>
-                        </div>
-                    </div>
-
-                    <input type="file" id="fc-project-file-input" accept=".mantis-flow,.mantis-draw,.json,application/json" style="display:none;">
-                    <input type="file" id="fc-img-file-input" accept="image/*" multiple style="display:none;">
-
-                    <button type="button" class="dd-btn dd-btn-surface icon-only" id="fc-btn-toggle-inspector" title="Toggle Right Properties Bar" style="width:34px;">
-                        <span class="material-symbols-outlined" aria-hidden="true">view_column</span>
-                    </button>
+                    ${window.MantisCanvasCore.exportMenuHtml('fc', state.canvasTheme, [
+                        ['project', 'Project file (.mantis-flow)', 'Opens again in this editor'],
+                        ['json', 'Diagram data (.json)', 'For scripts and other tools'],
+                    ])}
+                    <input type="file" id="fc-project-file-input" accept=".mantis-flow,.mantis-draw,.json,application/json" hidden>
+                    <input type="file" id="fc-img-file-input" accept="image/*" multiple hidden>
                 </div>
             </header>
 
-            <div class="dd-workspace ${state.paletteCollapsed ? 'palette-collapsed' : ''} ${state.inspectorCollapsed ? 'inspector-collapsed' : ''}" id="fc-workspace">
+            <div class="dd-workspace" id="fc-workspace">
                 <aside class="dd-palette" aria-label="Flowchart Shape Library">
                     <div class="dd-palette-header">
                         <div class="dd-palette-top-row">
-                            <span>Draw.io Shapes</span>
+                            <span>Shapes</span>
                             <button type="button" class="dd-inspector-collapse-btn" id="fc-btn-collapse-palette" title="Collapse Shapes Sidebar">
                                 <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_left</span>
                             </button>
                         </div>
                         <div class="dd-palette-search">
                             <span class="material-symbols-outlined" aria-hidden="true">search</span>
-                            <input type="text" id="fc-asset-search" placeholder="Search flowchart shapes...">
+                            <input type="search" id="fc-asset-search" placeholder="Search shapes" aria-label="Search shapes">
                         </div>
-                        <div class="dd-cat-pills" id="fc-cat-pills">
-                            ${CAT_PILLS.map((p) => `
-                                <button type="button" class="dd-cat-pill ${state.activeCatFilter === p.id ? 'active' : ''}" data-fc-cat-pill="${p.id}">${esc(p.label)}</button>
-                            `).join('')}
-                        </div>
+                        <select id="fc-cat-select" class="dd-font-select-top" aria-label="Shape category">
+                            ${CATEGORY_CHOICES.map((c) => `<option value="${c.id}">${esc(c.label)}</option>`).join('')}
+                        </select>
                     </div>
                     <div class="dd-palette-body dark-scroll" id="fc-palette-list"></div>
                 </aside>
 
-                <section class="dd-canvas-wrap theme-${state.canvasTheme}" id="fc-canvas-wrap">
+                <section class="dd-canvas-wrap" id="fc-canvas-wrap">
                     <div class="dd-floating-dock-wrap">
-                        <div style="display:flex; justify-content:flex-start; min-width:110px;">
+                        <div class="dd-dock-side">
                             <button type="button" class="dd-expand-palette-pill" id="fc-btn-expand-palette" title="Expand Shapes Sidebar">
                                 <span>Shapes</span>
                                 <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">keyboard_double_arrow_right</span>
@@ -2135,7 +2135,7 @@
                             </button>
                         </div>
 
-                        <div style="display:flex; justify-content:flex-end; min-width:110px;">
+                        <div class="dd-dock-side">
                             <button type="button" class="dd-expand-inspector-pill" id="fc-btn-expand-inspector" title="Expand Properties Bar">
                                 <span class="material-symbols-outlined" style="color:var(--dd-accent);" aria-hidden="true">keyboard_double_arrow_left</span>
                                 <span>Properties</span>
@@ -2146,27 +2146,15 @@
                     <canvas id="fc-canvas" class="dd-canvas"></canvas>
 
                     <div class="dd-canvas-hud-bottom">
-                        <div class="dd-canvas-hud-pill">
-                            <span>Canvas:</span>
-                            <div class="dd-bg-switcher">
-                                <button type="button" class="dd-bg-chip ${state.canvasTheme === 'dark' ? 'active' : ''}" data-fc-bg="dark">Dark</button>
-                                <button type="button" class="dd-bg-chip ${state.canvasTheme === 'white' ? 'active' : ''}" data-fc-bg="white">White</button>
-                                <button type="button" class="dd-bg-chip ${state.canvasTheme === 'transparent' ? 'active' : ''}" data-fc-bg="transparent">Transparent</button>
-                            </div>
-                            <span style="opacity:0.25;">|</span>
-                            <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
-                                <input type="checkbox" id="fc-chk-snap" ${state.snapToGrid ? 'checked' : ''}> Snap
-                            </label>
-                            <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
-                                <input type="checkbox" id="fc-chk-anim" ${state.animateFlows ? 'checked' : ''}> Animate
-                            </label>
-                        </div>
+                        <button type="button" class="dd-snap-btn" id="fc-btn-snap" title="Snap to grid while moving and resizing">
+                            <span class="material-symbols-outlined" aria-hidden="true">grid_on</span> Snap
+                        </button>
 
                         <div class="dd-zoom-controls">
                             <button type="button" class="dd-zoom-btn" id="fc-zoom-out" title="Zoom Out"><span class="material-symbols-outlined" aria-hidden="true">remove</span></button>
-                            <span class="dd-zoom-readout" id="fc-zoom-readout">100%</span>
+                            <button type="button" class="dd-zoom-readout" id="fc-zoom-readout" title="Reset zoom to 100%">100%</button>
                             <button type="button" class="dd-zoom-btn" id="fc-zoom-in" title="Zoom In"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
-                            <button type="button" class="dd-zoom-btn" id="fc-zoom-fit" title="Fit to Screen"><span class="material-symbols-outlined" aria-hidden="true">open_in_full</span></button>
+                            <button type="button" class="dd-zoom-btn dd-zoom-fit" id="fc-zoom-fit" title="Fit the whole flow chart on the canvas">Fit</button>
                         </div>
                     </div>
                 </section>
@@ -2192,6 +2180,7 @@
         renderInspector();
         bindStudioEvents();
         updateToolbarButtons();
+        syncCanvasSettings();
     };
 
     const renderPaletteList = () => {
@@ -2205,26 +2194,24 @@
             const items = cat.items.filter((it) => !q
                 || it.name.toLowerCase().includes(q)
                 || it.shape.toLowerCase().includes(q)
+                || cat.name.toLowerCase().includes(q)
                 || (it.sub && it.sub.toLowerCase().includes(q)));
             if (!items.length) return '';
             const isCollapsed = !q && catFilter === 'all' && state.collapsedCats.has(cat.id);
             return `
                 <div class="dd-cat-group ${isCollapsed ? 'collapsed' : ''}" data-cat-id="${esc(cat.id)}">
-                    <button type="button" class="dd-cat-header" data-fc-cat-toggle="${esc(cat.id)}">
-                        <span class="dd-cat-header-left">
-                            <span class="dd-cat-dot" style="background:${esc(cat.color)};"></span>
-                            <span>${esc(cat.name)}</span>
-                        </span>
+                    <button type="button" class="dd-cat-header" data-fc-cat-toggle="${esc(cat.id)}" aria-expanded="${!isCollapsed}">
+                        <span class="material-symbols-outlined dd-cat-caret" aria-hidden="true">keyboard_arrow_down</span>
+                        <span class="dd-cat-name">${esc(cat.name)}</span>
                         <span class="dd-cat-count">${items.length}</span>
-                        <span class="material-symbols-outlined dd-cat-caret" style="font-size:14px; color:#64748b;" aria-hidden="true">keyboard_arrow_down</span>
                     </button>
-                    <div class="dd-flow-grid">
+                    <div class="dd-tile-grid">
                         ${items.map((it) => `
-                            <button type="button" class="dd-flow-tile" draggable="true" data-fc-asset-type="${esc(it.type)}" title="Click or drag ${esc(it.name)}">
-                                <span class="dd-flow-tile-icon" style="background:${hexToRgba(it.color, 0.14)};">
+                            <button type="button" class="dd-tile" draggable="true" data-fc-asset-type="${esc(it.type)}" title="${esc(it.name)}${it.sub ? ` · ${esc(it.sub)}` : ''}&#10;Drag onto the canvas, or click to add">
+                                <span class="dd-tile-icon" style="color:${esc(it.color)};">
                                     ${getDrawioTileSvg(it.shape, it.color)}
                                 </span>
-                                <span class="dd-flow-tile-label">${esc(it.name)}</span>
+                                <span class="dd-tile-label">${esc(it.name)}</span>
                             </button>
                         `).join('')}
                     </div>
@@ -2232,8 +2219,20 @@
             `;
         }).join('');
 
-        container.innerHTML = html || '<div style="padding:20px; text-align:center; color:#64748b; font-size:0.76rem;">No matching shapes found.</div>';
+        container.innerHTML = html || '<p class="dd-palette-empty">No shapes match this search.</p>';
     };
+
+    const selectedNodes = () => state.nodes.filter((n) => state.selectedIds.has(n.id));
+
+    const renderItemActions = (deleteLabel, canDuplicate = true) => `
+        <div class="dd-insp-actions">
+            ${canDuplicate ? `<button type="button" class="dd-image-upload-btn" id="fc-insp-duplicate-btn" title="Duplicate">
+                <span class="material-symbols-outlined" aria-hidden="true">content_copy</span> Duplicate
+            </button>` : ''}
+            <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="fc-insp-delete-btn" title="Delete (Del)">
+                <span class="material-symbols-outlined" aria-hidden="true">delete</span> ${deleteLabel}
+            </button>
+        </div>`;
 
     const renderInspector = () => {
         const body = document.getElementById('fc-inspector-body');
@@ -2241,6 +2240,17 @@
         if (!body) return;
 
         const firstId = [...state.selectedIds][0];
+
+        if (state.selectedType === 'node' && state.selectedIds.size > 1) {
+            if (badge) badge.textContent = `${state.selectedIds.size} selected`;
+            body.innerHTML = window.MantisCanvasCore.multiInspectorHtml('fc', selectedNodes(), {
+                swatches: renderSwatches,
+                fontOptions: renderFontOptionsHtml,
+                actions: renderItemActions,
+            });
+            bindInspectorInputs();
+            return;
+        }
 
         if (state.selectedType === 'node' && firstId) {
             const n = state.nodes.find((it) => it.id === firstId);
@@ -2302,9 +2312,7 @@
                         ${renderSwatches(n.color || '#38bdf8', 'node-color')}
                     </div>
 
-                    <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="fc-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Shape
-                    </button>
+                    ${renderItemActions('Delete Shape')}
                 `;
                 bindInspectorInputs();
                 return;
@@ -2372,9 +2380,7 @@
                         <div class="dd-insp-sec-title">Color</div>
                         ${renderSwatches(e.color || '#38bdf8', 'edge-color')}
                     </div>
-                    <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="fc-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Connector
-                    </button>
+                    ${renderItemActions('Delete Connector', false)}
                 `;
                 bindInspectorInputs();
                 return;
@@ -2401,13 +2407,29 @@
                         <div class="dd-insp-sec-title">Swimlane Color</div>
                         ${renderSwatches(z.color || '#38bdf8', 'zone-color')}
                     </div>
-                    <button type="button" class="dd-image-upload-btn dd-dock-btn-danger" id="fc-insp-delete-btn" style="color:#fca5a5; border-color:rgba(239,68,68,0.22);">
-                        <span class="material-symbols-outlined" aria-hidden="true">delete</span> Delete Swimlane
-                    </button>
+                    ${renderItemActions('Delete Swimlane')}
                 `;
                 bindInspectorInputs();
                 return;
             }
+        }
+
+        const note = state.selectedType === 'note' && state.notes.find((it) => it.id === firstId);
+        if (note) {
+            if (badge) badge.textContent = 'Note';
+            body.innerHTML = `
+                <div class="dd-insp-section">
+                    <div class="dd-insp-sec-title">Note text</div>
+                    <div class="dd-field"><textarea id="fc-insp-note-text" aria-label="Note text">${esc(note.text || '')}</textarea></div>
+                </div>
+                <div class="dd-insp-section">
+                    <div class="dd-insp-sec-title">Color</div>
+                    ${renderSwatches(note.color || '#ffcc00', 'note-color')}
+                </div>
+                ${renderItemActions('Delete Note')}
+            `;
+            bindInspectorInputs();
+            return;
         }
 
         if (badge) badge.textContent = 'Canvas';
@@ -2433,19 +2455,32 @@
             </div>
 
             <div class="dd-insp-section">
-                <div class="dd-insp-sec-title">Project File (.mantis-flow)</div>
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
-                    <button type="button" class="dd-image-upload-btn" id="fc-insp-save-btn">
-                        <span class="material-symbols-outlined" style="color:#10b981;" aria-hidden="true">download</span> Save Flow
-                    </button>
-                    <button type="button" class="dd-image-upload-btn" id="fc-insp-open-btn">
-                        <span class="material-symbols-outlined" style="color:#ffcc00;" aria-hidden="true">upload</span> Open Flow
-                    </button>
+                <div class="dd-insp-sec-title">Background</div>
+                <div class="dd-segment" role="radiogroup" aria-label="Canvas background">
+                    ${[['dark', 'Dark'], ['white', 'White'], ['transparent', 'Transparent']].map(([id, label]) => `
+                        <button type="button" role="radio" data-fc-bg="${id}" aria-checked="${state.canvasTheme === id}">${label}</button>`).join('')}
+                </div>
+                <label class="dd-insp-check"><input type="checkbox" id="fc-chk-grid" ${state.showGrid ? 'checked' : ''}> Show grid</label>
+                <label class="dd-insp-check"><input type="checkbox" id="fc-chk-anim" ${state.animateFlows ? 'checked' : ''}> Animate flow connections</label>
+            </div>
+
+            <div class="dd-insp-section">
+                <div class="dd-insp-sec-title">
+                    <span>Typography</span>
+                    <button type="button" class="dd-insp-sec-link" id="fc-insp-apply-font-all" title="Apply this font to all existing elements">Apply to all</button>
+                </div>
+                <div class="dd-insp-row">
+                    <label>Default Font</label>
+                    <div class="dd-insp-row-control">
+                        <select id="fc-insp-global-font">
+                            ${renderFontOptionsHtml(state.defaultFont, false)}
+                        </select>
+                    </div>
                 </div>
             </div>
 
             <div class="dd-insp-section" style="font-size:0.72rem; color:#8b9bb4; line-height:1.5;">
-                <div class="dd-insp-sec-title">Draw.io Tips</div>
+                <div class="dd-insp-sec-title">Tips</div>
                 <div>• Select any shape and click its <strong>direction arrows</strong> to quick-add the next connected step.</div>
                 <div>• <strong>Double-click</strong> any shape to edit text directly on the canvas.</div>
             </div>
@@ -2458,8 +2493,59 @@
 
         document.getElementById('fc-insp-layout-tb')?.addEventListener('click', () => autoLayoutFlowchart('TB'));
         document.getElementById('fc-insp-layout-lr')?.addEventListener('click', () => autoLayoutFlowchart('LR'));
-        document.getElementById('fc-insp-save-btn')?.addEventListener('click', () => exportProjectFile('mantis-flow'));
-        document.getElementById('fc-insp-open-btn')?.addEventListener('click', () => document.getElementById('fc-project-file-input')?.click());
+        const globalFontInsp = document.getElementById('fc-insp-global-font');
+        if (globalFontInsp) {
+            globalFontInsp.addEventListener('change', (ev) => {
+                pushHistory();
+                state.defaultFont = ev.target.value;
+                saveToLocalStorage();
+                requestRender();
+            });
+        }
+
+        document.getElementById('fc-insp-apply-font-all')?.addEventListener('click', () => {
+            pushHistory();
+            state.nodes.forEach((n) => { n.fontFamily = state.defaultFont; });
+            state.edges.forEach((e) => { e.fontFamily = state.defaultFont; });
+            state.zones.forEach((z) => { z.fontFamily = state.defaultFont; });
+            state.notes.forEach((t) => { t.fontFamily = state.defaultFont; });
+            saveToLocalStorage();
+            requestRender();
+            showToast(`Applied ${state.defaultFont} to all diagram elements`);
+        });
+
+        document.querySelectorAll('#fc-inspector-body [data-fc-bg]').forEach((btn) => btn.addEventListener('click', () => {
+            state.canvasTheme = btn.dataset.fcBg;
+            syncCanvasSettings();
+            saveToLocalStorage();
+            renderInspector();
+            requestRender();
+        }));
+        for (const [id, key] of [['fc-chk-grid', 'showGrid'], ['fc-chk-anim', 'animateFlows']]) {
+            document.getElementById(id)?.addEventListener('change', (ev) => {
+                state[key] = ev.target.checked;
+                syncCanvasSettings();
+                saveToLocalStorage();
+                requestRender();
+            });
+        }
+
+        if (state.selectedType === 'node' && state.selectedIds.size > 1) {
+            window.MantisCanvasCore.bindMultiInspector('fc', selectedNodes(), {
+                getSize: getNodeSize,
+                pushHistory: () => pushHistory(),
+                changed: () => {
+                    saveToLocalStorage();
+                    requestRender();
+                },
+            });
+        }
+        const note = state.selectedType === 'note' && state.notes.find((it) => it.id === firstId);
+        document.getElementById('fc-insp-note-text')?.addEventListener('input', (ev) => {
+            note.text = ev.target.value;
+            saveToLocalStorage();
+            requestRender();
+        });
 
         if (state.selectedType === 'node' && firstId) {
             const n = state.nodes.find((it) => it.id === firstId);
@@ -2569,6 +2655,7 @@
         });
 
         document.getElementById('fc-insp-delete-btn')?.addEventListener('click', deleteSelected);
+        document.getElementById('fc-insp-duplicate-btn')?.addEventListener('click', duplicateSelected);
     };
 
     const setMode = (mode) => {
@@ -2615,7 +2702,10 @@
     };
 
     const deleteSelected = () => {
-        if (!state.selectedIds.size) return;
+        if (!state.selectedIds.size) {
+            showToast('Select something to delete first', true);
+            return;
+        }
         pushHistory();
         if (state.selectedType === 'node') {
             const delSet = new Set(state.selectedIds);
@@ -2638,6 +2728,47 @@
     // =========================================================================
     // Event Listeners
     // =========================================================================
+    const duplicateSelected = () => {
+        if (!state.selectedIds.size || state.selectedType === 'edge') {
+            showToast('Select a node, zone or note to duplicate', true);
+            return;
+        }
+        pushHistory();
+        const newIds = new Set();
+        if (state.selectedType === 'node') {
+            state.nodes.forEach((n) => {
+                if (state.selectedIds.has(n.id)) {
+                    const copy = { ...JSON.parse(JSON.stringify(n)), id: uid('n'), x: n.x + 30, y: n.y + 30 };
+                    state.nodes.push(copy);
+                    newIds.add(copy.id);
+                }
+            });
+        } else if (state.selectedType === 'zone') {
+            state.zones.forEach((z) => {
+                if (state.selectedIds.has(z.id)) {
+                    const copy = { ...JSON.parse(JSON.stringify(z)), id: uid('z'), x: z.x + 30, y: z.y + 30 };
+                    state.zones.push(copy);
+                    newIds.add(copy.id);
+                }
+            });
+        } else if (state.selectedType === 'note') {
+            state.notes.forEach((t) => {
+                if (state.selectedIds.has(t.id)) {
+                    const copy = { ...JSON.parse(JSON.stringify(t)), id: uid('t'), x: t.x + 25, y: t.y + 25 };
+                    state.notes.push(copy);
+                    newIds.add(copy.id);
+                }
+            });
+        }
+        if (newIds.size) {
+            state.selectedIds = newIds;
+            saveToLocalStorage();
+            renderInspector();
+            requestRender();
+            showToast('Duplicated selection');
+        }
+    };
+
     const bindStudioEvents = () => {
         const pane = document.getElementById('flowchart-draw-pane');
         const canvas = document.getElementById('fc-canvas');
@@ -2653,75 +2784,24 @@
             btn.addEventListener('click', () => setMode(btn.dataset.fcMode));
         });
 
-        document.getElementById('fc-global-font')?.addEventListener('change', (ev) => {
-            pushHistory();
-            state.defaultFont = ev.target.value;
-            saveToLocalStorage();
-            requestRender();
-        });
+        window.MantisCanvasCore.trackFieldEdits(pane, () => pushHistory());
+        window.MantisCanvasCore.bindMenus(pane);
 
         document.getElementById('fc-btn-undo')?.addEventListener('click', undo);
         document.getElementById('fc-btn-redo')?.addEventListener('click', redo);
         document.getElementById('fc-btn-delete')?.addEventListener('click', deleteSelected);
         document.getElementById('fc-btn-layout-tb')?.addEventListener('click', () => autoLayoutFlowchart('TB'));
         document.getElementById('fc-btn-layout-lr')?.addEventListener('click', () => autoLayoutFlowchart('LR'));
-        document.getElementById('fc-menu-layout-tb')?.addEventListener('click', () => autoLayoutFlowchart('TB'));
-        document.getElementById('fc-menu-layout-lr')?.addEventListener('click', () => autoLayoutFlowchart('LR'));
-
-        // Collapse / Expand Left & Right Bars
-        const setPaletteCollapsed = (c) => {
-            state.paletteCollapsed = !!c;
-            document.getElementById('fc-workspace')?.classList.toggle('palette-collapsed', state.paletteCollapsed);
-            setTimeout(requestRender, 30);
-        };
-        const setInspectorCollapsed = (c) => {
-            state.inspectorCollapsed = !!c;
-            document.getElementById('fc-workspace')?.classList.toggle('inspector-collapsed', state.inspectorCollapsed);
-            setTimeout(requestRender, 30);
-        };
-        document.getElementById('fc-btn-collapse-palette')?.addEventListener('click', () => setPaletteCollapsed(true));
-        document.getElementById('fc-btn-expand-palette')?.addEventListener('click', () => setPaletteCollapsed(false));
-        document.getElementById('fc-btn-collapse-inspector')?.addEventListener('click', () => setInspectorCollapsed(true));
-        document.getElementById('fc-btn-expand-inspector')?.addEventListener('click', () => setInspectorCollapsed(false));
-        document.getElementById('fc-btn-toggle-inspector')?.addEventListener('click', () => setInspectorCollapsed(!state.inspectorCollapsed));
-
-        // PNG & SVG Exports
-        document.getElementById('fc-dl-png-transparent')?.addEventListener('click', () => exportPNG('transparent'));
-        document.getElementById('fc-dl-png-dark')?.addEventListener('click', () => exportPNG('dark'));
-        document.getElementById('fc-dl-png-white')?.addEventListener('click', () => exportPNG('white'));
-
-        const closeDropdowns = () => pane.querySelectorAll('.dd-dropdown.open').forEach((d) => d.classList.remove('open'));
-        document.getElementById('fc-btn-templates')?.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const dd = document.getElementById('fc-templates-dropdown');
-            const was = dd?.classList.contains('open');
-            closeDropdowns();
-            if (!was) dd?.classList.add('open');
-        });
-        document.getElementById('fc-btn-svg-menu')?.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const dd = document.getElementById('fc-svg-dropdown');
-            const was = dd?.classList.contains('open');
-            closeDropdowns();
-            if (!was) dd?.classList.add('open');
-        });
-
-        pane.querySelectorAll('[data-fc-svg]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                exportSVG(btn.dataset.fcSvg);
-                closeDropdowns();
-            });
+        window.MantisCanvasCore.bindExportMenu('fc', {
+            png: exportPNG,
+            svg: exportSVG,
+            copy: copyDiagramPNG,
+            project: () => exportProjectFile('mantis-flow'),
+            json: () => exportProjectFile('json'),
         });
 
         const projInput = document.getElementById('fc-project-file-input');
-        document.getElementById('fc-menu-export-flow')?.addEventListener('click', () => {
-            exportProjectFile('mantis-flow');
-            closeDropdowns();
-        });
-        document.getElementById('fc-menu-import-file')?.addEventListener('click', () => {
-            projInput?.click();
-            closeDropdowns();
-        });
+        document.getElementById('fc-menu-import-file')?.addEventListener('click', () => projInput?.click());
         projInput?.addEventListener('change', (ev) => {
             const file = ev.target.files?.[0];
             if (file) importProjectFile(file);
@@ -2768,45 +2848,38 @@
             btn.addEventListener('click', () => {
                 const key = btn.dataset.fcTemplate;
                 if (TEMPLATES[key]) {
-                    pushHistory();
-                    applySnapshot(TEMPLATES[key]());
-                    setTimeout(fitToScreen, 30);
+                    loadDiagram(TEMPLATES[key]());
                     showToast(`Loaded flowchart: ${state.title}`);
                 }
-                closeDropdowns();
             });
         });
 
         document.getElementById('fc-btn-clear-all')?.addEventListener('click', () => {
-            pushHistory();
-            applySnapshot({ title: 'Untitled Flowchart', defaultFont: state.defaultFont, zones: [], nodes: [], edges: [], notes: [] });
-            closeDropdowns();
+            loadDiagram({ title: 'Untitled Flowchart', defaultFont: state.defaultFont, zones: [], nodes: [], edges: [], notes: [] });
+            showToast('Started a blank canvas. Undo brings the previous flow chart back.');
         });
 
-        pane.querySelectorAll('[data-fc-bg]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                state.canvasTheme = btn.dataset.fcBg;
-                wrap.className = `dd-canvas-wrap theme-${state.canvasTheme}`;
-                pane.querySelectorAll('[data-fc-bg]').forEach((b) => b.classList.toggle('active', b === btn));
-                requestRender();
-            });
+        document.getElementById('fc-btn-snap')?.addEventListener('click', () => {
+            state.snapToGrid = !state.snapToGrid;
+            syncCanvasSettings();
+            saveToLocalStorage();
         });
 
-        document.getElementById('fc-chk-snap')?.addEventListener('change', (e) => { state.snapToGrid = e.target.checked; });
-        document.getElementById('fc-chk-anim')?.addEventListener('change', (e) => { state.animateFlows = e.target.checked; requestRender(); });
-        document.getElementById('fc-zoom-in')?.addEventListener('click', () => { state.zoom = Math.min(2.5, state.zoom * 1.15); requestRender(); });
-        document.getElementById('fc-zoom-out')?.addEventListener('click', () => { state.zoom = Math.max(0.28, state.zoom / 1.15); requestRender(); });
+        const zoomBy = (factor) => {
+            window.MantisCanvasCore.zoomBy(canvas, state, factor, 0.25, 2.6);
+            requestRender();
+        };
+        document.getElementById('fc-zoom-in')?.addEventListener('click', () => zoomBy(1.15));
+        document.getElementById('fc-zoom-out')?.addEventListener('click', () => zoomBy(1 / 1.15));
+        document.getElementById('fc-zoom-readout')?.addEventListener('click', () => zoomBy(1 / state.zoom));
         document.getElementById('fc-zoom-fit')?.addEventListener('click', fitToScreen);
 
         document.getElementById('fc-asset-search')?.addEventListener('input', (ev) => {
             state.searchQuery = ev.target.value;
             renderPaletteList();
         });
-        document.getElementById('fc-cat-pills')?.addEventListener('click', (ev) => {
-            const pill = ev.target.closest('[data-fc-cat-pill]');
-            if (!pill) return;
-            state.activeCatFilter = pill.dataset.fcCatPill;
-            pane.querySelectorAll('[data-fc-cat-pill]').forEach((b) => b.classList.toggle('active', b === pill));
+        document.getElementById('fc-cat-select')?.addEventListener('change', (ev) => {
+            state.activeCatFilter = ev.target.value;
             renderPaletteList();
         });
 
@@ -2857,6 +2930,7 @@
 
             if (ev.button === 1 || state.spacePressed || state.mode === 'pan') {
                 state.isPanning = true;
+                state.userMoved = true;
                 state.dragStartScreen = { x: ev.clientX - state.panX, y: ev.clientY - state.panY };
                 return;
             }
@@ -2915,14 +2989,14 @@
             const nodeResizeHit = hitTestNodeResize(wpt.x, wpt.y);
             if (nodeResizeHit) {
                 const sz = getNodeSize(nodeResizeHit);
-                pushHistory();
+                armHistory();
                 state.resizingNode = { node: nodeResizeHit, startW: sz.w, startH: sz.h, sx: wpt.x, sy: wpt.y };
                 return;
             }
 
             const endHandleHit = hitTestEdgeEndHandle(wpt.x, wpt.y);
             if (endHandleHit) {
-                pushHistory();
+                armHistory();
                 state.draggingEdgeEnd = { edge: endHandleHit.edge, end: endHandleHit.end, x: wpt.x, y: wpt.y };
                 requestRender();
                 return;
@@ -2954,7 +3028,7 @@
                     state.selectedType = 'node';
                     state.selectedIds = new Set([nodeHit.id]);
                 }
-                pushHistory();
+                armHistory();
                 state.dragStartWorld = wpt;
                 state.draggingItems = state.nodes.filter((n) => state.selectedIds.has(n.id)).map((n) => ({ item: n, ox: n.x, oy: n.y }));
                 renderInspector();
@@ -2966,7 +3040,7 @@
             if (noteHit) {
                 state.selectedType = 'note';
                 state.selectedIds = new Set([noteHit.id]);
-                pushHistory();
+                armHistory();
                 state.dragStartWorld = wpt;
                 state.draggingItems = [{ item: noteHit, ox: noteHit.x, oy: noteHit.y }];
                 renderInspector();
@@ -2985,7 +3059,7 @@
 
             const zoneResize = hitTestZoneResize(wpt.x, wpt.y);
             if (zoneResize && state.selectedType === 'zone' && state.selectedIds.has(zoneResize.id)) {
-                pushHistory();
+                armHistory();
                 state.resizingZone = { zone: zoneResize, startW: zoneResize.w, startH: zoneResize.h, sx: wpt.x, sy: wpt.y };
                 return;
             }
@@ -2994,7 +3068,7 @@
             if (zoneHit) {
                 state.selectedType = 'zone';
                 state.selectedIds = new Set([zoneHit.id]);
-                pushHistory();
+                armHistory();
                 state.dragStartWorld = wpt;
                 state.draggingItems = [{ item: zoneHit, ox: zoneHit.x, oy: zoneHit.y }];
                 renderInspector();
@@ -3041,6 +3115,7 @@
             }
             if (state.resizingNode) {
                 const rn = state.resizingNode;
+                commitHistory();
                 rn.node.w = Math.max(70, snap(rn.startW + (wpt.x - rn.sx) * 2));
                 rn.node.h = Math.max(50, snap(rn.startH + (wpt.y - rn.sy) * 2));
                 saveToLocalStorage();
@@ -3049,6 +3124,7 @@
             }
             if (state.resizingZone) {
                 const rz = state.resizingZone;
+                commitHistory();
                 rz.zone.w = Math.max(160, snap(rz.startW + (wpt.x - rz.sx)));
                 rz.zone.h = Math.max(120, snap(rz.startH + (wpt.y - rz.sy)));
                 saveToLocalStorage();
@@ -3058,6 +3134,8 @@
             if (state.draggingItems && state.dragStartWorld) {
                 const dx = wpt.x - state.dragStartWorld.x;
                 const dy = wpt.y - state.dragStartWorld.y;
+                if (state.beforeDrag && Math.hypot(dx, dy) * state.zoom < 3) return; // a click, not a drag
+                commitHistory();
                 state.draggingItems.forEach(({ item, ox, oy }) => {
                     item.x = snap(ox + dx);
                     item.y = snap(oy + dy);
@@ -3085,6 +3163,8 @@
         window.addEventListener('mouseup', (ev) => {
             const p = document.getElementById('flowchart-draw-pane');
             if (!p || p.style.display === 'none') return;
+            // Runs after the handlers below: a press that changed nothing leaves no undo step.
+            setTimeout(() => { state.beforeDrag = null; }, 0);
 
             if (state.isPanning) {
                 state.isPanning = false;
@@ -3126,6 +3206,7 @@
                 if (dNode) {
                     const otherId = de.end === 'to' ? de.edge.from : de.edge.to;
                     if (dNode.id !== otherId) {
+                        commitHistory();
                         if (de.end === 'to') {
                             de.edge.to = dNode.id;
                             de.edge.toPort = dPort ? dPort.port.side : null;
@@ -3232,28 +3313,30 @@
             state.zoom = Math.max(0.25, Math.min(2.6, state.zoom * factor));
             state.panX = mx - before.x * state.zoom;
             state.panY = my - before.y * state.zoom;
+            state.userMoved = true;
             requestRender();
         }, { passive: false });
 
-        if (typeof ResizeObserver !== 'undefined') {
-            const ro = new ResizeObserver(() => {
-                const p = document.getElementById('flowchart-draw-pane');
-                if (p && p.style.display !== 'none') requestRender();
-            });
-            ro.observe(wrap);
-        }
+        window.MantisCanvasCore.keepView(canvas, { state, fit: fitToScreen, render: requestRender });
         if (!state.globalEventsBound) {
             state.globalEventsBound = true;
-            document.addEventListener('click', (e) => {
-                if (!e.target.closest('.dd-dropdown')) closeDropdowns();
-            });
             window.addEventListener('keydown', (e) => {
                 const pane = document.getElementById('flowchart-draw-pane');
                 if (!pane || pane.style.display === 'none') return;
                 const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
                 if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
 
+                if (e.key === 'Escape' && !e.defaultPrevented && (state.selectedIds.size || state.mode !== 'select')) {
+                    e.preventDefault();
+                    state.selectedIds.clear();
+                    state.selectedType = null;
+                    setMode('select');
+                    renderInspector();
+                    requestRender();
+                    return;
+                }
                 if (e.code === 'Space') {
+                    if (canvas.matches(':hover')) e.preventDefault(); // do not press the button that was used last
                     state.spacePressed = true;
                     return;
                 }
@@ -3267,17 +3350,9 @@
                     redo();
                     return;
                 }
-                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                    e.preventDefault();
-                    saveToLocalStorage();
-                    showToast('Flow chart saved');
-                    return;
-                }
                 if (e.key === 'Delete' || e.key === 'Backspace') {
-                    if (state.selectedId) {
-                        e.preventDefault();
-                        deleteSelection();
-                    }
+                    e.preventDefault();
+                    deleteSelected();
                     return;
                 }
                 const toolKeys = { v: 'select', c: 'connect', z: 'zone', t: 'text', h: 'pan' };
@@ -3320,19 +3395,15 @@
                     getPayload: () => serializeDiagram(),
                     applyDocument: (doc) => {
                         if (doc && doc.payload) {
-                            applySnapshot(doc.payload);
-                            if (doc.title) state.title = doc.title;
-                            const ti = document.getElementById('fc-title-input');
-                            if (ti) ti.value = state.title;
-                            saveToLocalStorage();
-                            requestRender();
-                            setTimeout(fitToScreen, 40);
+                            state.undoStack = [];
+                            state.redoStack = [];
+                            applySnapshot({ ...doc.payload, title: doc.title || doc.payload.title });
+                            fitToScreen();
                         }
                     },
                 });
             }
             startAnimationLoop();
-            setTimeout(fitToScreen, 60);
         } else {
             startAnimationLoop();
             setTimeout(requestRender, 20);

@@ -30,7 +30,7 @@
         return grid(id, items, { heads: ['Date', 'Organization named', ...(groups ? ['Group'] : []), ...(country ? ['Country'] : []), ...(sector ? ['Sector'] : [])], many: 'claims', always: true, sizes: [10, 25, 50], detail, date: when, text: v => [v.name, v.group, v.country, v.sector, v.website, v.description].join(' '),
             filters: [{ key: 'group', label: 'Groups', of: v => v.group || 'Not stated' }, { key: 'country', label: 'Countries', of: v => v.country || 'Not stated' }, { key: 'sector', label: 'Sectors', of: v => v.sector || 'Not stated' }, { key: 'month', label: 'Months', of: v => when(v).slice(0, 7) || 'No date' }],
             sort: { newest: ['Newest first', (a, b) => when(b).localeCompare(when(a))], oldest: ['Oldest first', (a, b) => (when(a) || '~').localeCompare(when(b) || '~')], name: ['Name', (a, b) => a.name.localeCompare(b.name)] },
-            row: (v, toggle) => `<tr><td class="cap-time">${toggle}${cell(when(v))}</td><td class="shx-wide">${esc(v.name)}</td>${groups ? `<td>${cell(v.group)}</td>` : ''}${country ? `<td>${cell(v.country)}</td>` : ''}${sector ? `<td class="shx-wide">${cell(v.sector)}</td>` : ''}</tr>` }) + (items.length ? note(CLAIM) : '');
+            row: (v, toggle) => `<tr><td class="cap-time">${toggle}${cell(when(v))}</td><td class="shx-wide">${esc(v.name)}</td>${groups ? `<td>${cell(v.group)}</td>` : ''}${country ? `<td>${M.country(v.country) || cell('')}</td>` : ''}${sector ? `<td class="shx-wide">${cell(v.sector)}</td>` : ''}</tr>` }) + (items.length ? note(CLAIM) : '');
     }
     const target = (html, id) => html.replace(/data-obs-set=/g, `data-obs-for="${esc(id)}" data-obs-set=`);
     function timeline(id, items) {
@@ -39,7 +39,7 @@
         return drawn ? drawn + note(`By the date of discovery, or of publication when no discovery is stated.${none ? ` ${count(none, 'claim')} without a date ${none === 1 ? 'is' : 'are'} not shown.` : ''} A click filters the table above.`) : '';
     }
     function spread(id, items) {
-        const part = (title, key, found) => found.length < 2 ? '' : `<div><h5 class="shx-head">${title}</h5>${M.rankList(found.slice(0, 10).map(f => ({ value: f.value, count: f.n })), { name: r => esc(r.value), denominator: items.length, attrs: r => `data-obs-for="${esc(id)}" data-obs-set="${esc(`${key}=${r.value}`)}" title="Show only these claims"` })}${found.length > 10 ? note(`10 of ${found.length} are shown.`) : ''}</div>`;
+        const part = (title, key, found) => found.length < 2 ? '' : `<div><h5 class="shx-head">${title}</h5>${M.rankList(found.slice(0, 10).map(f => ({ value: f.value, count: f.n })), { name: r => key === 'country' ? M.country(r.value) : esc(r.value), denominator: items.length, attrs: r => `data-obs-for="${esc(id)}" data-obs-set="${esc(`${key}=${r.value}`)}" title="Show only these claims"` })}${found.length > 10 ? note(`10 of ${found.length} are shown.`) : ''}</div>`;
         const body = part('Countries', 'country', tally(items, v => v.country)) + part('Sectors', 'sector', tally(items, v => v.sector));
         return body ? `<div class="cap-split">${body}</div>${note('Counts of the loaded claims, not of the whole dataset of the provider.')}` : '';
     }

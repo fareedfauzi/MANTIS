@@ -11,7 +11,7 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
@@ -98,14 +98,80 @@ CREATE TABLE IF NOT EXISTS aem_catalog (  -- descriptions of public checks, the 
     source TEXT NOT NULL, name TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL DEFAULT '', categories TEXT NOT NULL DEFAULT '[]', cve TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', imported_at TEXT NOT NULL, PRIMARY KEY(source, name)
 );
+CREATE TABLE IF NOT EXISTS aem_import_findings (  -- what one import said about a finding, so that two imports can be compared
+    import_id INTEGER NOT NULL REFERENCES aem_imports(id) ON DELETE CASCADE, finding_id INTEGER NOT NULL REFERENCES aem_findings(id) ON DELETE CASCADE, result TEXT NOT NULL, PRIMARY KEY(import_id, finding_id)
+);
+CREATE TABLE IF NOT EXISTS aem_snapshots (  -- the figures of the dashboard, once a day
+    org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, day TEXT NOT NULL, counts TEXT NOT NULL, PRIMARY KEY(org_id, day)
+);
+CREATE TABLE IF NOT EXISTS aem_last_ids (  -- numbers that cases refer to are never given to another record, also after a deletion
+    name TEXT PRIMARY KEY, id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aem_exposures (  -- version 3: what an external provider answered about one approved asset. Figures and states only, never a record
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, asset_id INTEGER NOT NULL REFERENCES aem_assets(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL, capability TEXT NOT NULL, type TEXT NOT NULL, metric TEXT NOT NULL, result TEXT NOT NULL, partial TEXT NOT NULL DEFAULT '', schema_version INTEGER NOT NULL,
+    credential_scope TEXT NOT NULL, observed_at TEXT NOT NULL, retrieved_at TEXT NOT NULL, retrieved_by TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', note TEXT NOT NULL DEFAULT '',
+    reviewed_by TEXT NOT NULL DEFAULT '', reviewed_at TEXT NOT NULL DEFAULT '', finding_id INTEGER REFERENCES aem_findings(id) ON DELETE SET NULL, cases TEXT NOT NULL DEFAULT '[]',
+    UNIQUE(asset_id, provider, capability, credential_scope, retrieved_at)
+);
+CREATE TABLE IF NOT EXISTS aem_exposure_checks (  -- the last request for an asset, also when it failed. A failure never removes an observation
+    asset_id INTEGER NOT NULL REFERENCES aem_assets(id) ON DELETE CASCADE, org_id INTEGER NOT NULL REFERENCES aem_organizations(id) ON DELETE CASCADE, provider TEXT NOT NULL,
+    credential_scope TEXT NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', checked_at TEXT NOT NULL, checked_by TEXT NOT NULL, PRIMARY KEY(asset_id, provider, credential_scope)
+);
+CREATE INDEX IF NOT EXISTS aem_exposure_org ON aem_exposures(org_id, retrieved_at);
+CREATE INDEX IF NOT EXISTS aem_import_finding ON aem_import_findings(finding_id);
 CREATE INDEX IF NOT EXISTS aem_audit_org ON aem_audit_log(org_id, id);
 CREATE INDEX IF NOT EXISTS aem_observation_asset ON aem_observations(asset_id, id);
 CREATE INDEX IF NOT EXISTS aem_technology_asset ON aem_technologies(asset_id);
-CREATE INDEX IF NOT EXISTS aem_applicability_cve ON aem_applicability(org_id, cve);
+CREATE INDEX IF NOT EXISTS aem_applicability_place ON aem_applicability(org_id, cve, COALESCE(asset_id, 0));
 CREATE INDEX IF NOT EXISTS aem_finding_asset ON aem_findings(org_id, asset_id);
 CREATE INDEX IF NOT EXISTS aem_history_finding ON aem_finding_history(finding_id);
 CREATE INDEX IF NOT EXISTS aem_catalog_cve ON aem_catalog(cve);
 """
+
+# Version 2 (see data_safety.SCHEMA_VERSIONS). Added to the tables above in this order, in new and in existing databases.
+_COLUMNS = (
+    ("aem_organizations", "subsidiaries", "TEXT NOT NULL DEFAULT '[]'"), ("aem_organizations", "vendors", "TEXT NOT NULL DEFAULT '[]'"),
+    ("aem_assets", "ownership", "TEXT NOT NULL DEFAULT 'unknown'"), ("aem_assets", "tags", "TEXT NOT NULL DEFAULT '[]'"), ("aem_assets", "notes", "TEXT NOT NULL DEFAULT ''"),
+    ("aem_imports", "name", "TEXT NOT NULL DEFAULT ''"), ("aem_imports", "tool", "TEXT NOT NULL DEFAULT ''"), ("aem_imports", "started_at", "TEXT NOT NULL DEFAULT ''"), ("aem_imports", "finished_at", "TEXT NOT NULL DEFAULT ''"),
+    ("aem_imports", "coverage", "TEXT NOT NULL DEFAULT '{}'"), ("aem_imports", "status", "TEXT NOT NULL DEFAULT 'complete'"), ("aem_imports", "error", "TEXT NOT NULL DEFAULT ''"),
+    ("aem_findings", "cases", "TEXT NOT NULL DEFAULT '[]'"), ("aem_relevance", "cases", "TEXT NOT NULL DEFAULT '[]'"),
+)
+
+
+_REFERENCED = ("aem_organizations", "aem_findings", "aem_relevance", "aem_exposures")
+_KINDS = {"finding": "aem_findings", "relevance": "aem_relevance", "exposure": "aem_exposures"}  # in the reference of a case
+
+
+def _prepare(db: sqlite3.Connection, path: str) -> None:
+    """Creates the tables, and adds what an older database lacks after a checked copy was made. Runs again without effect."""
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        existing = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        statements = [s for s in re.sub(r"--[^\n]*", "", SCHEMA).split(";") if s.strip()]
+        if "aem_organizations" not in existing:
+            for statement in statements:
+                db.execute(statement)
+        missing = [c for c in _COLUMNS if c[1] not in {r[1] for r in db.execute(f"PRAGMA table_info({c[0]})")}]
+        if "aem_organizations" in existing and missing:
+            data_safety.ensure_backup(path, "before-v2")
+        elif "aem_organizations" in existing and "aem_exposures" not in existing:
+            data_safety.ensure_backup(path, "before-v3")
+        for table, column, kind in missing:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        if "aem_organizations" in existing and ("aem_assets", "ownership") in {c[:2] for c in missing}:
+            # An approved asset was "part of the organization". Nobody has said yet whose the others are.
+            db.execute("UPDATE aem_assets SET ownership='owned' WHERE approval='approved'")
+        for statement in statements:  # also new tables of an older database
+            db.execute(statement)
+        for table in _REFERENCED:
+            db.execute(f"INSERT INTO aem_last_ids VALUES(?, (SELECT COALESCE(MAX(id),0) FROM {table})) ON CONFLICT DO UPDATE SET id=MAX(id, excluded.id)", (table,))
+        db.execute("UPDATE aem_last_ids SET id=MAX(id, (SELECT COALESCE(MAX(org_id),0) FROM aem_audit_log)) WHERE name='aem_organizations'")
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
 
 
 class NotFound(LookupError):
@@ -124,11 +190,15 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def days_ago(days: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+
+
 def moment(value: Any) -> str:
     """A time in UTC as text that sorts by time. Empty when the value is not a date."""
     text = str(value or "").strip()
     try:
-        when = datetime.fromtimestamp(int(text), timezone.utc) if re.fullmatch(r"\d{9,10}", text) else datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", text.replace("Z", "+00:00")))
+        when = datetime.fromtimestamp(int(text), timezone.utc) if re.fullmatch(r"\d{9,10}", text) else datetime.fromisoformat(re.sub(r"\.\d+", "", text.replace("Z", "+00:00")))
     except (ValueError, OverflowError, OSError):
         return ""
     return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
@@ -153,9 +223,9 @@ def connect(write: bool = False):
         db.execute("PRAGMA foreign_keys=ON")
         if path not in _ready:
             with _ready_lock:
-                db.execute("PRAGMA journal_mode=WAL")
-                db.executescript(SCHEMA)
-                _ready.add(path)
+                if path not in _ready:
+                    _prepare(db, path)
+                    _ready.add(path)
         with db:
             if write:  # taken first, so that what is read cannot change before it is saved
                 db.execute("BEGIN IMMEDIATE")
@@ -177,12 +247,18 @@ def audit(db: sqlite3.Connection, org_id: int, user: Dict[str, Any], action: str
                (org_id, str(user.get("id") or ""), user_name(user), action, entity, entity_id, json.dumps(details), now()))
 
 
+def new_id(db: sqlite3.Connection, table: str) -> int:
+    """The next number of a table in _REFERENCED. SQLite alone would use the number of a deleted last row again."""
+    db.execute(f"UPDATE aem_last_ids SET id=MAX(id, (SELECT COALESCE(MAX(id),0) FROM {table}))+1 WHERE name=?", (table,))
+    return db.execute("SELECT id FROM aem_last_ids WHERE name=?", (table,)).fetchone()[0]
+
+
 def user_name(user: Dict[str, Any]) -> str:
     return str(user.get("username") or user.get("id") or "")
 
 
 # ---- Organization profiles ----
-_ORG_LISTS = ("aliases", "regions", "domains", "networks", "interests")
+_ORG_LISTS = ("aliases", "regions", "domains", "networks", "interests", "subsidiaries", "vendors")
 # Registries sell names below these endings, so an entry would cover other organizations too.
 _SHARED_ENDINGS = re.compile(r"(?:co|com|net|org|gov|ac|edu|go|or|ne|gob|gouv)\.[a-z]{2}|(?:github|gitlab|netlify|vercel|web|firebaseapp|azurewebsites|cloudfront|herokuapp|blogspot|pages|workers)\.(?:io|app|net|com|dev)")
 
@@ -250,7 +326,7 @@ def save_organization(data: Dict[str, Any], user: Dict[str, Any], org_id: int | 
     clean, stamp = clean_organization(data), now()
     with connect(write=True) as db:
         if org_id is None:
-            fields = {**clean, "owner_id": str(user.get("id") or ""), "owner_name": user_name(user), "created_at": stamp, "updated_at": stamp}
+            fields = {"id": new_id(db, "aem_organizations"), **clean, "owner_id": str(user.get("id") or ""), "owner_name": user_name(user), "created_at": stamp, "updated_at": stamp}
             org_id = db.execute(f"INSERT INTO aem_organizations({','.join(fields)}) VALUES({','.join('?' * len(fields))})", tuple(fields.values())).lastrowid
             audit(db, org_id, user, "created", "organization", org_id, name=clean["name"])
         else:
@@ -271,6 +347,31 @@ def delete_organization(org_id: int, user: Dict[str, Any]) -> None:
         db.execute("DELETE FROM aem_organizations WHERE id=?", (org_id,))
         db.execute("DELETE FROM aem_audit_log WHERE org_id=?", (org_id,))  # its entries name the assets
         audit(db, org_id, user, "deleted", "organization", org_id)
+
+
+def source_state(reference: str, added_at: str, user: Dict[str, Any]) -> Dict[str, str] | None:
+    """Whether the record that a case refers to still exists, for example "aem:finding:3:12". None for other references.
+
+    Only a person who may read the case gets here, and the case already names the organization."""
+    match = re.fullmatch(r"aem:(finding|relevance|exposure):(\d{1,15}):(\d{1,15})", str(reference or ""))
+    if not match:
+        return None
+    kind, org_id, number = match[1], int(match[2]), int(match[3])
+    if not Path(DB).exists():
+        return {"state": "unavailable", "text": "Exposure Management has no records on this computer, so the original cannot be opened. The copy in this case stays."}
+    with connect() as db:
+        org = db.execute("SELECT owner_id, is_shared, created_at FROM aem_organizations WHERE id=?", (org_id,)).fetchone()
+        added = moment(added_at) or now()
+        if not org or moment(org["created_at"]) > added:
+            gone = db.execute("SELECT created_at FROM aem_audit_log WHERE org_id=? AND entity='organization' AND action='deleted' ORDER BY id DESC LIMIT 1", (org_id,)).fetchone()
+            return {"state": "deleted", "text": f"The profile that this came from was deleted{f' on {gone[0][:10]}' if gone else ''}. The original cannot be opened or checked again. The copy in this case stays."}
+        created = "(SELECT MIN(changed_at) FROM aem_finding_history WHERE finding_id=r.id)" if kind == "finding" else "r.retrieved_at" if kind == "exposure" else "r.created_at"
+        row = db.execute(f"SELECT {created} AS created_at FROM {_KINDS[kind]} r WHERE r.id=? AND r.org_id=?", (number, org_id)).fetchone()
+        if not row or moment(row["created_at"]) > added:  # a later record with the same number is another one
+            return {"state": "deleted", "text": "The original record was deleted in Exposure Management. It cannot be opened or checked again. The copy in this case stays."}
+        if not (org["is_shared"] or _may_manage(org, user)):
+            return {"state": "no_access", "text": "The original is in a profile that you may not open. Ask its owner or an administrator."}
+    return {"state": "available", "text": ""}
 
 
 def audit_log(org_id: int, user: Dict[str, Any], limit: int = 100, offset: int = 0) -> Dict[str, Any]:

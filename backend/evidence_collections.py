@@ -940,7 +940,7 @@ def search_files(
     """Owner-scoped cross-collection file and hash search preserving restricted-source boundaries."""
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
-    clauses = [f"c.{access[0]}" if not access[0].startswith("c.") and "owner_id" in access[0] else access[0]]
+    clauses = [re.sub(r"\bowner_id\b", "c.owner_id", access[0])]  # the condition can be wrapped, such as COALESCE(owner_id, '')
     args: List[Any] = list(access[1])
     q_clean = (q or "").strip().lower()
     if q_clean:

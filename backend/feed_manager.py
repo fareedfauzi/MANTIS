@@ -4,7 +4,7 @@ import json
 import logging
 import sqlite3
 import requests
-from feed_intel import BROKEN_FEEDS, KASPERSKY_FEEDS, SCHEMA_VERSION, _failure_text, connect, disabled_reason, failure_kind, feed_sync_stages, init_db, kaspersky_token
+from feed_intel import BROKEN_FEEDS, KASPERSKY_FEEDS, SCHEMA_VERSION, _failure_text, connect, disabled_reason, failure_kind, feed_sync_stages, init_db, kaspersky_locked_reason, kaspersky_sources, kaspersky_token, UNSAFE_FEEDS
 
 logger = logging.getLogger("mantis.feed_manager")
 
@@ -105,6 +105,7 @@ def get_feed_list(tip_key: str = ""):
     except Exception:
         netapi_meta = {}
     now_ts = datetime.now(timezone.utc)
+    readable = kaspersky_sources(tip_key)
     for source in sources:
         interval_s = int(INTERVALS.get(source["id"], 12 * 3600))
         source["refresh_interval_seconds"] = interval_s
@@ -124,7 +125,9 @@ def get_feed_list(tip_key: str = ""):
         if source["id"] in KASPERSKY_FEEDS:
             source["requires_tip_key"] = True
             if not kaspersky_token(tip_key):
-                source.update(enabled=0, status="not-configured", record_count=0, last_success="", error="", problem="", problem_text="", is_stale=False)
+                source.update(enabled=0, status="not-configured", record_count=0, last_success="", error="", problem="", problem_text="", is_stale=False, locked_reason=kaspersky_locked_reason())
+            elif source["id"] not in readable:  # loaded with another token, or access was denied
+                source.update(record_count=0, last_success="", is_stale=False)
         if phish_feeds.is_openphish_url(source["source_url"]):
             source.update(
                 export_blocked=phish_feeds.LICENSE_NOTE,
@@ -212,7 +215,9 @@ def export_feed_csv(feed_ids: list[str]):
 
 def toggle_feed(fid: str, enabled: bool, tip_key: str = ""):
     if fid in KASPERSKY_FEEDS and enabled and not kaspersky_token(tip_key):
-        return {"ok": False, "status": 400, "reason": "Configure a Kaspersky TIP API token to enable this feed."}
+        return {"ok": False, "status": 400, "reason": kaspersky_locked_reason()}
+    if fid in UNSAFE_FEEDS and enabled:
+        return {"ok": False, "status": 409, "reason": BROKEN_FEEDS[fid][2] + "."}
     init_db()
     conn = connect()
     try:

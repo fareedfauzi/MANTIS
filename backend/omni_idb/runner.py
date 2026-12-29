@@ -1018,9 +1018,9 @@ def _run_one(index: int, sample: Sample, request: RunRequest, q, cancelled: thre
                     "file_type": sample.kind.label,
                     "architecture": "x64" if is_64 else "x86",
                 },
-                "category": "Malware Analysis Report",
+                "category": "Not classified",
                 "provider": {"used": [settings.provider]},
-                "badges": ["Exported AI Workspace", settings.provider, "Threat Attribution"],
+                "badges": ["Exported AI Workspace", settings.provider] + (["Threat Attribution"] if attr_meta.get("hypothesis") not in (None, "", "Under Analysis") else []),
                 "attribution_hypothesis": attr_meta.get("hypothesis", ""),
                 "attribution_confidence": attr_meta.get("confidence", ""),
             }

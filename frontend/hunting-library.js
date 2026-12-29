@@ -13,7 +13,7 @@
     pane.innerHTML=`<header class="page-header"><div class="page-header-main"><div class="page-header-title-row"><span class="material-symbols-outlined page-header-icon" data-nav-icon-tab="hunting-library" aria-hidden="true">target</span><h1 class="page-header-title">Threat Hunting Library</h1></div>
         <p class="page-header-description">Search, inspect, and convert native hunting queries for SIEM and EDR platforms.</p></div>
         <div class="page-header-actions"><button type="button" id="hl-sync-all" class="sigma-btn-sync">${icon('sync')} <span>Sync Repos</span></button></div></header>
-      <div class="sigma-header-nav"><div class="sigma-nav-tabs">${tab('explorer','checklist','Queries Explorer','active')}${tab('convert','swap_horiz','Convert Query')}${tab('manager','tune','Manager')}</div></div>
+      <div class="sigma-header-nav"><div class="mantis-tabs sigma-nav-tabs">${tab('explorer','checklist','Queries Explorer','active')}${tab('convert','swap_horiz','Convert Query')}${tab('manager','tune','Manager')}</div></div>
       <div class="sigma-content-area">
         <div id="hl-status" class="hd-alert" role="status" hidden></div>
 
@@ -147,6 +147,7 @@
         try{await navigator.clipboard.writeText($('hl-native-output').value);converterStatus('Converted query copied.','ok')}
         catch(e){converterStatus('Copy failed: '+e.message,true)}
     };
+    const canManage=()=>!window.MantisAuth?.getUser?.()||window.MantisAuth.isAdmin(); // everyone uses the same repositories
     const openHistory=new Map(); // repository -> history rows shown in the Manager
 
     function repoRow(r){
@@ -158,8 +159,8 @@
             <span class="sgm-row-count">${Number(r.count||0).toLocaleString()} entries</span>
             <div class="sgm-row-actions">
               <button type="button" class="sgm-icon-btn" data-action="history" aria-expanded="${Boolean(history)}" title="Synchronization history" aria-label="Synchronization history for ${esc(r.name)}">${icon('history')}</button>
-              <button type="button" class="sgm-icon-btn" data-action="sync" title="Synchronize" aria-label="Synchronize ${esc(r.name)}" ${r.state==='running'?'disabled':''}><span class="material-symbols-outlined ${r.state==='running'?'mantis-spin':''}" aria-hidden="true">sync</span></button>
-              <button type="button" class="sgm-icon-btn danger" data-action="remove" title="Remove" aria-label="Remove ${esc(r.name)}">${icon('delete')}</button></div></div>
+              ${canManage()?`<button type="button" class="sgm-icon-btn" data-action="sync" title="Synchronize" aria-label="Synchronize ${esc(r.name)}" ${r.state==='running'?'disabled':''}><span class="material-symbols-outlined ${r.state==='running'?'mantis-spin':''}" aria-hidden="true">sync</span></button>
+              <button type="button" class="sgm-icon-btn danger" data-action="remove" title="Remove" aria-label="Remove ${esc(r.name)}">${icon('delete')}</button>`:''}</div></div>
             ${r.error?`<div class="hd-alert error">Last synchronization failed: ${esc(r.error)}</div>`:''}
             ${history?`<div class="hd-history">${history.length?`<table><thead><tr><th>Finished</th><th>Result</th><th>Details</th></tr></thead><tbody>${history.map(h=>`<tr><td>${esc((h.finished||'').slice(0,16).replace('T',' '))}</td><td>${esc(h.state)}</td><td>${esc(h.detail)}</td></tr>`).join('')}</tbody></table>`:'No synchronization history yet.'}</div>`:''}</div>`;
     }
@@ -167,10 +168,11 @@
     async function loadRepos(){
         try {
             repos=await api('/repos');
-            $('hl-repos').innerHTML=repos.map(repoRow).join('')||'<div class="sgm-empty">No repositories. Add one above.</div>';
+            $('hl-repos').innerHTML=repos.map(repoRow).join('')||'<div class="sgm-empty">'+(canManage()?'No repositories. Add one above.':'No repositories. An administrator can add them.')+'</div>';
             const names=new Set(repos.map(r=>r.name));
             [...selectedRepos].forEach(n=>{if(!names.has(n))selectedRepos.delete(n)});
             window.renderRepoFilter($('hl-repo-pills'),repos.map(r=>({id:r.name,name:r.name,count:r.count})),selectedRepos,restartSearch);
+            $('hl-sync-all').hidden=$('hl-add-form').hidden=!canManage();
             const busy=repos.filter(r=>r.state==='running').length;
             $('hl-running').textContent=busy?`Synchronizing ${busy} ${busy===1?'repository':'repositories'}...`:'';
             $('hl-sync-all').disabled=busy>0;

@@ -1,7 +1,10 @@
+import errno
 import os
-import sys
+import platform
+import re
 import shutil
 import logging
+import time
 from typing import Dict, Any, List, Optional
 from pathlib import Path
 
@@ -67,6 +70,51 @@ def get_deployment_mode() -> str:
 def is_server_mode() -> bool:
     """Check if server mode is active."""
     return get_deployment_mode() == "server"
+
+
+def get_bind_host(mode: Optional[str] = None) -> str:
+    """The address MANTIS listens on. MANTIS_HOST decides. Without it a Workstation is reachable from this computer only."""
+    return os.environ.get("MANTIS_HOST", "").strip() or ("0.0.0.0" if (mode or get_deployment_mode()) == "server" else "127.0.0.1")
+
+
+LISTENING: Dict[str, Any] = {}  # host and port as Uvicorn reported them (console_logging.py)
+
+
+def _env_file_value(name: str) -> str:
+    try:
+        with open(ENV_PATH, "r", encoding="utf-8") as f:
+            values = [line.split("=", 1)[1].strip().strip("\"'") for line in f if line.strip().startswith(f"{name}=")]
+        return values[-1] if values else ""
+    except OSError:
+        return ""
+
+
+def _os_release() -> str:
+    """Python 3.11 and older call Windows 11 "10". The build number tells them apart."""
+    release, build = platform.release(), platform.version().rpartition(".")[2]
+    return "11" if platform.system() == "Windows" and release == "10" and build.isdigit() and int(build) >= 22000 else release
+
+
+def get_runtime_info() -> Dict[str, Any]:
+    """What runs now, for the Deployment page. `restart_required` names settings in .env that differ from the running process."""
+    host, port = LISTENING.get("host") or "", LISTENING.get("port")
+    if not host and os.environ.get("MANTIS_HOST", "").strip():  # the launchers pass on what they give to Uvicorn
+        host, port = os.environ["MANTIS_HOST"].strip(), os.environ.get("MANTIS_PORT") or None
+    pending = []
+    saved_mode = _env_file_value("MANTIS_MODE").lower()
+    if saved_mode and (saved_mode in ("server", "team_server", "team", "headless")) != is_server_mode():
+        pending.append("MANTIS_MODE")
+    saved_host = _env_file_value("MANTIS_HOST")
+    if saved_host and host and saved_host != host:
+        pending.append("MANTIS_HOST")
+    return {
+        "os": platform.system() or os.name,
+        "os_release": _os_release(),
+        "host": host,
+        "port": int(port) if str(port or "").isdigit() else None,
+        "reach": "unknown" if not host else "local" if host in ("localhost", "::1") or host.startswith("127.") else "network",
+        "restart_required": pending,
+    }
 
 
 def set_deployment_mode(new_mode: str) -> str:
@@ -141,9 +189,9 @@ def ensure_server_directories() -> Dict[str, str]:
                     "MANTIS Server Staging Directory\n"
                     "=================================\n\n"
                     "- samples/ : Drop malware binaries (.exe, .bin, .elf, etc.) here.\n"
-                    "             They will appear in Binary Lab & Similarity dropdowns.\n\n"
+                    "             They will appear in Malware Analysis and Reverse Engineering Utilities.\n\n"
                     "- stealer_logs/ : Drop credential logs (.zip, .rar, folders) here.\n"
-                    "                 They will appear in Credential Stealer drop selection.\n"
+                    "                 They will appear when an administrator adds an evidence source in Stealer Intelligence.\n"
                 )
         except Exception:
             pass
@@ -224,39 +272,73 @@ def get_all_tools_status() -> Dict[str, Any]:
     }
 
 
-def list_staging_items(category: str = "all") -> Dict[str, List[Dict[str, Any]]]:
-    """List files/folders available in the staging directories."""
+STAGING_CATEGORIES = ("samples", "stealer_logs")
+_STAGING_REF = re.compile(r"staging:(samples|stealer_logs)/([^/\\\x00-\x1f]{1,255})")
+_UNFINISHED = re.compile(r"\.upload-.*\.tmp|.*\.[0-9a-f]{32}\.part")
+_WINDOWS_DEVICE = re.compile(r"(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", re.IGNORECASE)
+
+
+def _staging_dir(category: str) -> str:
+    if category == "samples":
+        return STAGING_SAMPLES_DIR
+    if category == "stealer_logs":
+        return STAGING_STEALER_DIR
+    raise ValueError("Invalid staging category. Expected 'samples' or 'stealer_logs'.")
+
+
+def _staging_listed(name: str) -> bool:
+    return not name.startswith(".") and name.lower() != "readme.txt" and not _UNFINISHED.fullmatch(name)
+
+
+def staging_ref(category: str, name: str) -> str:
+    """The name of a shared file for the browser and for later requests. It says nothing about folders of the server."""
+    return f"staging:{category}/{name}"
+
+
+def resolve_staging_ref(ref: str, category: str) -> str:
+    """The path of a shared file. Only direct entries of the folder count, also when a link in it points elsewhere."""
+    match = _STAGING_REF.fullmatch(str(ref or "").strip())
+    if not match or match[1] != category or not _staging_listed(match[2]):
+        raise ValueError("This is not a file of the shared storage for this module.")
+    root = Path(_staging_dir(category)).resolve()
+    path = (root / match[2]).resolve()
+    if path.parent != root:
+        raise ValueError("This is not a file of the shared storage for this module.")
+    if not path.exists():
+        raise ValueError(f"'{match[2]}' is no longer in the shared storage. Refresh the list and choose again.")
+    return str(path)
+
+
+def list_staging_items(category: str = "all", *, host_paths: bool = False) -> Dict[str, List[Dict[str, Any]]]:
+    """Files and folders of the shared storage. Every response uses this form. `path` is added for administrators only."""
     result: Dict[str, List[Dict[str, Any]]] = {}
-
-    def scan_dir(target_dir: str) -> List[Dict[str, Any]]:
-        if not os.path.exists(target_dir):
-            return []
-        items = []
+    for name in STAGING_CATEGORIES:
+        if category not in ("all", name):
+            continue
+        result[name] = items = []
         try:
-            for entry in os.scandir(target_dir):
-                if entry.name.startswith(".") or entry.name == "README.txt":
-                    continue
-                try:
-                    stat = entry.stat()
-                    items.append({
-                        "name": entry.name,
-                        "path": os.path.abspath(entry.path),
-                        "is_dir": entry.is_dir(),
-                        "size_bytes": stat.st_size if entry.is_file() else 0,
-                        "modified": int(stat.st_mtime),
-                    })
-                except OSError:
-                    continue
-        except Exception as e:
-            logger.warning(f"Error scanning staging dir {target_dir}: {e}")
+            entries = list(os.scandir(_staging_dir(name)))
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            logger.warning("Error scanning shared storage %s: %s", name, e)
+            continue
+        for entry in entries:
+            if not _staging_listed(entry.name):
+                continue
+            try:
+                stat, is_dir = entry.stat(), entry.is_dir()
+            except OSError:
+                continue
+            items.append({
+                "ref": staging_ref(name, entry.name),
+                "name": entry.name,
+                "is_dir": is_dir,
+                "size_bytes": 0 if is_dir else stat.st_size,
+                "modified": int(stat.st_mtime),
+                **({"path": os.path.abspath(entry.path)} if host_paths else {}),
+            })
         items.sort(key=lambda x: x["name"].lower())
-        return items
-
-    if category in ("all", "samples"):
-        result["samples"] = scan_dir(STAGING_SAMPLES_DIR)
-    if category in ("all", "stealer_logs"):
-        result["stealer_logs"] = scan_dir(STAGING_STEALER_DIR)
-
     return result
 
 
@@ -275,23 +357,25 @@ def max_staging_upload_bytes() -> int:
         return 512 * 1024 * 1024
 
 
+def _staging_filename(filename: str) -> str:
+    name = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if (not name or len(name) > 200 or not _staging_listed(name) or re.search(r'[<>:"|?*\x00-\x1f]', name)
+            or name.endswith(".") or _WINDOWS_DEVICE.fullmatch(name)):
+        raise ValueError("This file name is reserved or contains characters that a server cannot store. Rename the file.")
+    return name
+
+
 def save_staging_file(category: str, filename: str, file_obj) -> Dict[str, Any]:
     """Save an uploaded file into the staging drop zone with size limits and atomic collision protection."""
     import tempfile
 
-    if category == "samples":
-        target_dir = STAGING_SAMPLES_DIR
-    elif category == "stealer_logs":
-        target_dir = STAGING_STEALER_DIR
-    else:
-        raise ValueError(f"Invalid staging category: {category}. Expected 'samples' or 'stealer_logs'.")
-
+    target_dir = _staging_dir(category)
+    safe_name = _staging_filename(filename)
     os.makedirs(target_dir, exist_ok=True)
-    safe_name = os.path.basename(filename).strip()
-    if not safe_name or safe_name.startswith(".") or safe_name.lower() == "readme.txt":
-        raise ValueError(f"Invalid or reserved filename: {filename}")
-
     dest_path = os.path.join(target_dir, safe_name)
+    conflict = StagingConflictError(f"A file named '{safe_name}' already exists. Rename the file before uploading.")
+    if os.path.lexists(dest_path):
+        raise conflict
     limit = max_staging_upload_bytes()
     size_bytes = 0
     tmp_path = None
@@ -299,26 +383,18 @@ def save_staging_file(category: str, filename: str, file_obj) -> Dict[str, Any]:
     try:
         with tempfile.NamedTemporaryFile(dir=target_dir, prefix=".upload-", suffix=".tmp", delete=False) as f_out:
             tmp_path = f_out.name
-            if hasattr(file_obj, "read"):
-                while True:
-                    chunk = file_obj.read(1024 * 64)
-                    if not chunk:
-                        break
-                    size_bytes += len(chunk)
-                    if size_bytes > limit:
-                        raise StagingLimitError(f"File '{safe_name}' exceeds maximum staging upload size ({limit:,} bytes).")
-                    f_out.write(chunk)
-            elif isinstance(file_obj, (bytes, bytearray)):
-                size_bytes = len(file_obj)
+            chunks = [bytes(file_obj)] if isinstance(file_obj, (bytes, bytearray)) else iter(lambda: file_obj.read(1024 * 256), b"")
+            for chunk in chunks:
+                size_bytes += len(chunk)
                 if size_bytes > limit:
-                    raise StagingLimitError(f"File '{safe_name}' exceeds maximum staging upload size ({limit:,} bytes).")
-                f_out.write(file_obj)
-            else:
-                raise TypeError("Unsupported file object type for saving staging upload.")
+                    raise StagingLimitError(f"'{safe_name}' is larger than the limit of {limit / 1024 ** 2:,.0f} MB." if limit >= 1024 ** 2 else f"'{safe_name}' is larger than the limit of {limit:,} bytes.")
+                f_out.write(chunk)
         try:
             os.link(tmp_path, dest_path)
-        except FileExistsError as exc:
-            raise StagingConflictError(f"A staged file named '{safe_name}' already exists in {category}. Rename the file before uploading.") from exc
+        except FileExistsError:
+            raise conflict from None
+        except OSError:  # a file system without hard links
+            _publish_copy(tmp_path, dest_path, conflict)
     finally:
         if tmp_path and os.path.exists(tmp_path):
             try:
@@ -326,50 +402,81 @@ def save_staging_file(category: str, filename: str, file_obj) -> Dict[str, Any]:
             except OSError:
                 pass
 
-    return {
-        "name": safe_name,
-        "path": os.path.abspath(dest_path),
-        "size_bytes": size_bytes,
-        "category": category,
-    }
+    return {"ref": staging_ref(category, safe_name), "name": safe_name, "category": category, "size_bytes": size_bytes}
+
+
+def _publish_copy(source: str, target: str, conflict: Exception) -> None:
+    try:
+        out = open(target, "xb")
+    except FileExistsError:
+        raise conflict from None
+    try:
+        with out, open(source, "rb") as f:
+            shutil.copyfileobj(f, out)
+    except OSError:
+        os.remove(target)
+        raise
+
+
+def staging_upload_outcome(category: str, filename: str, file_obj) -> Dict[str, Any]:
+    """Saves one file of an upload and reports it. A problem never stops the other files and never shows internals."""
+    shown = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1][:200]
+    try:
+        return {"name": shown, "status": "saved", "http": 200, "detail": "", "item": save_staging_file(category, filename, file_obj)}
+    except StagingLimitError as e:
+        status, http, detail = "too_large", 413, str(e)
+    except StagingConflictError as e:
+        status, http, detail = "conflict", 409, str(e)
+    except ValueError as e:
+        status, http, detail = "invalid", 400, str(e)
+    except OSError as e:
+        logger.exception("Saving an upload to the shared storage failed")
+        status, http, detail = "failed", 500, "The server could not save this file. An administrator finds the reason in the log."
+        if e.errno == errno.ENOSPC:
+            http, detail = 507, "The server has no free disk space for this file."
+    return {"name": shown, "status": status, "http": http, "detail": detail, "item": None}
+
+
+def remove_unfinished_uploads(older_than_s: int = 3600) -> int:
+    """Removes what an interrupted upload left behind. These parts were never listed. Complete files are never touched."""
+    removed = 0
+    for category in STAGING_CATEGORIES:
+        try:
+            entries = list(os.scandir(_staging_dir(category)))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if _UNFINISHED.fullmatch(entry.name) and entry.is_file(follow_symlinks=False) and entry.stat().st_mtime < time.time() - older_than_s:
+                    os.remove(entry.path)
+                    removed += 1
+            except OSError:
+                continue
+    if removed:
+        logger.info("Removed %d unfinished uploads from the shared storage.", removed)
+    return removed
 
 
 def delete_staging_file(category: str, filename: str) -> bool:
-    """Delete a file from the designated staging drop zone."""
-    if category == "samples":
-        target_dir = STAGING_SAMPLES_DIR
-    elif category == "stealer_logs":
-        target_dir = STAGING_STEALER_DIR
-    else:
-        raise ValueError(f"Invalid staging category: {category}")
-
-    safe_name = os.path.basename(filename).strip()
-    if not safe_name or safe_name.lower() == "readme.txt":
+    """Delete one entry of the shared storage. A link is removed, never what it points to."""
+    name = str(filename or "")
+    if name != os.path.basename(name.replace("\\", "/")).strip() or not _staging_listed(name):
         return False
-
-    dest_path = os.path.join(target_dir, safe_name)
-    if os.path.exists(dest_path) and os.path.isfile(dest_path):
-        try:
-            os.remove(dest_path)
-            return True
-        except Exception as e:
-            logger.warning(f"Failed to delete staging file {dest_path}: {e}")
-            raise e
-    elif os.path.exists(dest_path) and os.path.isdir(dest_path):
-        try:
-            shutil.rmtree(dest_path)
-            return True
-        except Exception as e:
-            logger.warning(f"Failed to delete staging folder {dest_path}: {e}")
-            raise e
-    return False
+    path = os.path.join(_staging_dir(category), name)
+    if os.path.islink(path) or os.path.isfile(path):
+        os.remove(path)
+    elif os.path.isdir(path):
+        shutil.rmtree(path)
+    else:
+        return False
+    return True
 
 
 def get_deployment_summary() -> Dict[str, Any]:
     """Complete summary of deployment mode, paths, tools, and staging state."""
     mode = get_deployment_mode()
     tools = get_all_tools_status()
-    staging = list_staging_items("all")
+    staging = list_staging_items("all", host_paths=True)
 
     return {
         "mode": mode,
@@ -385,6 +492,19 @@ def get_deployment_summary() -> Dict[str, Any]:
         },
         "tools": tools,
         "staging": staging,
+        "staging_max_bytes": max_staging_upload_bytes(),
+        "runtime": get_runtime_info(),
+    }
+
+
+def get_analyst_summary() -> Dict[str, Any]:
+    """The same summary for people who do not administer the server: no folders, addresses or tool paths of the host."""
+    return {
+        "mode": get_deployment_mode(),
+        "is_server": is_server_mode(),
+        "tools": {name: {"found": bool(tool.get("found"))} for name, tool in get_all_tools_status().items()},
+        "staging": list_staging_items("all"),
+        "staging_max_bytes": max_staging_upload_bytes(),
     }
 
 

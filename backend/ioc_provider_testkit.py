@@ -1,6 +1,7 @@
 """Helpers for the tests of the IOC Search providers. No request leaves the computer."""
 import copy
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -133,7 +134,8 @@ def view(name, *items):
 
 
 def assert_safe(parts):
-    page = "".join(parts.values())
+    # The bundled flags are the only pictures that a result may contain.
+    page = re.sub(r'<img class="country-flag" src="assets/flags/[a-z]{2}\.svg" alt="" width="20" height="15" loading="lazy">', "", "".join(parts.values()))
     assert "<script" not in page and "<img" not in page and "javascript:" not in page and "undefined" not in page and "[object" not in page
     assert all("data-ai-withheld" in html for html in parts.values())
     return page

@@ -172,6 +172,8 @@ def collect_exports() -> list[dict]:
 def collect_strings() -> list[dict]:
     import idautils
 
+    from .ida_strings import whole_string
+
     rows = []
     try:
         strings = idautils.Strings()
@@ -180,11 +182,11 @@ def collect_strings() -> list[dict]:
         strings = idautils.Strings()
     for item in strings:
         try:
-            text = str(item)
+            ea, text = whole_string(item)
         except Exception:
             continue
         if text:
-            rows.append({"address": int(item.ea), "text": text})
+            rows.append({"address": ea, "text": text})
     return rows
 
 

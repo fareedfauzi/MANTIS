@@ -143,12 +143,13 @@ def run_full_data_update(force: bool = False, caller: str = "scheduler") -> Dict
         # 3. Update PoC Index
         try:
             import pocindex_mod
-            logger.info("Auto-updater: Verifying PoC Index...")
-            if hasattr(pocindex_mod, "update_if_needed"):
-                pocindex_mod.update_if_needed()
-            elif hasattr(pocindex_mod, "init_poc_index"):
-                pocindex_mod.init_poc_index()
-            results["poc_index"] = {"status": "success"}
+            if caller == "user_api":  # a person asked for it. Otherwise the index has its own update loop.
+                logger.info("Auto-updater: Updating the PoC Index...")
+                pocindex_mod._download_worker()
+                sync = pocindex_mod.get_sync_status()
+                results["poc_index"] = {"status": "error" if sync.get("state") == "error" else "success", "message": sync.get("message", "")}
+            else:
+                results["poc_index"] = {"status": "skipped", "message": "The index updates itself."}
         except Exception as e:
             logger.error(f"Auto-updater PoC Index failed: {e}")
             results["poc_index"] = {"status": "error", "error": str(e)}

@@ -1,5 +1,5 @@
 /**
- * MANTIS Settings — GitHub Target Repositories (Structured Catalog + Bulk Edit)
+ * MANTIS Settings — GitHub Intelligence Sources (list and bulk edit)
  *
  * Syncs bidirectionally with #github-repos and #btn-save-repos so all existing
  * app.js localStorage/save/search logic continues working unchanged.
@@ -76,10 +76,10 @@
         if (!ta || !listEl) return;
 
         const repos = parseRepos(ta.value);
-        if (countEl) countEl.textContent = `${repos.length} ${repos.length === 1 ? 'repository' : 'repositories'}`;
+        if (countEl) countEl.textContent = `${repos.length} ${repos.length === 1 ? 'source' : 'sources'}`;
 
         if (!repos.length) {
-            listEl.innerHTML = `<div class="gh-empty">No target repositories configured. Add one above or restore defaults.</div>`;
+            listEl.innerHTML = `<div class="gh-empty">No sources yet. Add one above or restore the defaults.</div>`;
             syncDirtyState();
             return;
         }
@@ -95,7 +95,7 @@
                     <a class="gh-icon-btn" href="https://github.com/${encodeURI(repo)}" target="_blank" rel="noopener noreferrer" title="Open on GitHub" aria-label="Open ${esc(repo)} on GitHub">
                         <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
                     </a>
-                    <button type="button" class="gh-icon-btn gh-remove-btn" data-remove-repo="${esc(repo)}" title="Remove repository" aria-label="Remove ${esc(repo)}">
+                    <button type="button" class="gh-icon-btn gh-remove-btn" data-remove-repo="${esc(repo)}" title="Remove source" aria-label="Remove ${esc(repo)}">
                         <span class="material-symbols-outlined" aria-hidden="true">delete</span>
                     </button>
                 </div>
@@ -144,7 +144,7 @@
         }
         const current = parseRepos(ta.value);
         if (current.some((r) => r.toLowerCase() === raw.toLowerCase())) {
-            showError(`${raw} is already in the target list.`);
+            showError(`${raw} is already a source.`);
             input.focus();
             return;
         }

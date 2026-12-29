@@ -23,6 +23,7 @@ import cti_db
 import country_names
 import intel_reports as ir_mod
 from ai_provider_normalizers import _WITHHELD_RE, article_text_allowed, is_withheld, may_store
+from data_safety import add_column
 
 logger = logging.getLogger("mantis.cti_intel_extract")
 
@@ -236,10 +237,8 @@ def ensure_tables(conn) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_cti_kb_ov_target ON cti_kb_overlays(target_kb_id, status)")
 
     for table, columns in _ADDED_COLUMNS.items():
-        present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
         for name, declaration in columns:
-            if name not in present:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+            add_column(conn, table, name, declaration)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_cti_ext_scope ON cti_extractions(article_id, owner_scope, superseded_by)")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS cti_review_events (

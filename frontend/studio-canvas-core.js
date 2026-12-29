@@ -248,34 +248,309 @@
         }
     }
 
-    function attachNarrowPanels(toolType) {
-        const workspaceId = { diagram: 'dd-workspace', flowchart: 'fc-workspace', mindmap: 'mm-workspace', mapchart: 'map-workspace' }[toolType];
-        if (!workspaceId) return;
-        const workspace = document.getElementById(workspaceId);
-        if (!workspace || workspace.classList.contains('studio-narrow-workspace')) return;
-        workspace.classList.add('studio-narrow-workspace');
-        const controls = document.createElement('div');
-        controls.className = 'studio-narrow-controls';
-        for (const [key, label] of [['palette', 'Tools'], ['inspector', 'Properties']]) {
-            const panel = workspace.querySelector(`:scope > .dd-${key}`);
-            if (!panel) continue;
-            panel.id ||= `${workspaceId}-${key}`;
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'sigma-btn-secondary hd-small';
-            button.textContent = label;
-            button.setAttribute('aria-controls', panel.id);
+    /* ----------------------------------------------------------------------
+       Studio shell: menus, side panels, focus mode and fitted view.
+       Shared by the visualization studios; each keeps its own editor.
+       ---------------------------------------------------------------------- */
+    const STUDIO_PREFIX = { diagram: 'dd', flowchart: 'fc', mindmap: 'mm', mapchart: 'map' };
+    const PANELS = {
+        palette: { min: 196, max: 420, width: 244, grow: 1, label: 'left panel' },
+        inspector: { min: 240, max: 460, width: 276, grow: -1, label: 'properties panel' },
+    };
+    const narrow = window.matchMedia('(max-width: 900px)');
+    const studioWorkspace = (toolType) => document.getElementById(`${STUDIO_PREFIX[toolType]}-workspace`);
+
+    function readLayout(toolType) {
+        try { return JSON.parse(localStorage.getItem(`mantis_studio_layout_${toolType}`)) || {}; } catch { return {}; }
+    }
+    function writeLayout(toolType, change) {
+        try { localStorage.setItem(`mantis_studio_layout_${toolType}`, JSON.stringify({ ...readLayout(toolType), ...change })); } catch { /* layout is a convenience only */ }
+    }
+
+    /** Opens or closes a side panel. On narrow screens a panel floats over the canvas, one at a time. */
+    function setPanel(toolType, side, open) {
+        const workspace = studioWorkspace(toolType);
+        if (!workspace) return;
+        if (narrow.matches) {
+            if (open) workspace.dataset.narrowPanel = side;
+            else if (workspace.dataset.narrowPanel === side) delete workspace.dataset.narrowPanel;
+        } else {
+            workspace.classList.toggle(`${side}-collapsed`, !open);
+            writeLayout(toolType, { [`${side}Closed`]: !open });
+        }
+    }
+
+    function attachStudioPanels(toolType) {
+        const workspace = STUDIO_PREFIX[toolType] && studioWorkspace(toolType);
+        if (!workspace || workspace.dataset.panels) return;
+        workspace.dataset.panels = '1';
+        const prefix = STUDIO_PREFIX[toolType];
+        const saved = readLayout(toolType);
+        for (const [side, panel] of Object.entries(PANELS)) {
+            const aside = workspace.querySelector(`:scope > .dd-${side}`);
+            if (!aside) continue;
+            const setWidth = (value, save = true) => {
+                const width = Math.round(Math.max(panel.min, Math.min(panel.max, Number(value) || panel.width)));
+                workspace.style.setProperty(`--studio-${side}`, `${width}px`);
+                handle.setAttribute('aria-valuenow', width);
+                if (save) writeLayout(toolType, { [side]: width });
+            };
+            const handle = document.createElement('div');
+            handle.className = `studio-resizer is-${side}`;
+            handle.tabIndex = 0;
+            handle.title = 'Drag to resize, double-click to reset';
+            for (const [name, value] of Object.entries({ role: 'separator', 'aria-orientation': 'vertical', 'aria-label': `Resize ${panel.label}`, 'aria-valuemin': panel.min, 'aria-valuemax': panel.max })) handle.setAttribute(name, value);
+            handle.addEventListener('pointerdown', (ev) => {
+                ev.preventDefault();
+                const from = ev.clientX;
+                const width = aside.getBoundingClientRect().width;
+                handle.setPointerCapture(ev.pointerId);
+                const move = (e) => setWidth(width + (e.clientX - from) * panel.grow, false);
+                const stop = () => {
+                    handle.removeEventListener('pointermove', move);
+                    writeLayout(toolType, { [side]: Number(handle.getAttribute('aria-valuenow')) });
+                };
+                handle.addEventListener('pointermove', move);
+                handle.addEventListener('lostpointercapture', stop, { once: true });
+            });
+            handle.addEventListener('dblclick', () => setWidth(panel.width));
+            handle.addEventListener('keydown', (ev) => {
+                const step = { ArrowRight: 16, ArrowLeft: -16 }[ev.key];
+                if (!step) return;
+                ev.preventDefault();
+                setWidth(Number(handle.getAttribute('aria-valuenow')) + step * panel.grow);
+            });
+            workspace.append(handle);
+            setWidth(saved[side], false);
+            workspace.classList.toggle(`${side}-collapsed`, Boolean(saved[`${side}Closed`]));
+            document.getElementById(`${prefix}-btn-collapse-${side}`)?.addEventListener('click', () => setPanel(toolType, side, false));
+            document.getElementById(`${prefix}-btn-expand-${side}`)?.addEventListener('click', () => setPanel(toolType, side, true));
+        }
+    }
+
+    /** Makes every `.dd-dropdown` in a studio a menu: one open at a time, closed by choosing, clicking away or Escape. */
+    function bindMenus(pane) {
+        const close = (except = null) => pane.querySelectorAll('.dd-dropdown.open').forEach((menu) => {
+            if (menu === except) return;
+            menu.classList.remove('open');
+            menu.querySelector(':scope > button').setAttribute('aria-expanded', 'false');
+        });
+        pane.querySelectorAll('.dd-dropdown').forEach((menu) => {
+            const button = menu.querySelector(':scope > button');
             button.setAttribute('aria-expanded', 'false');
             button.addEventListener('click', () => {
-                const active = workspace.dataset.narrowPanel === key ? '' : key;
-                workspace.dataset.narrowPanel = active;
-                for (const control of controls.children) {
-                    control.setAttribute('aria-expanded', String(control.getAttribute('aria-controls') === `${workspaceId}-${active}` || (control === button && active === key)));
-                }
+                close(menu);
+                button.setAttribute('aria-expanded', String(menu.classList.toggle('open')));
             });
-            controls.append(button);
+        });
+        document.addEventListener('click', (ev) => {
+            if (!ev.target.closest('.dd-dropdown') || ev.target.closest('.dd-dropdown-item')) close();
+        });
+        pane.addEventListener('keydown', (ev) => {
+            const menu = ev.key === 'Escape' && pane.querySelector('.dd-dropdown.open');
+            if (!menu) return;
+            ev.preventDefault();
+            close();
+            menu.querySelector(':scope > button').focus();
+        });
+    }
+
+    /** Focus mode hides the MANTIS sidebar and header while a studio is open. */
+    function setFocusMode(on) {
+        document.body.classList.toggle('studio-focus', on);
+        document.querySelectorAll('.studio-focus-btn').forEach((button) => {
+            button.setAttribute('aria-pressed', String(on));
+            button.title = on ? 'Leave focus mode (Esc)' : 'Focus mode: hide the MANTIS sidebar and header';
+        });
+    }
+    function attachFocusButton(container) {
+        if (container.querySelector('.studio-focus-btn')) return;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'mviz-ws-btn studio-focus-btn';
+        button.innerHTML = '<span class="material-symbols-outlined ms-sm" aria-hidden="true">open_in_full</span><span>Focus</span>';
+        button.setAttribute('aria-label', 'Focus mode');
+        button.addEventListener('click', () => setFocusMode(!document.body.classList.contains('studio-focus')));
+        container.append(button);
+        setFocusMode(document.body.classList.contains('studio-focus'));
+    }
+    document.addEventListener('keydown', (ev) => {
+        const open = ev.key === 'Escape' && !ev.defaultPrevented && document.querySelectorAll('.map-pop.open, .mmd-pop.open, .mmd-tbtn.open');
+        if (open?.length) {
+            ev.preventDefault();
+            open.forEach((el) => el.classList.remove('open'));
         }
-        workspace.before(controls);
+        if (ev.key !== 'Escape' || ev.defaultPrevented || !document.body.classList.contains('studio-focus')) return;
+        if (ev.target.closest?.('input, textarea, select') || [...document.querySelectorAll('[aria-modal="true"]')].some((el) => el.checkVisibility({ visibilityProperty: true }))) return;
+        // An editor may use this Esc first, to clear its selection.
+        setTimeout(() => { if (!ev.defaultPrevented) setFocusMode(false); });
+    });
+
+    /**
+     * Keeps a studio's view sensible when its canvas changes size: the diagram is fitted
+     * until the user pans or zooms, afterwards their position on screen is kept.
+     */
+    function keepView(surface, { state, fit, render }) {
+        let last = null;
+        new ResizeObserver(() => {
+            const box = surface.getBoundingClientRect();
+            if (!box.width || !box.height) return;
+            if (!state.userMoved) fit();
+            else {
+                if (last) {
+                    state.panX += last.left - box.left;
+                    state.panY += last.top - box.top;
+                }
+                render();
+            }
+            last = box;
+        }).observe(surface);
+    }
+
+    /** Zooms around the middle of the canvas and remembers that the user chose this view. */
+    function zoomBy(surface, state, factor, min, max) {
+        const box = surface.getBoundingClientRect();
+        const next = Math.max(min, Math.min(max, state.zoom * factor));
+        state.panX = box.width / 2 - (box.width / 2 - state.panX) * (next / state.zoom);
+        state.panY = box.height / 2 - (box.height / 2 - state.panY) * (next / state.zoom);
+        state.zoom = next;
+        state.userMoved = true;
+    }
+
+    /** Saves one undo step for each field the user edits, taken before the first change is applied. */
+    function trackFieldEdits(root, pushHistory) {
+        let field = null;
+        root.addEventListener('input', (ev) => {
+            const el = ev.target;
+            if (el === field || el.dataset.noHistory !== undefined || !el.matches('textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="file"])')) return;
+            field = el;
+            pushHistory();
+        }, true);
+        root.addEventListener('focusout', () => { field = null; });
+    }
+
+    const icon = (name) => `<span class="material-symbols-outlined" aria-hidden="true">${name}</span>`;
+
+    /** The one Export menu of a canvas editor. `project` lists [format, label, description] rows. */
+    function exportMenuHtml(prefix, theme, project) {
+        const item = (id, name, label, sub) => `<button type="button" class="dd-dropdown-item" data-studio-export="${id}">${icon(name)}<span>${label}<small>${sub}</small></span></button>`;
+        return `
+            <div class="dd-dropdown" id="${prefix}-export-dropdown">
+                <button type="button" class="dd-btn dd-btn-surface" id="${prefix}-btn-export" title="Export image or project file" aria-label="Export">
+                    ${icon('download')}<span class="dd-btn-label">Export</span>${icon('keyboard_arrow_down')}
+                </button>
+                <div class="dd-dropdown-menu">
+                    <div class="dd-dropdown-sec">Image background</div>
+                    <div class="dd-segment" role="radiogroup" aria-label="Image background">
+                        ${[['dark', 'Dark'], ['white', 'White'], ['transparent', 'Transparent']].map(([id, label]) => `
+                            <button type="button" role="radio" data-studio-bg="${id}" aria-checked="${id === theme}"><span class="dd-dot-swatch dd-dot-${id}"></span>${label}</button>`).join('')}
+                    </div>
+                    <div class="dd-dropdown-sec">Image</div>
+                    ${item('png', 'image', 'PNG', 'High-resolution picture')}
+                    ${item('svg', 'polyline', 'SVG', 'Scalable vector file')}
+                    ${item('copy', 'content_copy', 'Copy as PNG', 'Paste into a report or chat')}
+                    <div class="dd-dropdown-sec">Editable project</div>
+                    ${project.map(([id, label, sub]) => item(id, id === 'json' ? 'code' : 'save_alt', label, sub)).join('')}
+                </div>
+            </div>`;
+    }
+    /** Reads a project file. `pick` finds the drawing in it. Says what is wrong in words, and nothing on the canvas has changed by then. */
+    function readProject(text, name, pick) {
+        let drawing = null;
+        try { drawing = pick(JSON.parse(text)); } catch (_) { /* no JSON or another structure */ }
+        const lists = ['nodes', 'zones', 'edges', 'notes'].filter((key) => drawing?.[key] !== undefined);
+        const sound = (key) => Array.isArray(drawing[key]) && drawing[key].every((item) => item && typeof item === 'object');
+        if (!lists.some((key) => key === 'nodes' || key === 'zones') || !lists.every(sound)) throw new Error(`this file is damaged or not a ${name} project`);
+        return drawing;
+    }
+
+    function bindExportMenu(prefix, actions) {
+        const menu = document.getElementById(`${prefix}-export-dropdown`);
+        const choices = [...menu.querySelectorAll('[data-studio-bg]')];
+        choices.forEach((button) => button.addEventListener('click', () => {
+            choices.forEach((other) => other.setAttribute('aria-checked', String(other === button)));
+        }));
+        menu.querySelectorAll('[data-studio-export]').forEach((button) => button.addEventListener('click', () => {
+            actions[button.dataset.studioExport](choices.find((c) => c.getAttribute('aria-checked') === 'true').dataset.studioBg);
+        }));
+    }
+
+    async function copyCanvasPng(canvas) {
+        if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error('this browser does not allow copying images here');
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    }
+
+    const ALIGN = {
+        left: ['Align left', '<path d="M2 1v14"/><path d="M5 4h9M5 11h5" stroke-width="3"/>'],
+        centerX: ['Align centers horizontally', '<path d="M8 1v14"/><path d="M3 4h10M5 11h6" stroke-width="3"/>'],
+        right: ['Align right', '<path d="M14 1v14"/><path d="M2 4h9M6 11h5" stroke-width="3"/>'],
+        top: ['Align top', '<path d="M1 2h14"/><path d="M4 5v9M11 5v5" stroke-width="3"/>'],
+        centerY: ['Align centers vertically', '<path d="M1 8h14"/><path d="M4 3v10M11 5v6" stroke-width="3"/>'],
+        bottom: ['Align bottom', '<path d="M1 14h14"/><path d="M4 2v9M11 6v5" stroke-width="3"/>'],
+        spaceX: ['Space evenly across', '<path d="M2 1v14M14 1v14"/><path d="M8 4v8" stroke-width="3"/>'],
+        spaceY: ['Space evenly down', '<path d="M1 2h14M1 14h14"/><path d="M4 8h8" stroke-width="3"/>'],
+    };
+    const alignButtonsHtml = (count) => `<div class="dd-align-row">${Object.entries(ALIGN).map(([id, [label, path]]) => `
+        <button type="button" class="dd-style-toggle" data-studio-align="${id}" title="${label}${id.startsWith('space') && count < 3 ? ' (select three or more)' : ''}" aria-label="${label}" ${id.startsWith('space') && count < 3 ? 'disabled' : ''}><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">${path}</svg></button>`).join('')}</div>`;
+
+    /** Aligns or spaces nodes whose x/y are their centres. */
+    function alignNodes(nodes, getSize, how) {
+        const axis = ['left', 'centerX', 'right', 'spaceX'].includes(how) ? 'x' : 'y';
+        const side = axis === 'x' ? 'w' : 'h';
+        const box = nodes.map((node) => ({ node, half: getSize(node)[side] / 2 }));
+        if (how.startsWith('space')) {
+            box.sort((a, b) => a.node[axis] - b.node[axis]);
+            const [first, last] = [box[0].node[axis], box[box.length - 1].node[axis]];
+            box.forEach(({ node }, i) => { node[axis] = Math.round(first + ((last - first) * i) / (box.length - 1)); });
+            return;
+        }
+        const low = Math.min(...box.map(({ node, half }) => node[axis] - half));
+        const high = Math.max(...box.map(({ node, half }) => node[axis] + half));
+        box.forEach(({ node, half }) => {
+            node[axis] = Math.round({ left: low + half, top: low + half, right: high - half, bottom: high - half }[how] ?? (low + high) / 2);
+        });
+    }
+
+    /** Properties for several selected nodes. A field the nodes do not share shows "Mixed". */
+    function multiInspectorHtml(prefix, nodes, { swatches, fontOptions, statuses, actions }) {
+        const shared = (read) => (nodes.every((n) => read(n) === read(nodes[0])) ? read(nodes[0]) : undefined);
+        const font = shared((n) => n.fontFamily || 'default');
+        const status = shared((n) => n.status || 'none');
+        const mixed = (value) => (value === undefined ? '<option value="" selected disabled>Mixed</option>' : '');
+        const row = (id, label, control) => `
+            <div class="dd-insp-row"><label for="${prefix}-multi-${id}">${label}</label><div class="dd-insp-row-control">${control}</div></div>`;
+        return `
+            <div class="dd-insp-section">
+                <div class="dd-insp-sec-title">Arrange</div>
+                ${alignButtonsHtml(nodes.length)}
+            </div>
+            <div class="dd-insp-section">
+                <div class="dd-insp-sec-title">Color</div>
+                ${swatches(shared((n) => n.color) || '', 'node-color')}
+            </div>
+            <div class="dd-insp-section">
+                <div class="dd-insp-sec-title">${statuses ? 'Text and status' : 'Text'}</div>
+                ${row('font', 'Font', `<select id="${prefix}-multi-font">${mixed(font)}${fontOptions(font === undefined ? 'mixed' : font, true)}</select>`)}
+                ${row('size', 'Size', `<input type="number" id="${prefix}-multi-size" min="8" max="42" step="1" placeholder="Mixed" value="${shared((n) => Number(n.fontSize) || 12) ?? ''}">`)}
+                ${statuses ? row('status', 'Status', `<select id="${prefix}-multi-status">${mixed(status)}${statuses(status)}</select>`) : ''}
+            </div>
+            ${actions(`Delete ${nodes.length}`)}`;
+    }
+    function bindMultiInspector(prefix, nodes, { getSize, pushHistory, changed }) {
+        const field = (id, event, apply) => document.getElementById(`${prefix}-multi-${id}`)?.addEventListener(event, (ev) => {
+            if (event === 'change') pushHistory(); // typed fields are covered by trackFieldEdits
+            nodes.forEach((n) => apply(n, ev.target.value));
+            changed();
+        });
+        field('font', 'change', (n, value) => { n.fontFamily = value; });
+        field('status', 'change', (n, value) => { n.status = value; });
+        field('size', 'input', (n, value) => { if (Number(value) >= 8) n.fontSize = Math.min(48, Number(value)); });
+        document.querySelectorAll(`#${prefix}-inspector-body [data-studio-align]`).forEach((button) => button.addEventListener('click', () => {
+            pushHistory();
+            alignNodes(nodes, getSize, button.dataset.studioAlign);
+            changed();
+        }));
     }
 
     window.MantisCanvasCore = {
@@ -293,6 +568,18 @@
         bindCanvasKeyboard,
         fillBackground,
         figurePng,
-        attachNarrowPanels,
+        attachStudioPanels,
+        setPanel,
+        bindMenus,
+        attachFocusButton,
+        keepView,
+        zoomBy,
+        trackFieldEdits,
+        exportMenuHtml,
+        bindExportMenu,
+        readProject,
+        copyCanvasPng,
+        multiInspectorHtml,
+        bindMultiInspector,
     };
 })();

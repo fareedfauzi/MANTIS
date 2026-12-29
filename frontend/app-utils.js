@@ -90,7 +90,74 @@
 
     const icon = (name, cls = '') => `<span class="material-symbols-outlined ${cls}" aria-hidden="true">${name}</span>`;
     const badge = (tone, text, title = '') => `<span class="sigma-badge ${tone}" ${title ? `title="${escapeHtml(title)}"` : ''}>${escapeHtml(text)}</span>`;
-    const flag = code => /^[A-Z]{2}$/.test(code || '') ? `<img class="ri-flag" src="https://flagcdn.com/24x18/${code.toLowerCase()}.png" alt="" width="20" height="15" loading="lazy" referrerpolicy="no-referrer">` : '';
+    // ---- Countries ----
+    // The one place that turns a country into a flag. The SVG files are part of MANTIS (assets/flags, one file for each code below).
+    const COUNTRY_CODES = new Set(`AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR
+        CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU
+        ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ
+        MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI
+        SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW`.split(/\s+/));
+    // Spellings of the sources beside the English names of the browser. Same content as COUNTRY_ALIASES in backend/country_names.py, and more.
+    const COUNTRY_ALIASES = `
+        AE=uae|u.a.e.; AU=aus; BN=brunei_darussalam; BO=bolivia_(plurinational_state_of)|bolivia,_plurinational_state_of; BR=bra; CA=can;
+        CD=congo,_the_democratic_republic_of_the|democratic_republic_of_the_congo; CG=republic_of_the_congo; CI=cote_d'ivoire|ivory_coast;
+        CN=people's_republic_of_china|prc; CV=cape_verde; CZ=czech_republic; DE=deu; FM=micronesia,_federated_states_of; FR=fra;
+        GB=uk|u.k.|great_britain|britain|england|united_kingdom_of_great_britain_and_northern_ireland|gbr; HK=hong_kong; ID=idn; IN=ind;
+        IR=iran_(islamic_republic_of)|islamic_republic_of_iran|iran,_islamic_republic_of; JP=jpn;
+        KP=korea_(democratic_people's_republic_of)|democratic_people's_republic_of_korea|dprk|korea,_democratic_people's_republic_of;
+        KR=korea_(republic_of)|republic_of_korea|southkorea|rok|korea,_republic_of; KZ=kaz; LA=lao_people's_democratic_republic; MD=moldova,_republic_of;
+        MK=north_macedonia,_republic_of|macedonia; MM=burma|myanmar; MO=macao|macau; MY=federation_of_malaysia|mys; NL=holland|the_netherlands; PH=phl;
+        PS=palestinian_territory|state_of_palestine|palestine,_state_of|palestine; RU=russian_federation; SG=sgp; SY=syrian_arab_republic; SZ=swaziland;
+        TH=tha; TL=east_timor; TR=turkey|turkiye|trq; TW=republic_of_china|chinese_taipei|taiwan,_province_of_china; TZ=tanzania,_united_republic_of;
+        US=usa|u.s.|u.s.a.|united_states_of_america|america; VA=vatican|holy_see; VE=venezuela_(bolivarian_republic_of)|venezuela,_bolivarian_republic_of;
+        VN=viet_nam;`;
+    const regionNames = (() => { try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch { return null; } })();
+    const countryKey = value => String(value).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/\u2019/g, "'").toLowerCase().replace(/&/g, 'and').replace(/^the /, '').replace(/\s+/g, ' ').trim();
+    let countryKeys = null;
+    /** ISO 3166-1 alpha-2 code of a code, a name or "Name (CC)". Empty when the country is not known. */
+    function countryCode(value) {
+        const text = String(value ?? '').trim();
+        if (!text || text.length > 80) return '';
+        const stated = /^[a-z]{2}$/i.test(text) ? text : /\(([A-Z]{2})\)$/.exec(text)?.[1], code = (stated || '').toUpperCase().replace(/^UK$/, 'GB');
+        if (stated) return COUNTRY_CODES.has(code) ? code : '';
+        if (!countryKeys) {
+            countryKeys = new Map([...COUNTRY_CODES].map(c => [countryKey(regionNames?.of(c) || c), c]));
+            COUNTRY_ALIASES.replace(/\s+/g, '').split(';').filter(Boolean).forEach(entry => { const [c, names] = entry.split('='); names.split('|').forEach(name => countryKeys.set(countryKey(name.replace(/_/g, ' ')), c)); });
+        }
+        return countryKeys.get(countryKey(text)) || '';
+    }
+    /** Readable name: a code becomes the name of the country, any other text stays as the source wrote it. */
+    const countryName = value => { const text = String(value ?? '').trim(), code = /^[a-z]{2}$/i.test(text) && countryCode(text); return code ? regionNames?.of(code) || code : text; };
+    /** Only the flag, for places that show the name themselves. An unknown country gets a neutral symbol of the same size. */
+    const flag = (value, large = false) => {
+        const code = countryCode(value), size = large ? ' is-large' : '';
+        return code ? `<img class="country-flag${size}" src="assets/flags/${code.toLowerCase()}.svg" alt="" width="20" height="15" loading="lazy">` : `<span class="country-flag is-unknown${size}" aria-hidden="true">${icon('public')}</span>`;
+    };
+    /** Flag and name as HTML. `code` helps when the source states it separately. Empty for an empty value. */
+    const country = (value, code = '') => value || code ? `<span class="country">${flag(countryCode(code) || value)}${escapeHtml(countryName(value || code))}</span>` : '';
+    /** Several countries, as a list or as "Name, Name". With `known`, a text that is no country stays without a symbol. */
+    function countries(values, { known = false } = {}) {
+        const parts = [].concat(values ?? []).flatMap(value => {
+            const text = String(value ?? '').trim();
+            if (!text || countryCode(text)) return text || [];
+            const pieces = text.replace(/ and (\d+ more)$/, ', $1').split(/\s*[,;]\s*/).filter(Boolean), found = [];
+            // "Korea, Republic of" is one country.
+            for (let i = 0; i < pieces.length; i++) { const both = `${pieces[i]}, ${pieces[i + 1]}`; if (countryCode(both)) { found.push(both); i++; } else found.push(pieces[i]); }
+            return found;
+        });
+        return parts.map(text => /^\d+ more$/.test(text) || known && !countryCode(text) ? escapeHtml(text) : country(text)).join(', ');
+    }
+    /** A location: the flag of the country, then city, region and country as text. */
+    function place(parts, inCountry, code = '') {
+        const text = [...new Set([...parts, countryName(inCountry || code)].map(v => String(v ?? '').trim()).filter(Boolean))].join(', ');
+        return !text ? '' : inCountry || code ? `<span class="country">${flag(countryCode(code) || inCountry)}${escapeHtml(text)}</span>` : escapeHtml(text);
+    }
+    /** For a labelled fact: the value with flags when the label names countries, otherwise the escaped text. */
+    const countryFact = (label, value) => /\bcountr(y|ies)\b/i.test(label) && /[a-z]{2}/i.test(String(value)) && !/^(not |none|no |unknown to|could not)/i.test(String(value)) ? countries(value) : escapeHtml(value);
+    // Filters: browsers with customizable selects show the flags in the list and in the closed field, the others show the names.
+    const countryOption = label => `${flag(String(label).replace(/ \([\d,.]+\)$/, ''))}${escapeHtml(label)}`;
+    const COUNTRY_SELECT = '<button type="button"><selectedcontent></selectedcontent></button>';
+
     const shareText = (n, total) => !total ? '–' : n && n / total < 0.01 ? '<1%' : `${Math.round(n / total * 100)}%`;
     /** Rows with a bar: name left, value and share right. `attrs` turns a row into a button. */
     function rankList(rows, { name, attrs = () => '', max, denominator, share = r => shareText(r.count, denominator), width }) {
@@ -130,6 +197,26 @@
     /** Shared empty, loading, no-match and error states. */
     const stateHtml = (kind, title, text = '', action = '') => `<div class="hd-empty" role="status">${icon(...STATE_ICONS[kind])}<h3>${escapeHtml(title)}</h3>${text ? `<p>${escapeHtml(text)}</p>` : ''}${action ? `<p>${action}</p>` : ''}</div>`;
 
+    /** Escape closes the dialog and Tab stays in it. Returns the function that ends this. */
+    function keepFocus(overlay, close) {
+        const onKey = event => {
+            if (document.querySelector('.mantis-dialog-overlay.active') || !overlay.getClientRects().length) return;
+            if (event.key === 'Escape') return close();
+            if (event.key !== 'Tab') return;
+            const items = [...overlay.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]')].filter(el => el.tabIndex >= 0 && !el.matches(':disabled, [aria-disabled=true]') && el.getClientRects().length && getComputedStyle(el).visibility === 'visible');
+            const edge = event.shiftKey ? items[0] : items[items.length - 1];
+            if (document.activeElement === edge || !overlay.contains(document.activeElement)) { event.preventDefault(); items[event.shiftKey ? items.length - 1 : 0]?.focus(); }
+        };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+    }
+
+    /** keepFocus for a window that stays in the page: the returned function also gives the focus back. */
+    function holdFocus(overlay, close) {
+        const back = document.activeElement, release = keepFocus(overlay, close);
+        return () => { release(); if (back?.isConnected) back.focus(); };
+    }
+
     /** Opens the shared dialog and returns its element. `guard` may return false to keep it open. */
     function openModal({ title, tag = '', body, footer = '', guard = null }) {
         document.querySelector('.mantis-modal')?.mantisClose(true);
@@ -140,23 +227,15 @@
             <div class="sigma-modal-topbar"><div class="sigma-modal-topbar-left"><h3>${escapeHtml(title)}</h3>${tag}</div>
                 <button type="button" class="sigma-btn-close-modal" data-modal-close title="Close" aria-label="Close">${icon('close')}</button></div>
             <div class="mantis-modal-body dark-scroll">${body}</div>${footer ? `<div class="sigma-modal-footer">${footer}</div>` : ''}</div>`;
-        const onKey = event => {
-            if (document.querySelector('.mantis-dialog-overlay.active')) return;
-            if (event.key === 'Escape') return overlay.mantisClose();
-            if (event.key !== 'Tab') return;
-            const items = [...overlay.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]')].filter(el => el.tabIndex >= 0 && !el.matches(':disabled, [aria-disabled=true]') && el.getClientRects().length && getComputedStyle(el).visibility === 'visible');
-            const edge = event.shiftKey ? items[0] : items[items.length - 1];
-            if (document.activeElement === edge || !overlay.contains(document.activeElement)) { event.preventDefault(); items[event.shiftKey ? items.length - 1 : 0]?.focus(); }
-        };
+        const release = keepFocus(overlay, () => overlay.mantisClose());
         overlay.mantisClose = force => {
             if (!force && guard && guard() === false) return;
-            document.removeEventListener('keydown', onKey);
+            release();
             overlay.remove();
             if (back?.isConnected) back.focus();
         };
         overlay.addEventListener('mousedown', event => { if (event.target === overlay) overlay.mantisClose(); });
         overlay.addEventListener('click', event => { if (event.target.closest('[data-modal-close]')) overlay.mantisClose(); });
-        document.addEventListener('keydown', onKey);
         document.body.appendChild(overlay);
         (overlay.querySelector('[autofocus]') || overlay.querySelector('[data-modal-close]')).focus();
         return overlay;
@@ -246,6 +325,13 @@
         box.addEventListener('keydown', event => { if (event.key === 'Escape') { box.open = false; box.querySelector('summary').focus(); } });
         show();
     }
+    /** Enter and Space press every element with role="button", as they press a native button. A page that handles the keys itself comes first. */
+    window.addEventListener('keydown', event => {
+        const el = event.target;
+        if ((event.key !== 'Enter' && event.key !== ' ') || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || el.tagName === 'BUTTON' || !el.matches?.('[role="button"][tabindex="0"]') || typeof el.click !== 'function') return;
+        event.preventDefault();
+        if (!event.repeat) el.click();
+    });
     document.addEventListener('click', event => document.querySelectorAll('.mantis-multi[open]').forEach(box => { if (!box.contains(event.target)) box.open = false; }));
 
     async function getJson(url, options) {
@@ -273,9 +359,9 @@
         setExportAllowed: names => { shareable = new Set(names.filter(Boolean).map(sourceName)); },
         mayExport: name => shareable.has(sourceName(name)),
         /** Providers whose terms do not clearly allow AI services. Mark their records with data-ai-withheld. The first list can never be confirmed. */
-        aiWithheld: name => AI_UNCONFIRMED.test(name || '') && !confirmed.some(c => String(name).toLowerCase().startsWith(c)) || /^(kaspersky|crowdstrike(_intel| (falcon )?intelligence| indicator)|recorded_future_intel|google threat intelligence (assessment|relations)|opendir hunt|fofa|zoomeye|netlas|leakix|silent ?push|validin|censys|dnsdumpster|driftnet|etugen|phishstats|openphish|orkl|threatcluster|threat ?actor ?usernames|crt\.sh|ripestat|ransom ?look|ransomware\.live|ransomware monitor yara|twitter|tweetfeed|misp( intelligence| instance)?$|urlscan|urlhaus|internet archive|wayback|archive$|common ?crawl)/i.test(name || ''),
-        markdown, menuHtml, multiSelect, flag, rankList, shareText,
-        icon, badge, safeUrl, plainText, formatDate, copyText, stateHtml, openModal,
+        aiWithheld: name => AI_UNCONFIRMED.test(name || '') && !confirmed.some(c => String(name).toLowerCase().startsWith(c)) || /^(kaspersky|crowdstrike(_intel| (falcon )?intelligence| indicator)|recorded_future_intel|securitytrails|gti$|google threat intelligence( (assessment|relations))?|opendir hunt|fofa|zoomeye|netlas|leakix|silent ?push|validin|censys|dnsdumpster|driftnet|etugen|phishstats|openphish|orkl|threatcluster|threat ?actor ?usernames|crt\.sh|ripestat|ransom ?look|ransomware\.live|ransomware monitor yara|twitter|tweetfeed|misp( intelligence| instance)?$|urlscan|urlhaus|internet archive|wayback|archive$|common ?crawl)/i.test(name || ''),
+        markdown, menuHtml, multiSelect, flag, country, countries, countryCode, countryName, countryFact, countryOption, COUNTRY_SELECT, place, rankList, shareText,
+        icon, badge, safeUrl, plainText, formatDate, copyText, stateHtml, openModal, keepFocus, holdFocus,
         progressHtml,
         showProgress,
         escapeHtml,

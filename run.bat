@@ -16,10 +16,10 @@ echo [%TIME%] Checking dependencies...
 if defined MANTIS_FORCE_DEPS (
     echo [%TIME%] MANTIS_FORCE_DEPS set, installing dependencies...
     python -m pip install -r requirements.txt
-    if %errorlevel% neq 0 (
+    if !errorlevel! neq 0 (
         echo [%TIME%] [!] Failed to install dependencies.
         pause
-        exit /b %errorlevel%
+        exit /b !errorlevel!
     )
 ) else if defined MANTIS_SKIP_DEPS (
     echo [%TIME%] MANTIS_SKIP_DEPS set, skipping dependency check.
@@ -95,25 +95,33 @@ REM Fixed local port. Override with MANTIS_PORT env var if needed.
 if not defined MANTIS_PORT set "MANTIS_PORT=9999"
 set "APP_PORT=%MANTIS_PORT%"
 
+REM Address to listen on. MANTIS_HOST (environment or .env) decides. Without it a Workstation
+REM is reachable from this computer only and a Team Server from the network.
+for /f "tokens=*" %%i in ('python -c "import sys; sys.path.append('backend'); import deployment_config; print(deployment_config.get_bind_host('%MANTIS_MODE%'))" 2^>nul') do set "MANTIS_HOST=%%i"
+if not defined MANTIS_HOST if "%MANTIS_MODE%"=="server" (set "MANTIS_HOST=0.0.0.0") else (set "MANTIS_HOST=127.0.0.1")
+set "OPEN_HOST=%MANTIS_HOST%"
+if "%MANTIS_HOST%"=="0.0.0.0" set "OPEN_HOST=127.0.0.1"
+if "%MANTIS_HOST%"=="::" set "OPEN_HOST=127.0.0.1"
+
 if "%MANTIS_MODE%"=="server" (
     echo [%TIME%] Running in TEAM SERVER mode. Host file dialogs are disabled; web uploads and staging folders are active.
-    echo [%TIME%] Access URL: http://0.0.0.0:%APP_PORT% (or your server's IP address)
+    echo [%TIME%] Access URL: http://%OPEN_HOST%:%APP_PORT% on this computer. The network address follows when MANTIS is ready.
 ) else (
-    echo [%TIME%] The app will open in your default browser at http://127.0.0.1:%APP_PORT%
+    echo [%TIME%] The app will open in your default browser at http://%OPEN_HOST%:%APP_PORT%
     REM Open the browser in parallel for workstation users
-    start "" /b cmd /c "timeout /t 2 >nul & start http://127.0.0.1:%APP_PORT%" >nul 2>nul
+    start "" /b cmd /c "timeout /t 2 >nul & start http://%OPEN_HOST%:%APP_PORT%" >nul 2>nul
 )
 
 echo.
 echo [%TIME%] Press Ctrl+C to stop the server...
-echo [%TIME%] Startup timing per task is logged by the server. Query /api/meta/startup-status for per-task durations.
+echo [%TIME%] Diagnostics and startup timings: backend\data\logs\mantis.log
 REM NOTE: --reload watches the whole tree (incl. data/) and slows startup.
 REM It is off by default; set MANTIS_RELOAD=1 for development.
 if defined MANTIS_RELOAD (
     echo [%TIME%] MANTIS_RELOAD set, starting with --reload.
-    python -m uvicorn main:app --app-dir backend --reload --host 0.0.0.0 --port %APP_PORT%
+    python -m uvicorn main:app --app-dir backend --reload --host %MANTIS_HOST% --port %APP_PORT%
 ) else (
-    python -m uvicorn main:app --app-dir backend --host 0.0.0.0 --port %APP_PORT%
+    python -m uvicorn main:app --app-dir backend --host %MANTIS_HOST% --port %APP_PORT%
 )
 
 pause

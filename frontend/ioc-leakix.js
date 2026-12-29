@@ -48,10 +48,10 @@
     function overview(data, items, found, indicator) {
         const legacy = !('leaks' in data) && !('Leaks' in data), all = [...items, ...found], seen = O.uniq(all.map(o => o.seen)).sort();
         const amount = (n, received) => received > n ? `${n} loaded of ${received} received` : String(n);
-        const place = O.uniq(items.map(o => [o.city, o.country].filter(Boolean).join(', ')));
+        const place = O.uniq(items.map(o => M.place([o.city], o.country)));
         const unread = (Number(data.services_unread) || 0) + (Number(data.leaks_unread) || 0);
         return `${rows([['Indicator', indicator, true], ['Observed services', amount(items.length, data.services_received)], ['Reported exposures', legacy ? 'Not saved by this older lookup' : amount(found.length, data.leaks_received)],
-            ['Organization', O.some(O.uniq(items.map(o => o.org)), 3) || 'Not stated'], ['Network', O.some(O.uniq(items.map(o => o.asn)), 5) || 'Not stated'], ['Location by IP address', O.some(place, 3) || 'Not stated'],
+            ['Organization', O.some(O.uniq(items.map(o => o.org)), 3) || 'Not stated'], ['Network', O.some(O.uniq(items.map(o => o.asn)), 5) || 'Not stated'], ['Location by IP address', place.length ? { html: O.some(place, 3) } : 'Not stated'],
             ['Latest observation', seen.length ? O.time(seen[seen.length - 1]) : 'Not stated'], ['Collected by MANTIS', O.collected(data)]])}
             ${O.note('LeakIX indexes services and exposures at intervals. Free accounts see results with a delay, and some checks only appear in paid plans, so a missing exposure does not show that there is none.')}
             ${unread ? O.note(`${count(unread, 'record')} could not be read and ${unread === 1 ? 'is' : 'are'} not shown.`) : ''}`;

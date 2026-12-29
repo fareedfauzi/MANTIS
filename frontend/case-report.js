@@ -29,7 +29,7 @@
 
         function edit(text, figures) {
             const original = text;
-            body.innerHTML = `<div class="cm-form"><div class="hd-action-row"><div class="ti-switch" role="group" aria-label="View"><button type="button" class="active" aria-pressed="true" data-view="preview">${icon('visibility')} Preview</button><button type="button" aria-pressed="false" data-view="write">${icon('edit')} Edit</button></div><button type="button" class="sigma-btn-secondary" id="ti-report-ai">${icon('auto_awesome')} Draft Summary with AI</button></div>
+            body.innerHTML = `<div class="cm-form"><div class="hd-action-row"><div class="mantis-tabs ti-switch" role="group" aria-label="View"><button type="button" class="active" aria-pressed="true" data-view="preview">${icon('visibility')} Preview</button><button type="button" aria-pressed="false" data-view="write">${icon('edit')} Edit</button></div><button type="button" class="sigma-btn-secondary" id="ti-report-ai">${icon('auto_awesome')} Draft Summary with AI</button></div>
                 <p class="hd-alert error cm-error" role="alert" hidden></p><div class="cm-paper mantis-md" data-preview data-theme="neutral"></div><textarea class="hd-input hd-mono cm-source dark-scroll" spellcheck="false" aria-label="Report in Markdown" hidden></textarea></div>`;
             const source = body.querySelector('textarea'), preview = body.querySelector('[data-preview]');
             source.value = text;

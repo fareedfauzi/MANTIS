@@ -109,7 +109,7 @@ def download_misp_clusters(max_workers: int = 5):
             except Exception as e:
                 counts["failed"] += 1
                 logger.warning("download %s raised: %s", futures[future], e)
-            progress.advance("misp-clusters", 1, f"Downloading MISP galaxies ({sum(counts.values())}/{len(MISP_CLUSTERS)})")
+            progress.advance("misp-clusters", 1, "Downloading MISP galaxies")
     if counts["failed"] and not counts["downloaded"] and not counts["cached"]:
         progress.fail("misp-clusters", f"All {counts['failed']} downloads failed")
     elif counts["failed"]:

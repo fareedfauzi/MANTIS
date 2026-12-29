@@ -9,5 +9,7 @@ export default defineConfig({
   integrations: [sitemap()],
   vite: {
     plugins: [tailwindcss()],
+    // The screenshots are read from ../docs/screenshots.
+    server: { fs: { allow: ['..'] } },
   },
 });

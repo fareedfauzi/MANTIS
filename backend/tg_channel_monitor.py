@@ -22,6 +22,8 @@ import time
 import zipfile
 from typing import List, Dict, Any, Optional
 
+from data_safety import add_column
+
 logger = logging.getLogger("mantis.tg.monitor")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -125,23 +127,17 @@ def connect_db() -> sqlite3.Connection:
         pass
     return conn
 
-def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: str) -> None:
-    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-    if column not in cols:
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
-
-
 def init_monitor_db():
     conn = connect_db()
     try:
         conn.executescript(SCHEMA_ADDITIONS)
-        _ensure_column(conn, "tg_monitored_channels", "sync_status", "TEXT NOT NULL DEFAULT 'never'")
-        _ensure_column(conn, "tg_monitored_channels", "last_error", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "tg_monitored_channels", "last_attempt_at", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "tg_channel_messages", "forwarded_from", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "tg_channel_messages", "forward_date", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "tg_channel_messages", "edited_at", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "tg_channel_messages", "collected_at", "TEXT NOT NULL DEFAULT ''")
+        add_column(conn, "tg_monitored_channels", "sync_status", "TEXT NOT NULL DEFAULT 'never'")
+        add_column(conn, "tg_monitored_channels", "last_error", "TEXT NOT NULL DEFAULT ''")
+        add_column(conn, "tg_monitored_channels", "last_attempt_at", "TEXT NOT NULL DEFAULT ''")
+        add_column(conn, "tg_channel_messages", "forwarded_from", "TEXT NOT NULL DEFAULT ''")
+        add_column(conn, "tg_channel_messages", "forward_date", "TEXT NOT NULL DEFAULT ''")
+        add_column(conn, "tg_channel_messages", "edited_at", "TEXT NOT NULL DEFAULT ''")
+        add_column(conn, "tg_channel_messages", "collected_at", "TEXT NOT NULL DEFAULT ''")
         conn.commit()
     finally:
         conn.close()
@@ -453,7 +449,7 @@ def get_live_messages(page: int = 1, page_size: int = 20, limit: Optional[int] =
                 parsed_iocs = json.loads(d.get("extracted_iocs") or "{}")
             except Exception:
                 parsed_iocs = {}
-            d["extracted_iocs"] = redact_obj(parsed_iocs)
+            d["extracted_iocs"] = redact_obj(parsed_iocs) if isinstance(parsed_iocs, dict) else {}  # the column defaults to an empty list
             d["text"] = redact_text(d.get("text") or "")
             d["raw"] = "{}"
             d["forwarded_from"] = str(d.get("forwarded_from") or "")

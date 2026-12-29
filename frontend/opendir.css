@@ -8,8 +8,6 @@
     color: var(--text-main);
     font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
 }
-.od-tabs { display: inline-flex; margin: 4px 0 16px; }
-.od-view { padding-bottom: 32px; }
 .od-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 0; border: 1px solid var(--infra-line); border-radius: 10px; background: var(--infra-surface); }
 .od-metrics > div { padding: 10px 16px; }
 .od-metrics > div + div { border-left: 1px solid var(--infra-line); }

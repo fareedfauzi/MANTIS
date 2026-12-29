@@ -1,6 +1,6 @@
 // Threat Actors and Malware & Tools: one page, card and dossier for both sections.
 (function () {
-    const { escapeHtml: esc, icon, badge, stateHtml, openModal, formatDate, safeUrl, copyText, plainText, markdown } = window.MantisUtils;
+    const { escapeHtml: esc, icon, badge, stateHtml, openModal, formatDate, safeUrl, copyText, plainText, markdown, country, countries, countryOption, COUNTRY_SELECT } = window.MantisUtils;
     const PAGE_SIZE = 24;
     const $ = id => document.getElementById(id);
     const base = () => (typeof API_BASE === 'string' ? API_BASE : '');
@@ -37,11 +37,11 @@
     // ---- Card, shared by both sections ----
     function card(record, index) {
         const types = record.types.filter(type => type !== 'Threat group');
-        const facts = [...types, ...record.platforms, ...record.countries].join(', ');
+        const facts = [...[...types, ...record.platforms].map(esc), ...record.countries.map(c => country(c))].join(', ');
         const also = record.matched_alias ? [record.matched_alias, ...record.aliases.filter(a => a !== record.matched_alias)] : record.aliases;
         return `<article class="sigma-rule-card tgm-card kb-card" role="button" tabindex="0" data-kb-card="${index}"${record.source === 'kaspersky' ? ' data-ai-withheld' : ''}>
             <h3 class="sigma-rule-card-title">${esc(record.name)}</h3>
-            ${facts ? `<p class="kb-facts">${esc(facts)}</p>` : ''}
+            ${facts ? `<p class="kb-facts">${facts}</p>` : ''}
             ${also.length ? `<p class="hd-muted kb-aliases">Also known as ${esc(also.slice(0, 4).join(', '))}${also.length > 4 ? ` and ${also.length - 4} more` : ''}</p>` : ''}
             ${record.description && !record.types.some(t => t.toLowerCase() === record.description.toLowerCase()) ? `<p class="sigma-rule-card-desc">${esc(record.description.slice(0, 400))}</p>` : ''}
             <p class="hd-muted tgm-card-end">${esc(record.source_label)}</p></article>`;
@@ -56,9 +56,9 @@
                 <div class="page-header-title-row"><span class="material-symbols-outlined page-header-icon" aria-hidden="true">${section.icon}</span><h1 class="page-header-title">${esc(section.title)}</h1></div>
                 <p class="page-header-description">${esc(section.text)}</p></div></header>
             <div class="sigma-content-area">
-                <div class="kb-sources" id="kb-sources" role="group" aria-label="Intelligence source"></div>
+                <div class="tabs-stack" id="kb-sources"></div>
                 <div class="tgm-toolbar"><div class="sigma-search-wrap">${icon('search')}<input type="text" id="galaxy-search" class="sigma-search-input" placeholder="${section.search}" aria-label="${section.search}"></div>
-                    ${Object.entries(SELECTS).map(([name, [label]]) => `<select class="sigma-filter-select" data-kb-filter="${name}" aria-label="${label}" hidden></select>`).join('')}
+                    ${Object.entries(SELECTS).map(([name, [label]]) => `<select class="sigma-filter-select${name === 'country' ? ' country-select' : ''}" data-kb-filter="${name}" aria-label="${label}" hidden></select>`).join('')}
                     <button type="button" class="sigma-btn-secondary hd-tool" data-kb="reset">Reset</button></div>
                 <div id="galaxy-grid" class="sigma-rules-grid hd-even-grid hd-grid-4"></div>
                 <div id="galaxy-pager" class="sigma-pagination-bar tgm-pager" style="display: none;"><span class="sigma-pagination-info"></span><div class="sigma-pagination-controls"></div></div>
@@ -89,14 +89,16 @@
         const sources = SECTIONS[state.section].sources;
         const counts = Object.fromEntries(filters.source.map(o => [o.value, o.count]));
         const total = filters.source.reduce((sum, o) => sum + o.count, 0);
+        const missing = Object.entries(sources).filter(([value]) => !available.includes(value)).map(([, label]) => label);
         const chip = (value, label, count) => `<button type="button" class="sigma-nav-tab ${(state.filters.source || '') === value ? 'active' : ''}" data-kb-source="${value}" aria-pressed="${(state.filters.source || '') === value}"><span>${esc(label)}</span>${count === undefined ? '' : `<span class="kb-count">${count.toLocaleString()}</span>`}</button>`;
-        $('kb-sources').innerHTML = `<div class="sigma-nav-tabs">${chip('', 'All sources', total)}${Object.entries(sources).map(([value, label]) => chip(value, label + (!available.includes(value) ? ' · no local records' : ''), counts[value] ?? (available.includes(value) ? 0 : undefined))).join('')}</div><small class="hd-muted">Counts represent source records.</small>`;
+        $('kb-sources').innerHTML = `<div class="mantis-tabs sigma-nav-tabs" role="group" aria-label="Source">${chip('', 'All sources', total)}${Object.entries(sources).map(([value, label]) => chip(value, label, counts[value] ?? (available.includes(value) ? 0 : undefined))).join('')}</div><p class="hd-muted">Counts are source records.${missing.length && available.length ? ` No local records from ${esc(missing.join(', '))}.` : ''}</p>`;
         for (const [name, [, all]] of Object.entries(SELECTS)) {
             const select = document.querySelector(`[data-kb-filter="${name}"]`), current = state.filters[name] || '';
             const options = filters[name] || [];
             // A filter with a single value cannot narrow anything.
             select.hidden = !current && options.length < 2;
-            select.innerHTML = `<option value="">${all}</option>${options.map(o => `<option value="${esc(o.value)}">${esc(o.value)} (${o.count.toLocaleString()})</option>`).join('')}${current && !options.some(o => o.value === current) ? `<option value="${esc(current)}">${esc(current)} (0)</option>` : ''}`;
+            const label = name === 'country' ? countryOption : esc;
+            select.innerHTML = `${name === 'country' ? COUNTRY_SELECT : ''}<option value="">${all}</option>${options.map(o => `<option value="${esc(o.value)}">${label(`${o.value} (${o.count.toLocaleString()})`)}</option>`).join('')}${current && !options.some(o => o.value === current) ? `<option value="${esc(current)}">${label(`${current} (0)`)}</option>` : ''}`;
             select.value = current;
         }
     }
@@ -106,7 +108,7 @@
         const request = ++state.request, grid = $('galaxy-grid'), section = state.section;
         const query = $('galaxy-search').value.trim();
         const active = Object.fromEntries(Object.entries(state.filters).filter(([, v]) => v));
-        const locked = active.source === 'kaspersky' && !tipKey();
+        const locked = active.source === 'kaspersky' && !tipKey() && !window.MantisApiKeysUI.keyState('tip').usable;
         showPending();
         try {
             const params = new URLSearchParams({ q: query, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, ...active });
@@ -116,7 +118,7 @@
             sessionStorage.setItem('mantis_kb', JSON.stringify({ section, filters: state.filters }));
             drawFilters(data.filters, data.available_sources);
             grid.innerHTML = data.results.length ? data.results.map(card).join('')
-                : locked ? stateHtml('empty', 'Kaspersky TIP needs an API key', `Its actor profiles come from the Kaspersky Threat Intelligence Portal. ${window.MantisApiKeysUI.keyState('tip', { browserOnly: true }).text}`, '<button type="button" class="sigma-btn-secondary" data-kb="keys">Open Settings</button>')
+                : locked ? stateHtml('empty', 'Kaspersky TIP needs an API key', `Its actor profiles come from the Kaspersky Threat Intelligence Portal. ${window.MantisApiKeysUI.keyState('tip').text}`, '<button type="button" class="sigma-btn-secondary" data-kb="keys">Open Settings</button>')
                     : query || Object.keys(active).length ? stateHtml('search', 'No matching records', 'Try a different search or reset the filters.')
                         : stateHtml('error', 'No records available', 'The intelligence sources have not been downloaded yet.');
             window.renderPager($('galaxy-pager'), { page, pageSize: PAGE_SIZE, total: data.total, noun: SECTIONS[section].noun,
@@ -148,7 +150,7 @@
 
     // ---- Dossier ----
     const sectionHtml = (title, html) => html ? `<h4 class="mantis-section">${title}</h4>${html}` : '';
-    const factList = facts => facts?.length ? `<dl class="hd-meta-list">${facts.map(f => `<dt>${esc(f.label)}</dt><dd>${f.values.map(v => safeUrl(v) ? `<a class="tgm-link" href="${esc(safeUrl(v))}" target="_blank" rel="noopener noreferrer">${esc(v)}</a>` : esc(v)).join(', ')}</dd>`).join('')}</dl>` : '';
+    const factList = facts => facts?.length ? `<dl class="hd-meta-list">${facts.map(f => `<dt>${esc(f.label)}</dt><dd>${f.values.map(v => safeUrl(v) ? `<a class="tgm-link" href="${esc(safeUrl(v))}" target="_blank" rel="noopener noreferrer">${esc(v)}</a>` : /^(suspected origin|active in|countr)/i.test(f.label) ? countries(v, { known: true }) : esc(v)).join(', ')}</dd>`).join('')}</dl>` : '';
     const MAX_LIST = 12;
     /** Long lists show their first entries; the rest opens on request. */
     const folded = (items, draw, wrap) => wrap(items.slice(0, MAX_LIST).map(draw).join('')) + (items.length > MAX_LIST ? `<details class="kb-more"><summary>Show ${items.length - MAX_LIST} more</summary>${wrap(items.slice(MAX_LIST).map(draw).join(''))}</details>` : '');
@@ -288,6 +290,7 @@
                 <div class="kb-actions">${action('articles', 'Search CTI Articles')}${e.section === 'malware-tools' ? action('repository', 'Search local samples') + action('queries', 'View reference queries') : ''}
                 ${e.may_share_evidence && (e.references.length || e.related.some(r => r.may_share_evidence)) ? action('case', 'Add evidence to case') : ''}
                 ${e.may_share_evidence && e.related.some(r => r.may_share_evidence) ? action('diagram', 'Create relationship diagram') : ''}</div>
+                <div data-kb-enterprise></div>
                 ${sectionHtml('Classification', factList(e.classification))}
                 ${sectionHtml('Attribution', factList(e.attribution))}
                 ${sectionHtml('Source-reported dates', e.timeline?.length ? rows(e.timeline.map(event => `<li><span class="hd-mono">${esc(event.date)}</span><span>${esc(event.label)}</span></li>`).join('')) : '')}
@@ -302,6 +305,7 @@
                 ${sectionHtml('Defensive references (curated)', e.defensive_references?.length ? rows(e.defensive_references.map(ref => `<li><a class="tgm-link" href="${esc(ref.url)}" target="_blank" rel="noopener noreferrer">${esc([ref.source, ref.identifier].filter(Boolean).join(' ') || ref.url)} ${icon('open_in_new')}</a><span class="hd-muted">${esc(ref.source_checked ? 'Citation subject checked' : 'Citation not checked')}${ref.review_status === 'pending_review' ? ' · Profile pending review' : ''}</span></li>`).join('')) : '')}
                 ${sectionHtml('References', (e.references.length ? folded(e.references, referenceRow, rows) : '') + (e.omitted_references ? `<p class="hd-muted">${e.omitted_references} source ${e.omitted_references === 1 ? 'reference was' : 'references were'} omitted because the URL was malformed or unsupported.</p>` : ''))}
                 ${technical(e.technical)}`, trail);
+            window.EnterpriseIntel?.mount(modal.querySelector('[data-kb-enterprise]'), { kind: e.section === 'malware-tools' ? 'malware' : 'actor', name: e.name, aliases: e.aliases });
             if (e.section === 'malware-tools') loadActivity(e, modal);
         } catch (error) {
             if (request !== state.dossier) return;
@@ -398,5 +402,6 @@
         openEntity(`${record.category}:${record.uuid || record.name}`, [], record);
     });
 
+    window.openKnowledgeBaseSearch = pivot;
     window.KnowledgeBase = { open, pivot, openEntity, refresh: () => { if ($('galaxy-pane')?.getClientRects().length) load(state.page); } };
 })();

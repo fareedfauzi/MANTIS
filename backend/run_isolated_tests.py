@@ -61,7 +61,7 @@ def main(names: list) -> int:
 
         def run(at: int):
             root, start = copy(files, Path(folder) / str(at)), time.time()
-            done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short", *groups[at]], cwd=root, env=environment(), capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+            done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short", "-rs", *groups[at]], cwd=root, env=environment(), capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
             return done.returncode, time.time() - start, done.stdout + done.stderr
 
         failed = 0
@@ -69,6 +69,8 @@ def main(names: list) -> int:
             for at, (code, seconds, output) in enumerate(pool.map(run, range(len(groups)))):
                 failed += code != 0
                 print(output if code else f"group {at + 1}: {output.strip().splitlines()[-1]} ({seconds:.0f} s)")
+                if not code:
+                    print(*(f"  {line}\n" for line in output.splitlines() if line.startswith("SKIPPED")), sep="", end="")  # a skipped test needs a known reason
         return int(bool(failed))
 
 

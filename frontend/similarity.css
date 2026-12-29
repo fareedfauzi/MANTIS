@@ -2,60 +2,9 @@
 
 #similarity-pane .sim-shell {
     width: 100%;
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 24px 28px 40px;
-    display: flex;
-    flex-direction: column;
-    gap: 20px;
     color: var(--text-main);
 }
-
-.sim-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-end;
-    gap: 20px;
-    flex-wrap: wrap;
-    padding-bottom: 16px;
-    border-bottom: 1px solid var(--border);
-}
-
-.sim-head h1 {
-    margin: 0 0 6px;
-    font-size: 22px;
-    font-weight: 650;
-    letter-spacing: -0.01em;
-}
-
-.sim-head h1 i { color: var(--accent); margin-right: 6px; }
-
-.sim-head p {
-    margin: 0;
-    color: var(--text-muted);
-    font-size: 13px;
-    max-width: 640px;
-    line-height: 1.5;
-}
-
-.sim-tabs { display: flex; gap: 4px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 4px; }
-
-.sim-tab {
-    background: transparent;
-    border: 0;
-    color: var(--text-muted);
-    padding: var(--tab-padding);
-    border-radius: var(--control-radius);
-    font: inherit;
-    font-size: 13px;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-}
-
-.sim-tab:hover { color: var(--text-main); background: var(--bg-hover); }
-.sim-tab.active { color: var(--accent); background: var(--accent-tint); }
+#similarity-pane .sim-shell > :not(.page-header, .tabs-row) + * { margin-top: 20px; }
 
 .sim-grid-stats {
     display: grid;
@@ -204,7 +153,6 @@
 .sim-loading { padding: 40px; text-align: center; color: var(--text-muted); }
 
 @media (max-width: 760px) {
-    #similarity-pane .sim-shell { padding: 16px; }
     .sim-two { grid-template-columns: 1fr; }
     .sim-feat { grid-template-columns: 1fr 52px; }
     .sim-feat .sim-bar { grid-column: 1 / -1; }

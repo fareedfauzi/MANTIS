@@ -454,7 +454,8 @@
                     : (savedCfg.saved
                         ? '<span class="ai-state-chip neutral">Saved Profile</span>'
                         : '<span class="ai-state-chip neutral">New Profile</span>');
-                statusSlot.innerHTML = `${profileChip}${renderVerificationChip(savedCfg.verification, savedCfg, modified)}`;
+                // The inherited banner already states the profile in use.
+                statusSlot.innerHTML = useMantisAi ? '' : `${profileChip}${renderVerificationChip(savedCfg.verification, savedCfg, modified)}`;
             }
 
             // 2. Update Discover Models button gating
@@ -564,7 +565,7 @@
                             <span class="ai-section-desc">Choose an inference category and provider profile.</span>
                         </div>
 
-                        <div class="ai-category-pills" role="tablist" aria-label="Provider Category">
+                        <div class="mantis-tabs ai-category-pills" role="tablist" aria-label="Provider Category">
                             ${categories.map((cat) => {
                                 const icon = CATEGORY_ICONS[cat.id] || 'memory';
                                 return `
