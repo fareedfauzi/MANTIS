@@ -32,6 +32,7 @@ After this version, check these points once:
 - **Windows package:** build it again. Older packages cannot run Malware Similarity and Static Triage.
 - **Team Server, keys in `.env`:** analysts can use a key of the server only when its switch is on. This now also covers OTX, Hybrid Analysis, Triage, Kaspersky TIP and Leak-Lookup, and the use of server keys in Today's Intelligence, Ransomware Intelligence and Data Feeds. Set the switches that your contracts allow, see `.env.example`.
 - **Ransomware.live PRO:** older saved records do not say whose key loaded them, so MANTIS no longer shows them. The files stay on disk. With a key, the history is loaded again once, which uses requests of your plan.
+- **Vulnerability Intel:** the first start downloads the complete CVE list (about 700 MB) and builds its search index in the background. Allow about 1.5 GB of free disk space for it and about 1 GB more memory while MANTIS runs.
 - **VulnCheck:** saved answers of earlier versions are loaded again when you open a CVE.
 - **Leak-Lookup** is off until `MANTIS_LEAKLOOKUP_DOMAINS` lists your domains.
 - **ThreatBook CyberStrikeAI feed** is turned off, because its address is not protected by HTTPS.

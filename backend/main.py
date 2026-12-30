@@ -557,7 +557,7 @@ def _register_startup_progress(heavy_delay: float) -> None:
         logger.debug("YARA cache check error: %s", e)
 
     try:
-        if os.path.exists(pocindex_mod.CVEPROJECT_LIST):
+        if pocindex_mod.cveproject_cached():
             startup_progress.skip("cveproject", "Already up to date (cached)")
     except Exception as e:
         logger.debug("CVEProject cache check error: %s", e)
