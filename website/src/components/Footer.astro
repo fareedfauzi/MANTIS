@@ -1,34 +1,31 @@
 ---
-import { base, guide, repo } from '../lib/site';
+import { ArrowUp } from '@lucide/astro';
 const year = new Date().getFullYear();
+const base = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/`;
 ---
 
 <footer>
-  <div class="container inner">
-    <div>
-      <p class="name">MANTIS</p>
-      <p>An open-source threat intelligence and investigation workbench by Fareed Fauzi. MIT license.</p>
-      <p>Names and logos of providers belong to their owners and do not mean an endorsement.</p>
-    </div>
+  <div class="container footer-top">
+    <div><a class="footer-brand" href="#top"><img src={`${base}logos/mantis-site-32.png`} srcset={`${base}logos/mantis-site-64.png 2x, ${base}logos/mantis-site-96.png 3x`} width="32" height="32" alt="" aria-hidden="true" /> MANTIS</a><p>Multi-source Analysis &amp; Threat Intelligence Search — an open-source investigation workbench.</p></div>
     <nav aria-label="Footer navigation">
-      <a href={`${base}features/`}>Features</a>
-      <a href={`${base}docs/`}>Documentation</a>
-      <a href={guide('getting-started/installation.md')}>Installation</a>
-      <a href={repo}>GitHub</a>
-      <a href={`${repo}/issues`}>Issues</a>
-      <a href={`${repo}/blob/main/LICENSE`}>License</a>
+      <a href="https://github.com/fareedfauzi/MANTIS" target="_blank" rel="noreferrer">GitHub</a>
+      <a href="https://github.com/fareedfauzi/MANTIS/tree/main/docs" target="_blank" rel="noreferrer">Documentation</a>
+      <a href="https://github.com/fareedfauzi/MANTIS/issues" target="_blank" rel="noreferrer">Issues</a>
+      <a href="https://github.com/fareedfauzi/MANTIS/blob/main/LICENSE" target="_blank" rel="noreferrer">License</a>
     </nav>
   </div>
-  <div class="container copyright">© {year} MANTIS</div>
+  <div class="container footer-bottom"><span>© {year} MANTIS. Created by Fareed Fauzi.</span><a href="#top">Back to top <ArrowUp size={14} /></a></div>
 </footer>
 
 <style>
-  footer { border-top: 1px solid var(--border); color: var(--dim); font-size: .85rem; }
-  .inner { display: flex; justify-content: space-between; gap: 3rem; padding-block: 2.8rem 2rem; }
-  p { max-width: 480px; margin: 0 0 .5rem; line-height: 1.6; }
-  .name { color: var(--text); font: 400 .82rem/1.6 var(--font-brand); }
-  nav { display: grid; grid-template-columns: repeat(2, auto); gap: .7rem 2.5rem; align-content: start; color: var(--muted); }
-  nav a:hover { color: var(--text); }
-  .copyright { padding-block: 1.1rem; border-top: 1px solid var(--border); }
-  @media (max-width: 700px) { .inner { flex-direction: column; gap: 1.8rem; } nav { justify-content: start; } }
+  footer { border-top: 1px solid var(--border); background: #080808; }
+  .footer-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 2rem; padding: 3rem 0; }
+  .footer-brand { display: inline-flex; align-items: center; gap: .6rem; font: 400 .8rem/1 var(--font-brand); letter-spacing: .02em; }
+  .footer-brand img { width: 32px; height: 32px; flex: none; }
+  .footer-top p { margin: .9rem 0 0; color: #686868; font-size: .75rem; }
+  nav { display: flex; gap: 1.5rem; color: #8f8f8f; font-size: .75rem; }
+  nav a:hover { color: #fff; }
+  .footer-bottom { min-height: 67px; display: flex; align-items: center; justify-content: space-between; gap: 1rem; color: #565656; border-top: 1px solid #1c1c1c; font-size: .68rem; }
+  .footer-bottom a { display: flex; align-items: center; gap: .4rem; color: #7d7d7d; }
+  @media (max-width: 640px) { .footer-top, .footer-bottom { align-items: flex-start; flex-direction: column; } nav { display: grid; grid-template-columns: 1fr 1fr; } .footer-bottom { padding: 1.2rem 0; } }
 </style>

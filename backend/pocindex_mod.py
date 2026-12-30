@@ -8,6 +8,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 import logging
+import shutil
 import zipfile
 import glob
 import gzip
@@ -27,6 +28,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 CVEPROJECT_RELEASE_API = "https://api.github.com/repos/CVEProject/cvelistV5/releases/latest"
 CVEPROJECT_ZIP = os.path.join(DATA_DIR, "cveproject_all.zip")
 CVEPROJECT_ZIP_TMP = f"{CVEPROJECT_ZIP}.tmp"
+CVEPROJECT_ZIP_INNER = f"{CVEPROJECT_ZIP}.inner"
 CVEPROJECT_LIST = os.path.join(DATA_DIR, "CVEProject_list.json")
 CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 OFFICIAL_EPSS_URL = "https://epss.cyentia.com/epss_scores-current.csv.gz"
@@ -68,7 +70,6 @@ state = {
     "cveproject_meta": None,
     "cisa_kev_meta": None,
     "ready": False,
-    "word_index": {"words": [], "postings": {}},
     "osv_cache": {},
     "osv_recent_cache": {}
 }
@@ -127,7 +128,7 @@ def download_file(url: str, path: str, timeout: int = 900, progress_key: str = "
 
 
 def cleanup_cveproject_archives() -> None:
-    for path in (CVEPROJECT_ZIP, CVEPROJECT_ZIP_TMP):
+    for path in (CVEPROJECT_ZIP, CVEPROJECT_ZIP_TMP, CVEPROJECT_ZIP_INNER):
         try:
             if os.path.exists(path):
                 os.remove(path)
@@ -207,9 +208,6 @@ def hours_since(iso: str):
     except:
         return None
 
-def normalize_to_spaces(value: str) -> str:
-    return re.sub(r'[^a-z0-9]+', ' ', (value or "").lower()).strip()
-
 NOT_A_REPO = {'user-attachments', 'advisories', 'security', 'orgs',
   'apps', 'marketplace', 'sponsors', 'topics', 'collections', 'settings', 'notifications'}
 
@@ -245,12 +243,6 @@ def poc_text(entry: Dict[str, Any]) -> str:
     if "_pocText" not in entry:
         entry["_pocText"] = " ".join(entry_links(entry)).lower()
     return entry["_pocText"]
-
-def poc_space(entry: Dict[str, Any]) -> str:
-    if "_pocSpace" not in entry:
-        entry["_pocSpace"] = normalize_to_spaces(poc_text(entry))
-    return entry["_pocSpace"]
-
 
 def cve_parts(cve: str) -> Tuple[int, int]:
     parts = (cve or "").split('-')
@@ -1161,13 +1153,18 @@ def query_osv_package(package_name: str = "", ecosystem: str = "", version: str 
     return data
 
 
+# One empty value for all records without links. With the full CVE list this saves hundreds of megabytes. Never change it in place.
+_NO_LINKS: List[str] = []
+_NO_SOURCES = frozenset()
+
+
 def finalize_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     cve = (entry.get("cve") or "").strip().upper()
     entry["cve"] = cve
     for field in POC_FIELDS:
         if not isinstance(entry.get(field), list):
-            entry[field] = []
-    entry["_allLinks"] = unique_source_links([url for field in POC_FIELDS for url in entry.get(field, [])])
+            entry[field] = _NO_LINKS
+    entry["_allLinks"] = unique_source_links([url for field in POC_FIELDS for url in entry[field]]) or _NO_LINKS
 
     year, num = cve_parts(cve)
     entry["_year"] = year
@@ -1205,13 +1202,12 @@ def finalize_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     named.extend(entry.get("product", []) if isinstance(entry.get("product"), list) else [])
     named_str = " ".join(str(x) for x in named if x).lower()
     entry["_titleText"] = named_str
-    entry["_titleSpace"] = normalize_to_spaces(named_str)
 
     sources = set()
     for field in POC_FIELDS:
         if entry.get(field):
             sources.add(field.upper())
-    entry["_sources"] = sources
+    entry["_sources"] = sources or _NO_SOURCES
 
     cvss_score, version = cvss_vector(state.get("metadata", {}).get(cve, {}).get("cvss"))
     cvss_score = cvss_score or entry.get("_cvss", 0.0) or 0.0
@@ -1302,7 +1298,7 @@ def merge_cve_datasets(cve_records: List[Dict[str, Any]], poc_records: Dict[str,
     if isinstance(cve_records, list):
         for record in cve_records:
             if isinstance(record, dict) and record.get("cve"):
-                merged[record["cve"]] = finalize_entry(dict(record))
+                merged[record["cve"]] = finalize_entry(record)
     for cve, poc in poc_records.items():
         base = merged.get(cve)
         if not base:
@@ -1334,32 +1330,62 @@ def merge_cve_datasets(cve_records: List[Dict[str, Any]], poc_records: Dict[str,
     return list(merged.values())
 
 
+_CVE_FILE_RE = re.compile(r"(?:^|/)CVE-\d{4}-\d{4,}\.json$", re.I)
+
+
+def _cveproject_marker(path: str) -> str:
+    """Small file beside the list: which release it holds and how many records. Without it the list counts as missing."""
+    return f"{path}.meta"
+
+
+def cveproject_cached() -> Dict[str, Any]:
+    """The release of a complete local list, or nothing. A list without records is not a cache."""
+    marker = load_json_path(_cveproject_marker(CVEPROJECT_LIST), {})
+    return marker if isinstance(marker, dict) and marker.get("total") and os.path.exists(CVEPROJECT_LIST) else {}
+
+
 def normalize_cveproject_zip(zip_path: str = CVEPROJECT_ZIP, out_path: str = CVEPROJECT_LIST, meta: Dict[str, Any] = None) -> int:
-    records = []
+    """Writes the records of the release to one list. The release is a ZIP that holds cves.zip. Only a list with records replaces the present one."""
     if not os.path.exists(zip_path):
         return 0
-    with zipfile.ZipFile(zip_path) as zf:
-        names = [name for name in zf.namelist() if name.endswith(".json") and "/cves/" in name.lower()]
-        for name in names:
-            try:
-                with zf.open(name) as f:
-                    record = json.loads(f.read().decode("utf-8", errors="replace"))
-                entry = prepare_cveproject_record(record)
-                if entry:
-                    records.append(entry)
-            except Exception:
-                continue
-    payload = {
-        "meta": meta or {},
-        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "total": len(records),
-        "records": records,
-    }
-    tmp_path = f"{out_path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, separators=(",", ":"))
-    os.replace(tmp_path, out_path)
-    return len(records)
+    inner_path, tmp_path, source, count = f"{zip_path}.inner", f"{out_path}.tmp", zip_path, 0
+    try:
+        with zipfile.ZipFile(zip_path) as outer:
+            if not any(_CVE_FILE_RE.search(name) for name in outer.namelist()):
+                nested = [name for name in outer.namelist() if name.lower().endswith(".zip")]
+                if len(nested) != 1:
+                    return 0
+                with outer.open(nested[0]) as src, open(inner_path, "wb") as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+                source = inner_path
+        with zipfile.ZipFile(source) as zf, open(tmp_path, "w", encoding="utf-8") as out:
+            out.write('{"meta":' + json.dumps(meta or {}) + ',"records":[')
+            for name in zf.namelist():
+                if not _CVE_FILE_RE.search(name):
+                    continue
+                try:
+                    entry = prepare_cveproject_record(json.loads(zf.read(name).decode("utf-8", errors="replace")))
+                except Exception:
+                    continue
+                if not entry or entry.get("state") == "REJECTED":
+                    continue
+                # Derived and empty fields are added again when the list is loaded.
+                row = {k: v for k, v in entry.items() if not k.startswith("_") and v not in (None, "", [], False)}
+                out.write((",\n" if count else "\n") + json.dumps(row, separators=(",", ":")))
+                count += 1
+            out.write(f'],"total":{count}}}')
+        if count:
+            marker = _cveproject_marker(out_path)
+            if os.path.exists(marker):
+                os.remove(marker)
+            os.replace(tmp_path, out_path)
+            with open(marker, "w", encoding="utf-8") as f:
+                json.dump({**(meta or {}), "total": count}, f)
+        return count
+    finally:
+        for path in (inner_path, tmp_path):
+            if os.path.exists(path):
+                os.remove(path)
 
 
 def sync_official_epss(force: bool = False) -> bool:
@@ -1431,17 +1457,16 @@ def sync_official_epss(force: bool = False) -> bool:
 def sync_cveproject(force: bool = False) -> bool:
     asset = get_latest_cveproject_asset()
     if not asset.get("url"):
-        if os.path.exists(CVEPROJECT_LIST):
+        if cveproject_cached():
             progress.skip("cveproject", "Release list not available; using cached data")
             return True
         progress.fail("cveproject", "The release list of CVEProject could not be read")
         return False
-    cached = load_json_path(CVEPROJECT_LIST, {}) or {}
-    cached_tag = ((cached.get("meta") or {}).get("tag") or "")
-    if cached_tag == asset.get("tag") and not force:
+    cached = cveproject_cached()
+    if cached and cached.get("tag") == asset.get("tag") and not force:
         progress.skip("cveproject", "Already up to date (cached)")
         return True
-    if not force and os.path.exists(CVEPROJECT_LIST):
+    if not force and cached:
         age = (time.time() - os.path.getmtime(CVEPROJECT_LIST)) / 3600.0
         if age < 24:
             cleanup_cveproject_archives()
@@ -1479,135 +1504,70 @@ def load_cveproject_records() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     return records, meta
 
 
-def _legacy_prepare_dataset(raw: List[Dict[str, Any]]):
-    if not isinstance(raw, list): return []
-    out = []
-    for entry in raw:
-        cve = (entry.get("cve") or "").strip()
-        if not cve: continue
-        for field in POC_FIELDS:
-            if not isinstance(entry.get(field), list):
-                entry[field] = []
-        entry_links(entry)
-        
-        parts = cve.split('-')
-        entry["_cveText"] = cve.lower()
-        desc = entry.get("desc", "")
-        for s in REPLACE_STRINGS:
-            desc = desc.replace(s, "")
-        entry["_descText"] = desc.lower()
-        
-        try:
-            entry["_year"] = int(parts[1]) if len(parts) > 1 else 0
-            entry["_num"] = int(parts[2]) if len(parts) > 2 else 0
-        except:
-            entry["_year"] = 0
-            entry["_num"] = 0
-            
-        named = [entry.get("title", "")]
-        named.extend(entry.get("vendor", []))
-        named.extend(entry.get("product", []))
-        named_str = " ".join(named).lower()
-        entry["_titleText"] = named_str
-        entry["_titleSpace"] = normalize_to_spaces(named_str)
-        
-        # Attach sources
-        sources = set()
-        for f in POC_FIELDS:
-            if entry.get(f):
-                sources.add(f.upper())
-        entry["_sources"] = sources
-        
-        # Determine severity based on CVSS score
-        cvss_score, _ = cvss_vector(state.get("metadata", {}).get(cve, {}).get("cvss"))
-        entry["_cvss"] = cvss_score
-        
-        if cvss_score >= 9.0:
-            entry["severity"] = "CRITICAL"
-        elif cvss_score >= 7.0:
-            entry["severity"] = "HIGH"
-        elif cvss_score >= 4.0:
-            entry["severity"] = "MEDIUM"
-        elif cvss_score > 0:
-            entry["severity"] = "LOW"
-        else:
-            # Fallback to nuclei ratings if available
-            nuclei_rating = state.get("ratings", {}).get(cve)
-            if nuclei_rating:
-                if isinstance(nuclei_rating, dict):
-                    sev = nuclei_rating.get("SEVERITY") or nuclei_rating.get("severity") or "UNKNOWN"
-                    entry["severity"] = str(sev).upper()
-                else:
-                    entry["severity"] = str(nuclei_rating).upper()
-            else:
-                entry["severity"] = "UNKNOWN"
-
-        out.append(entry)
-    return out
-
-def build_word_index():
-    postings = {}
-    for i, entry in enumerate(state["dataset"]):
-        text = entry["_descText"] + " " + entry["_titleText"] + " " + poc_space(entry)
-        words = re.findall(r'[a-z0-9]+', text)
-        for w in words:
-            if w not in postings:
-                postings[w] = []
-            if not postings[w] or postings[w][-1] != i:
-                postings[w].append(i)
-    
-    state["word_index"] = {
-        "words": sorted(list(postings.keys())),
-        "postings": postings
-    }
-
 def _init_poc_fts() -> None:
-    """Build or verify SQLite FTS5 database for PoC Index searching."""
+    """Build or verify SQLite FTS5 database for PoC Index searching. The present index answers until a new one is complete."""
     if not state.get("dataset"):
         return
+    new_path, conn = f"{POC_FTS_DB_PATH}.new", None
     try:
-        conn = sqlite3.connect(POC_FTS_DB_PATH)
-        row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='poc_records_fts'").fetchone()
-        count = 0
-        if row:
+        count = -1
+        if os.path.exists(POC_FTS_DB_PATH):
+            conn = sqlite3.connect(POC_FTS_DB_PATH)
             try:
+                conn.execute("SELECT 1 FROM poc_records_fts LIMIT 1")
                 count = conn.execute("SELECT COUNT(*) FROM poc_records").fetchone()[0]
-            except Exception:
-                count = 0
+            except sqlite3.Error:
+                pass
+            conn.close()
+            conn = None
+        if count == len(state["dataset"]):
+            return
 
-        if not row or count != len(state["dataset"]):
-            conn.executescript("""
-                DROP TABLE IF EXISTS poc_records_fts;
-                DROP TABLE IF EXISTS poc_records;
-                CREATE TABLE poc_records (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    cve TEXT UNIQUE,
-                    title TEXT,
-                    description TEXT,
-                    pocs TEXT
-                );
-                CREATE VIRTUAL TABLE poc_records_fts USING fts5(
-                    cve, title, description, pocs,
-                    content='poc_records',
-                    content_rowid='id',
-                    tokenize='trigram'
-                );
-            """)
-            batch = []
-            for entry in state["dataset"]:
-                cve = entry.get("cve", "")
-                title = entry.get("_titleText", "")
-                desc = entry.get("_descText", "")
-                pocs = poc_text(entry)
-                batch.append((cve, title, desc, pocs))
-
-            conn.executemany("INSERT INTO poc_records (cve, title, description, pocs) VALUES (?, ?, ?, ?)", batch)
-            conn.execute("INSERT INTO poc_records_fts(poc_records_fts) VALUES('rebuild')")
-            conn.commit()
-            logger.info("[FTS5] Built PoC Index FTS5 table with %d entries.", len(batch))
+        if os.path.exists(new_path):
+            os.remove(new_path)
+        conn = sqlite3.connect(new_path)
+        conn.executescript("""
+            PRAGMA journal_mode = OFF;
+            PRAGMA synchronous = OFF;
+            CREATE TABLE poc_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cve TEXT UNIQUE,
+                title TEXT,
+                description TEXT,
+                pocs TEXT
+            );
+            CREATE VIRTUAL TABLE poc_records_fts USING fts5(
+                cve, title, description, pocs,
+                content='poc_records',
+                content_rowid='id',
+                tokenize='trigram'
+            );
+        """)
+        rows = ((e.get("cve", ""), e.get("_titleText", ""), e.get("_descText", ""), poc_text(e)) for e in state["dataset"])
+        conn.executemany("INSERT INTO poc_records (cve, title, description, pocs) VALUES (?, ?, ?, ?)", rows)
+        conn.execute("INSERT INTO poc_records_fts(poc_records_fts) VALUES('rebuild')")
+        conn.commit()
         conn.close()
+        conn = None
+        for attempt in range(20):
+            try:
+                os.replace(new_path, POC_FTS_DB_PATH)
+                break
+            except PermissionError:  # Windows, while a search reads the present index
+                if attempt == 19:
+                    raise
+                time.sleep(0.5)
+        logger.info("[FTS5] Built PoC Index FTS5 table with %d entries.", len(state["dataset"]))
     except Exception as exc:
         logger.warning("[FTS5] Error building PoC FTS5 index: %s", exc)
+    finally:
+        if conn is not None:
+            conn.close()
+        if os.path.exists(new_path):
+            try:
+                os.remove(new_path)
+            except OSError:
+                pass
 
 
 def load_data():
@@ -1643,7 +1603,6 @@ def load_data():
         elif poc_records:
             state["dataset"] = merge_cve_datasets([], poc_records)
         if state["dataset"]:
-            build_word_index()
             state["ready"] = True
             _init_poc_fts()
             logger.info(f"Loaded {len(state['dataset'])} CVEs into PoC Index.")

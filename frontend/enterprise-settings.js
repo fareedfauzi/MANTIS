@@ -140,7 +140,7 @@
         const meta = !p.configured ? '' : [p.source === 'shared' ? 'Uses the shared credentials of this server' : gti ? (p.saved_fields.includes('api_key') ? 'Uses a separate key' : 'Uses your VirusTotal key') : '',
             p.settings.region ? `Region ${REGIONS[p.settings.region] || p.settings.region}` : '', `${p.calls_today} request${p.calls_today === 1 ? '' : 's'} today since MANTIS started`].filter(Boolean).join(' · ');
         return `<div class="ak-list-row" data-eti-card="${p.provider}" data-types="${spec.types}" data-configured="${p.configured}">
-            <div class="ak-list-main"><div class="ak-list-identity"><span class="ak-logo-box eti-logo">${icon(spec.icon || 'shield')}</span><div class="ak-list-info">
+            <div class="ak-list-main"><div class="ak-list-identity">${window.MantisProviderLogo(p.provider, spec.icon || 'shield')}<div class="ak-list-info">
                 <div class="ak-list-title-line"><strong class="ak-list-name">${esc(p.label)}</strong><span class="ak-sep">·</span><span class="ak-list-cat">Commercial</span></div>
                 <div class="ak-list-desc">${esc(spec.text)}</div>${meta ? `<div class="ak-list-meta">${esc(meta)}</div>` : ''}</div></div>
             <div class="ak-list-actions"><span class="ak-status-indicator ${tone}" title="${esc(title)}"><span class="ak-status-dot" aria-hidden="true"></span><span>${esc(text)}</span></span>

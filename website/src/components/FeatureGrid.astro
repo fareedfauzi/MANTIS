@@ -1,0 +1,97 @@
+---
+import { BookOpen, Bot, Bug, CalendarDays, Crosshair, FileCode, FolderKanban, GitCompareArrows, Globe, KeyRound, MapPin, Newspaper, PenTool, Radar, ScrollText, Send, ShieldAlert, ShieldCheck, ShieldOff } from '@lucide/astro';
+
+const groups = [
+  {
+    label: null,
+    heading: null,
+    copy: null,
+    items: [
+      { icon: BookOpen, title: 'Knowledge Base', text: 'Research threat actors, malware families and tools from MISP Galaxy, Malpedia and other sources. Each record keeps its origin.' },
+      { icon: Globe, title: 'IOC and Infrastructure Research', text: 'Look up indicators at the providers you select, then continue with Infra Search, OpenDir Hunt, C2 & Tool Exposure, Reference Queries and Data Feeds.' },
+      { icon: ShieldAlert, title: 'Ransomware Intelligence', text: 'Follow groups, claimed victims, trends, regions, ransom notes and wallets from public trackers. Victims are shown as claims, not as confirmed incidents.' },
+      { icon: FolderKanban, title: 'Case Manager', text: 'Keep indicators, samples, ATT&CK techniques, notes and evidence of one investigation together. Edit the report and export it as Markdown or PDF.' },
+      { icon: KeyRound, title: 'Stealer Intelligence', text: 'Read infostealer logs that you may hold and find affected accounts of your domains. Passwords are encrypted and masked.' },
+      { icon: ShieldOff, title: 'Breach Monitoring', text: 'Review public breach reports, grouped by incident and marked as confirmed, reported or unverified, and the catalog of Have I Been Pwned.' },
+    ],
+  },
+  {
+    label: 'Continuous intelligence',
+    heading: 'Monitor the signal. Keep the context.',
+    copy: 'Collect reports and new signals from articles, vulnerability feeds, X, Telegram and Discord, and see what concerns your own assets.',
+    items: [
+      { icon: CalendarDays, title: "Today's Intelligence", text: 'See exploited vulnerabilities, ransomware claims, breaches and new reports on one page. Each priority lists its evidence.' },
+      { icon: Newspaper, title: 'CTI Articles', text: 'Build a searchable library of threat reports. Actors, malware and techniques are proposed with the quoted sentence and count only after you approve them.' },
+      { icon: MapPin, title: 'Country Threat Landscape', text: 'See what your collected reports say about a country or an industry. Targets, origin of actors and server locations stay separate.' },
+      { icon: ShieldCheck, title: 'Vulnerability Intel', text: 'Search published CVEs with CVSS, EPSS, CISA KEV and public exploit code, plus malicious open-source packages from OSV.' },
+      { icon: Radar, title: 'Exposure Management', text: 'Compare vulnerabilities, leaks and threats with the assets of your own organization, and follow each finding until somebody verified the fix.' },
+      { icon: Send, title: 'X, Telegram and Discord', text: 'Follow researchers and channels, and preserve messages of a bot or server that malware used, with a token that you may investigate.' },
+    ],
+  },
+  {
+    label: 'Detection engineering and reporting',
+    heading: 'Turn findings into rules, cases, and reports.',
+    copy: 'Move from collection into detection content, sample analysis, and analyst-ready output without exporting to a second toolchain.',
+    items: [
+      { icon: FileCode, title: 'SIGMA', text: 'Search rules from SigmaHQ and other repositories, check the ATT&CK coverage, and convert rules for Splunk, Sentinel, Defender, Elastic and other products.' },
+      { icon: ScrollText, title: 'Threat Hunting Library', text: 'Search hunting queries from public repositories in one place, with their original source.' },
+      { icon: Crosshair, title: 'YARA', text: 'Search rule collections, scan files, and write and test your own rules. The license and sharing level of each rule are shown.' },
+      { icon: GitCompareArrows, title: 'Malware Similarity', text: 'Compare a sample with families that you built. The result shows matching functions, strings and imports, and says when the evidence is thin.' },
+      { icon: Bug, title: 'Malware Analysis', text: 'Analyze PE, ELF, Mach-O and .NET files without running them, with IDA Pro, Ghidra, ILSpyCmd or GoReSym if you have them. Reports are HTML, PDF or Markdown.' },
+      { icon: PenTool, title: 'Visualization Tools', text: 'Draw diagrams, flow charts, mind maps, maps and charts, and view Mermaid and Markdown, all in the browser.' },
+    ],
+  },
+];
+
+const total = groups.reduce((count, group) => count + group.items.length, 0);
+const offset = (index: number) => String(groups.slice(0, index).reduce((count, group) => count + group.items.length, 0) + 1);
+---
+
+<section class="section" id="features">
+  <div class="container">
+    <span class="section-label">Capabilities</span>
+    <h2 class="section-title">Purpose-Built Workbenches for Security Research.</h2>
+    <p class="section-copy">Move from threat knowledge and live monitoring into detection engineering, case management, malware comparison, and structured binary analysis without leaving the investigation workspace.</p>
+    {groups.map((group, groupIndex) => (
+      <div class="capability-group">
+        {group.heading && (
+          <div class="capability-group-head">
+            <span>{group.label}</span>
+            <h3>{group.heading}</h3>
+            <p>{group.copy}</p>
+          </div>
+        )}
+        <div class:list={['feature-grid', { 'intelligence-grid': groupIndex > 0 }]}>
+          {group.items.map(({ icon: Icon, title, text }, itemIndex) => (
+            <article class="card feature-card">
+              <div class="feature-top"><span class="icon-box"><Icon size={20} stroke-width={1.7} /></span><span class="feature-index">{String(Number(offset(groupIndex)) + itemIndex).padStart(2, '0')} / {total}</span></div>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </article>
+          ))}
+        </div>
+      </div>
+    ))}
+    <p class="features-note">AI is optional and works with local models or the provider you choose. External lookups run only for the sources you select. <Bot size={14} /></p>
+  </div>
+</section>
+
+<style>
+  .feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .85rem; margin-top: 3.25rem; }
+  .feature-card { min-height: 290px; padding: 1.5rem; transition: transform .25s ease, border-color .25s ease, background .25s ease; }
+  .feature-card:hover { transform: translateY(-4px); border-color: #4c4a2a; background: linear-gradient(180deg, #191914, #131313); }
+  .feature-top { display: flex; align-items: flex-start; justify-content: space-between; }
+  .icon-box { width: 43px; height: 43px; display: grid; place-items: center; color: var(--yellow); background: rgba(255,229,0,.06); border: 1px solid rgba(255,229,0,.17); border-radius: .65rem; }
+  .feature-index { color: #525252; font: .68rem/1 var(--font-mono); }
+  h3 { margin: 3rem 0 .8rem; font-size: 1.15rem; letter-spacing: -.02em; }
+  .feature-card p, .capability-group-head p { margin: 0; color: #8e8e8e; font-size: .92rem; line-height: 1.68; }
+  .capability-group-head { max-width: 720px; margin-top: 5.5rem; padding-top: 2rem; border-top: 1px solid var(--border); }
+  .capability-group-head span { color: var(--yellow); font: 600 .65rem/1 var(--font-mono); letter-spacing: .11em; text-transform: uppercase; }
+  .capability-group-head h3 { margin: 1rem 0 .75rem; color: #f1f1f1; font-size: clamp(1.55rem, 3vw, 2.25rem); line-height: 1.12; }
+  .capability-group-head p { max-width: 680px; }
+  .intelligence-grid { margin-top: 2rem; }
+  .features-note { display: flex; align-items: center; gap: .5rem; margin: 2.4rem 0 0; color: #666; font: .68rem/1.6 var(--font-mono); }
+  .features-note :global(svg) { color: #777; flex: none; }
+  @media (max-width: 900px) { .feature-grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 580px) { .feature-grid { grid-template-columns: 1fr; } .feature-card { min-height: 240px; } }
+</style>

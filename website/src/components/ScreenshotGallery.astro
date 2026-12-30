@@ -1,0 +1,246 @@
+---
+import { Expand, X } from '@lucide/astro';
+import { getImage, Image } from 'astro:assets';
+import { shot } from '../lib/site';
+
+/** Adds the picture, its full version for the enlarged view, and whether it is too wide to fill the frame. */
+async function load<T extends { file: string }>(items: T[]) {
+  return Promise.all(items.map(async (item) => {
+    const src = await shot(item.file);
+    const full = await getImage({ src, format: 'webp', quality: 90 });
+    return { ...item, src, full: full.src, wide: src.width / src.height > 1.62 };
+  }));
+}
+const screens = await load([
+  { id: 'ioc', label: 'IOC Search', file: 'investigation/ioc-search', title: 'Indicator Enrichment', text: 'Look up addresses, domains, URLs, hashes and keywords, choose which providers run, and read each answer as separate evidence instead of one blended verdict.', alt: 'IOC Search with the search box and the selection of sources' },
+  { id: 'infra', label: 'Infra Search', file: 'investigation/infra-search-overview', title: 'Infrastructure Research', text: 'Find servers that share a certificate, a favicon or another fingerprint with one you already know. Each related host shows the value that connects it.', alt: 'Overview of an Infra Search investigation' },
+  { id: 'today', label: "Today's Intelligence", file: 'threat-intelligence/todays-intelligence', title: "Today's Intelligence", text: 'One page with exploited vulnerabilities, ransomware claims, breaches and new reports. Each priority lists its evidence.', alt: "Today's Intelligence with the priorities of the day" },
+  { id: 'country', label: 'Country Threat Landscape', file: 'threat-intelligence/country-threat-landscape', title: 'Country Threat Landscape', text: 'What your collected reports say about a country or an industry. Targets, origin of actors and server locations stay separate.', alt: 'Threat landscape of a country' },
+  { id: 'actors', label: 'Threat Actors', file: 'knowledge-base/threat-actors', title: 'Threat Actor Knowledge', text: 'Search actors and activity clusters with their aliases, references and malware from MISP Galaxy and other sources.', alt: 'Searchable list of threat actors' },
+  { id: 'malware', label: 'Malware & Tools', file: 'knowledge-base/malware-and-tools', title: 'Malware and Tooling Reference', text: 'Browse malware families and tools with the context of MISP Galaxy and Malpedia. Each record keeps its origin.', alt: 'Searchable list of malware families and tools' },
+  { id: 'ransomware', label: 'Ransomware', file: 'threat-intelligence/ransomware-overview', title: 'Ransomware Intelligence', text: 'Follow groups, claimed victims, regions, ransom notes and wallets from public trackers. Victims are shown as claims.', alt: 'Overview of ransomware activity' },
+  { id: 'vulnerability', label: 'Vulnerabilities', file: 'threat-intelligence/vulnerability-intelligence', title: 'Vulnerability Intel', text: 'Published CVEs with CVSS, EPSS, CISA KEV, public exploit code and references.', alt: 'List of vulnerabilities with severity and exploitation' },
+  { id: 'exposure', label: 'Exposure Management', file: 'exposure-management/dashboard', title: 'Exposure Management', text: 'Open findings, urgent work and direct matches for the assets of one organization. The company in the picture is invented.', alt: 'Exposure Management dashboard of an invented company' },
+  { id: 'breach', label: 'Breach Monitoring', file: 'monitoring/breach-monitoring', title: 'Breach Monitoring', text: 'Public breach reports, grouped by incident and marked as confirmed, reported or unverified.', alt: 'Breach Monitoring with grouped breach reports' },
+  { id: 'credential', label: 'Stealer Intelligence', file: 'hunting-and-detection/stealer-intelligence', title: 'Stealer Intelligence', text: 'Read infostealer logs that you may hold and find affected accounts of your domains. Passwords are encrypted and masked.', alt: 'Stealer Intelligence with invented records' },
+  { id: 'case', label: 'Case Manager', file: 'investigation/case-manager', title: 'Case Manager', text: 'Indicators, samples, ATT&CK techniques, evidence and activity of one investigation, up to the finished report.', alt: 'Evidence of a case in Case Manager' },
+  { id: 'telegram', label: 'Telegram Toolkit', file: 'specialized-tools/telegram-toolkit', title: 'Telegram Toolkit', text: 'Preserve messages of a bot that malware used, with a token that you recovered and may investigate.', alt: 'Telegram Toolkit' },
+  { id: 'discord', label: 'Discord Intelligence', file: 'specialized-tools/discord-intelligence', title: 'Discord Evidence Collection', text: 'Collect the messages of a server with a bot token that you may investigate, then filter and search them.', alt: 'Discord Intelligence with connection and message filters' },
+  { id: 'sigma', label: 'SIGMA', file: 'hunting-and-detection/sigma-rules', title: 'SIGMA Detection Engineering', text: 'Search rules from several repositories, check the ATT&CK coverage and convert rules into queries for your products.', alt: 'SIGMA rules with repository filters' },
+  { id: 'yara', label: 'YARA', file: 'hunting-and-detection/yara-rules', title: 'YARA Workflows', text: 'Search rule collections, scan files, and write and test your own rules. License and sharing level of each rule are shown.', alt: 'YARA rules with search and filters' },
+  { id: 'analysis', label: 'Malware Analysis', file: 'malware-analysis/new-analysis', title: 'Malware Analysis', text: 'Drop a file, choose the engine and get a report with functions, strings and imports. MANTIS never runs the file.', alt: 'New malware analysis with the list of steps' },
+  { id: 'similarity', label: 'Similarity', file: 'malware-analysis/similarity-overview', title: 'Malware Similarity', text: 'Compare a sample with your own families and open the functions, strings and imports that match.', alt: 'Malware families and recent comparisons' },
+  { id: 'ai', label: 'MANTIS AI', file: 'settings/mantis-ai', title: 'MANTIS AI', text: 'Optional summaries, suggestions for next searches and report drafts. Choose a cloud provider or a local model.', alt: 'Settings of MANTIS AI with the choice of a provider' },
+  { id: 'articles', label: 'CTI Articles', file: 'threat-intelligence/structured-intelligence', title: 'CTI Articles', text: 'A local library of threat reports. Actors, malware and techniques are proposed with the quoted sentence and count only after you approve them.', alt: 'Structured intelligence proposed from an article' },
+  { id: 'drawing', label: 'Visualization', file: 'visualization/diagram', title: 'Diagrams and Charts', text: 'Diagrams, flow charts, mind maps, maps and charts for notes and reports, drawn in the browser.', alt: 'Diagram editor with a network diagram' },
+]);
+
+const moreViews = await load([
+  { file: 'investigation/ioc-search-domain', label: 'Domain Lookup', alt: 'Provider records for a domain in IOC Search' },
+  { file: 'investigation/opendir-hunt', label: 'OpenDir Hunt', alt: 'OpenDir Hunt with open directories' },
+  { file: 'investigation/reference-queries', label: 'Reference Queries', alt: 'Reference queries for known C2 frameworks' },
+  { file: 'investigation/c2-tool-exposure', label: 'C2 & Tool Exposure', alt: 'C2 and Tool Exposure with profiles of known tools' },
+  { file: 'investigation/data-feeds', label: 'Data Feeds', alt: 'List of data feeds' },
+  { file: 'malware-analysis/sample-downloader', label: 'Sample Downloader', alt: 'Sample Downloader with hash input' },
+  { file: 'hunting-and-detection/sigma-mitre', label: 'ATT&CK Coverage', alt: 'ATT&CK coverage of the SIGMA rules' },
+  { file: 'threat-intelligence/industry-overview', label: 'Industry Overview', alt: 'Threat landscape of an industry' },
+  { file: 'visualization/map-chart', label: 'Map Chart', alt: 'Map Chart with colored countries' },
+  { file: 'settings/api-keys', label: 'API Keys', alt: 'API Keys with the state of each provider' },
+]);
+---
+
+<section class="section" id="screenshots">
+  <div class="container">
+    <span class="section-label">Product</span>
+    <h2 class="section-title">Workbenches Built for Real Investigations.</h2>
+    <p class="section-copy">Explore the real MANTIS interface, from the first lookup to the finished report. The pictures show invented data or public datasets.</p>
+    <div class="gallery" data-gallery>
+      <div class="tabs-carousel" data-tabs-carousel>
+        <div class="tabs-viewport">
+          <div class="tabs-track">
+            <div class="tabs" role="tablist" aria-label="MANTIS product screenshots">
+              {screens.map((screen, index) => (
+                <button type="button" role="tab" id={`tab-${screen.id}`} aria-controls={`panel-${screen.id}`} aria-selected={index === 0 ? 'true' : 'false'} tabindex={index === 0 ? 0 : -1} data-tab={screen.id}>{screen.label}</button>
+              ))}
+            </div>
+            <div class="tabs" aria-hidden="true" data-tabs-clone>
+              {screens.map((screen) => (
+                <button type="button" tabindex="-1" data-tab={screen.id} data-clone>{screen.label}</button>
+              ))}
+            </div>
+          </div>
+        </div>
+        <button class="tabs-toggle" type="button" aria-pressed="false" aria-label="Pause tab auto-scroll" data-tabs-toggle>
+          <span class="pause-icon" aria-hidden="true">Ⅱ</span><span class="play-icon" aria-hidden="true">▶</span><span class="toggle-label">Pause</span>
+        </button>
+      </div>
+      {screens.map((screen, index) => (
+        <article class:list={['gallery-panel', { active: index === 0 }]} id={`panel-${screen.id}`} role="tabpanel" aria-labelledby={`tab-${screen.id}`} hidden={index !== 0} data-panel={screen.id}>
+          <div class="gallery-copy"><span>Workspace / {String(index + 1).padStart(2, '0')}</span><h3>{screen.title}</h3><p>{screen.text}</p></div>
+          <button class="screenshot-button" type="button" aria-label={`Enlarge ${screen.title} screenshot`} data-enlarge={screen.full} data-alt={screen.alt}>
+            <Image src={screen.src} class:list={{ wide: screen.wide }} widths={[480, 880, screen.src.width]} sizes="(max-width: 760px) 94vw, 880px" format="webp" quality={82} alt={screen.alt} loading={index === 0 ? 'eager' : 'lazy'} />
+            <span><Expand size={16} /> Enlarge</span>
+          </button>
+        </article>
+      ))}
+    </div>
+    <div class="more-views">
+      <div class="more-views-head"><span>Also in the workspace</span><p>More pages of MANTIS 0.3.0.</p></div>
+      <div class="more-grid">
+        {moreViews.map((view) => (
+          <button class="more-card" type="button" aria-label={`Enlarge ${view.label} screenshot`} data-enlarge={view.full} data-alt={view.alt}>
+            <Image src={view.src} widths={[240, 480]} sizes="(max-width: 760px) 47vw, 230px" format="webp" quality={82} alt={view.alt} loading="lazy" />
+            <span>{view.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  </div>
+  <dialog class="lightbox" data-lightbox aria-label="Enlarged product screenshot">
+    <button type="button" aria-label="Close enlarged screenshot" data-close><X size={20} /></button>
+    <div class="lightbox-frame" data-lightbox-frame>
+      <img src="" alt="" data-lightbox-image />
+    </div>
+  </dialog>
+</section>
+
+<script>
+  const gallery = document.querySelector('[data-gallery]');
+  const carousel = gallery?.querySelector<HTMLElement>('[data-tabs-carousel]') ?? null;
+  const tablist = carousel?.querySelector<HTMLElement>('[role="tablist"]') ?? null;
+  const allTabs = Array.from(carousel?.querySelectorAll<HTMLButtonElement>('[data-tab]') ?? []);
+  const realTabs = Array.from(tablist?.querySelectorAll<HTMLButtonElement>('[data-tab]') ?? []);
+  const panels = Array.from(gallery?.querySelectorAll<HTMLElement>('[data-panel]') ?? []);
+
+  const selectTab = (id: string | undefined) => {
+    if (!id) return;
+    allTabs.forEach((tab) => tab.setAttribute('aria-selected', String(tab.dataset.tab === id)));
+    realTabs.forEach((tab) => { tab.tabIndex = tab.dataset.tab === id ? 0 : -1; });
+    panels.forEach((panel) => { const active = panel.dataset.panel === id; panel.hidden = !active; panel.classList.toggle('active', active); });
+  };
+
+  // Auto-scroll driver: moves the strip by scrollLeft so it works regardless of
+  // CSS animation support, reduced-motion settings or viewport width.
+  const viewport = carousel?.querySelector<HTMLElement>('.tabs-viewport') ?? null;
+  const track = carousel?.querySelector<HTMLElement>('.tabs-track') ?? null;
+  const SPEED = 24; // pixels per second
+  const state = { offset: 0, last: 0, hovering: false, clicking: false, touching: false, keyboard: false, locked: false };
+  let span = 0;
+
+  const measure = () => { span = track ? track.scrollWidth / 2 : 0; };
+  measure();
+  if (track && 'ResizeObserver' in window) new ResizeObserver(measure).observe(track);
+  window.addEventListener('resize', measure);
+
+  const isPaused = () => state.locked || state.hovering || state.clicking || state.touching || state.keyboard || document.hidden;
+
+  const step = (now: number) => {
+    const delta = state.last ? Math.min(now - state.last, 100) : 0;
+    state.last = now;
+    if (viewport && span > 0) {
+      if (!isPaused()) {
+        state.offset += (SPEED * delta) / 1000;
+        if (state.offset >= span) state.offset -= span;
+      }
+      viewport.scrollLeft = state.offset;
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+
+  // Selecting a tab pauses the auto-scroll until the pointer leaves the strip.
+  allTabs.forEach((tab) => tab.addEventListener('click', () => {
+    selectTab(tab.dataset.tab);
+    state.clicking = true;
+  }));
+  carousel?.addEventListener('pointerenter', () => { state.hovering = true; });
+  carousel?.addEventListener('pointerleave', () => { state.hovering = false; state.clicking = false; });
+  viewport?.addEventListener('touchstart', () => { state.touching = true; }, { passive: true });
+  viewport?.addEventListener('touchend', () => { window.setTimeout(() => { state.touching = false; measure(); }, 1600); }, { passive: true });
+  carousel?.addEventListener('focusin', (event) => { if ((event.target as Element | null)?.matches(':focus-visible')) state.keyboard = true; });
+  carousel?.addEventListener('focusout', () => { state.keyboard = false; });
+
+  realTabs.forEach((tab, index) => {
+    tab.addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === 'ArrowRight' ? (index + 1) % realTabs.length : (index - 1 + realTabs.length) % realTabs.length;
+      selectTab(realTabs[next].dataset.tab);
+      realTabs[next].focus();
+    });
+  });
+
+  const toggle = carousel?.querySelector<HTMLButtonElement>('[data-tabs-toggle]') ?? null;
+  const toggleLabel = toggle?.querySelector<HTMLElement>('.toggle-label') ?? null;
+  toggle?.addEventListener('click', () => {
+    state.locked = !state.locked;
+    carousel?.classList.toggle('is-locked', state.locked);
+    toggle.setAttribute('aria-pressed', String(state.locked));
+    toggle.setAttribute('aria-label', state.locked ? 'Resume tab auto-scroll' : 'Pause tab auto-scroll');
+    if (toggleLabel) toggleLabel.textContent = state.locked ? 'Play' : 'Pause';
+  });
+
+  const dialog = document.querySelector<HTMLDialogElement>('[data-lightbox]');
+  const dialogImage = dialog?.querySelector<HTMLImageElement>('[data-lightbox-image]');
+  const dialogFrame = dialog?.querySelector<HTMLElement>('[data-lightbox-frame]');
+  document.querySelectorAll<HTMLButtonElement>('[data-enlarge]').forEach((button) => button.addEventListener('click', () => {
+    if (dialogImage) { dialogImage.src = button.dataset.enlarge ?? ''; dialogImage.alt = button.dataset.alt ?? ''; }
+    dialog?.showModal();
+  }));
+  dialog?.querySelector('[data-close]')?.addEventListener('click', () => dialog.close());
+  dialog?.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+  dialogFrame?.addEventListener('click', (event) => { if (event.target === dialogFrame) dialog?.close(); });
+  dialog?.addEventListener('close', () => { if (dialogImage) { dialogImage.removeAttribute('src'); dialogImage.alt = ''; } });
+</script>
+
+<style>
+  .gallery { margin-top: 3rem; }
+  .tabs-carousel { position: relative; display: flex; align-items: center; gap: .75rem; }
+  .tabs-viewport { min-width: 0; flex: 1; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -ms-overflow-style: none; -webkit-mask-image: linear-gradient(90deg, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent); mask-image: linear-gradient(90deg, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent); }
+  .tabs-viewport::-webkit-scrollbar { display: none; }
+  .tabs-track { display: flex; width: max-content; will-change: transform; }
+  .tabs { display: flex; flex: none; gap: .35rem; padding: .25rem .35rem .95rem 0; }
+  .tabs button { flex: 0 0 auto; padding: .72rem .9rem; color: #8d8d8d; background: transparent; border: 1px solid transparent; border-radius: .55rem; font-size: .76rem; cursor: pointer; white-space: nowrap; }
+  .tabs button:hover { color: #e4e4e4; }
+  .tabs button[aria-selected="true"] { color: #0a0a0a; background: var(--yellow); border-color: var(--yellow); }
+  .tabs-toggle { flex: none; display: inline-flex; align-items: center; gap: .4rem; min-height: 33px; padding: 0 .6rem; color: #8a8a8a; background: #121212; border: 1px solid #2c2c2c; border-radius: 999px; font: 600 .6rem/1 var(--font-mono); cursor: pointer; transition: color .2s ease, border-color .2s ease, background .2s ease; }
+  .tabs-toggle:hover, .tabs-toggle:focus-visible { color: #fff; background: #191919; border-color: #555; outline: none; }
+  .tabs-toggle .play-icon { display: none; color: var(--yellow); font-size: .55rem; }
+  .is-locked .tabs-toggle .pause-icon { display: none; }
+  .is-locked .tabs-toggle .play-icon { display: inline; }
+  .gallery-panel { display: grid; grid-template-columns: 270px 1fr; gap: 1rem; margin-top: .5rem; }
+  .gallery-panel[hidden] { display: none; }
+  .gallery-copy { padding: 1.5rem; background: #111; border: 1px solid var(--border); border-radius: .9rem; }
+  .gallery-copy span { color: var(--yellow); font: .64rem/1.4 var(--font-mono); text-transform: uppercase; letter-spacing: .08em; }
+  .gallery-copy h3 { margin: 4rem 0 .8rem; font-size: 1.25rem; letter-spacing: -.025em; }
+  .gallery-copy p { margin: 0; color: #898989; font-size: .87rem; line-height: 1.65; }
+  .screenshot-button { position: relative; overflow: hidden; align-self: start; width: 100%; aspect-ratio: 16 / 10; padding: 0; background: #0c1018; border: 1px solid #333; border-radius: .9rem; cursor: zoom-in; }
+  .screenshot-button img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  .screenshot-button img.wide { object-fit: contain; object-position: center; }
+  .screenshot-button > span { position: absolute; right: .75rem; bottom: .75rem; display: flex; align-items: center; gap: .4rem; padding: .6rem .7rem; color: #fff; background: rgba(9,9,9,.86); border: 1px solid #383838; border-radius: .5rem; font-size: .7rem; opacity: 0; transform: translateY(6px); transition: .2s ease; }
+  .screenshot-button:hover > span, .screenshot-button:focus-visible > span { opacity: 1; transform: translateY(0); }
+  .more-views { margin-top: 2.6rem; padding-top: 2rem; border-top: 1px solid var(--border); }
+  .more-views-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 1.1rem; }
+  .more-views-head span { color: var(--yellow); font: 600 .65rem/1 var(--font-mono); letter-spacing: .11em; text-transform: uppercase; }
+  .more-views-head p { margin: 0; color: #6c6c6c; font-size: .74rem; }
+  .more-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: .6rem; }
+  .more-card { position: relative; overflow: hidden; padding: 0; background: #0c1018; border: 1px solid #2c2c2c; border-radius: .7rem; cursor: zoom-in; transition: border-color .2s ease, transform .2s ease; }
+  .more-card:hover, .more-card:focus-visible { border-color: #585532; transform: translateY(-2px); }
+  .more-card img { display: block; width: 100%; height: auto; aspect-ratio: 1920 / 945; object-fit: cover; object-position: top; }
+  .more-card > span { display: block; padding: .55rem .6rem; color: #a5a5a5; font: .66rem/1.3 var(--font-mono); text-align: left; }
+  .lightbox { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0; color: #fff; background: transparent; border: 0; overflow: hidden; }
+  .lightbox:not([open]) { display: none; }
+  .lightbox::backdrop { background: rgba(0,0,0,.93); backdrop-filter: blur(8px); }
+  .lightbox-frame { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; padding: clamp(1rem, 3vw, 2.5rem); cursor: zoom-out; }
+  .lightbox img { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; background: #0b0b0b; border: 1px solid #3a3a3a; border-radius: .55rem; box-shadow: 0 30px 100px #000; }
+  .lightbox > button { position: fixed; top: clamp(.7rem, 2vw, 1.4rem); right: clamp(.7rem, 2vw, 1.4rem); z-index: 2; display: grid; place-items: center; width: 36px; height: 36px; color: #fff; background: #1b1b1b; border: 1px solid #3a3a3a; border-radius: .45rem; cursor: pointer; }
+  .lightbox > button:hover { background: #262626; border-color: #5c5c5c; }
+  @media (max-width: 1080px) { .more-grid { grid-template-columns: repeat(4, 1fr); } }
+  @media (max-width: 760px) {
+    .gallery-panel { grid-template-columns: 1fr; }
+    .gallery-copy h3 { margin-top: 2rem; }
+    .screenshot-button > span { opacity: 1; transform: none; }
+    .more-grid { grid-template-columns: repeat(2, 1fr); }
+    .more-views-head { flex-direction: column; gap: .4rem; }
+  }
+</style>

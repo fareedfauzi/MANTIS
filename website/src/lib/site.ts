@@ -15,3 +15,13 @@ export async function shot(name: string): Promise<ImageMetadata> {
   if (!key) throw new Error(`Screenshot not found: ${name}`);
   return (await files[key]()).default;
 }
+
+// The provider logos of the application. Their origin is in frontend/assets/provider-logos/SOURCES.md.
+const logos = import.meta.glob<string>('../../../frontend/assets/provider-logos/*.{png,svg}', { eager: true, query: '?url', import: 'default' });
+
+/** Address of a provider logo by its file name, for example logo('shodan.png'). */
+export function logo(file: string): string {
+  const url = logos[`../../../frontend/assets/provider-logos/${file}`];
+  if (!url) throw new Error(`Provider logo not found: ${file}`);
+  return url;
+}
