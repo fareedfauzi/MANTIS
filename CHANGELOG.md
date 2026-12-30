@@ -16,7 +16,7 @@ This section covers everything since 0.1.0. The tags `v0.1.1` and `v0.2.0` had n
 - An upgrade from 0.1.0 is not verified. Upgrades from `v0.1.1` (Team Server) and `v0.2.0` (both modes) were tested.
 
 ### Added
-- **Documentation**: rewritten [guides](docs/README.md) for installation, both modes, settings, every feature and common investigations, with screenshots. The website shows the same screenshots and features.
+- **Documentation**: rewritten [guides](docs/README.md) for installation, both modes, settings, every feature and common investigations, with screenshots. The website shows the new screenshots and provider logos.
 - **Infrastructure and exposure providers**: use your own keys of SecurityTrails, Snusbase, LeakRadar, HackCheck, GrayhatWarfare, GitGuardian and Intruder. They were tested with invented answers only. See [the guide](docs/ioc-providers.md#infrastructure-and-exposure-providers).
 - **Exposure Management, Provider Checks**: figures of leak and storage indexes for your own approved assets, with dates, earlier values and a review. Incidents of GitGuardian and issues of Intruder become findings to check. Every request follows a click, and MANTIS never asks for leaked records or secrets.
 - **IOC Search and Infra Search, SecurityTrails**: current DNS records of a domain, and their history on a click.
@@ -156,6 +156,8 @@ This section covers everything since 0.1.0. The tags `v0.1.1` and `v0.2.0` had n
 - **XSS, Sandboxing, Archive & CLI Hardening**: Escaped Malware DB rendering, enforced sandboxed CSP headers on served AI HTML reports, hardened `tool_installer.py` archive extraction against Zip Slip, set Mermaid `securityLevel: 'strict'` in Drawing Studios, and blocked unsafe Windows `.cmd`/`.bat` argv prompt injection in CLI AI providers.
 
 ### Fixed
+- **Vulnerability Intel, CVE list**: the download of CVEProject works again. Its archive now holds a second archive, so MANTIS found no records. The lists show all published CVEs, not only those with exploit code. See [the guide](docs/features/vulnerability-intelligence.md) for the space it needs.
+- **Provider logos**: every provider with a logo of its own shows it, and all pages use the same one. xAI showed the logo of X, and the logos of X, GitHub, Kaspersky and MISP were hard to see.
 - **Python 3.10**: MANTIS starts again, and dates with unusual fractions of a second are read.
 - **Installation on Windows** no longer needs the Microsoft C++ compiler.
 - **Windows package**: Malware Similarity, Static Triage and the stealer parser check work in `MANTIS.exe`. Build an older package again.

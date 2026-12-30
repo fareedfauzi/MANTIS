@@ -76,7 +76,7 @@
         const entry = memory.get(keyOf(subject, p.provider)), items = entry?.items, refused = p.profiles[subject.kind] === 'restricted';
         const exact = list(items).filter(r => r.match !== 'similar'), similar = list(items).filter(r => r.match === 'similar');
         const text = entry?.busy ? 'Asking the provider' : items ? (exact.length ? `${exact.length} record${exact.length === 1 ? '' : 's'}` : `No record of ${NOUN[subject.kind]}`) : refused ? 'Your access does not include this' : 'Not requested';
-        return `<div class="enx-provider"><div class="enx-head"><span><strong>${esc(NAMES[p.provider])}</strong> <small>${esc(text)}</small></span>${items ? '' : button('Look Up', `data-enx="lookup" data-provider="${p.provider}" aria-label="Look up at ${esc(NAMES[p.provider])}"`, entry?.busy)}</div>
+        return `<div class="enx-provider"><div class="enx-head"><span><strong class="provider-with-logo">${window.MantisProviderLogo(p.provider)}${esc(NAMES[p.provider])}</strong> <small>${esc(text)}</small></span>${items ? '' : button('Look Up', `data-enx="lookup" data-provider="${p.provider}" aria-label="Look up at ${esc(NAMES[p.provider])}"`, entry?.busy)}</div>
             ${entry?.error ? `<p class="vtr-note is-warn" role="alert">${esc(entry.error)}</p>` : ''}
             ${exact.map((r, i) => recordHtml(p, r, entry, i === 0)).join('')}
             ${similar.length ? more('Similar names, not confirmed', `<p class="vtr-note">These records only have a similar name. They can describe something else.</p>${similar.map(r => recordHtml(p, r, entry, false)).join('')}`, String(similar.length)) : ''}</div>`;

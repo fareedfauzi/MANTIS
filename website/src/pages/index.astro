@@ -1,181 +1,89 @@
 ---
-import Shot from '../components/Shot.astro';
-import { categories } from '../data/features';
+import { ArrowRight, Blocks, GitCompareArrows, Layers } from '@lucide/astro';
 import BaseLayout from '../layouts/BaseLayout.astro';
-import { base, guide, repo } from '../lib/site';
+import Navbar from '../components/Navbar.astro';
+import Hero from '../components/Hero.astro';
+import FeatureGrid from '../components/FeatureGrid.astro';
+import Comparison from '../components/Comparison.astro';
+import Workflow from '../components/Workflow.astro';
+import ScreenshotGallery from '../components/ScreenshotGallery.astro';
+import Integrations from '../components/Integrations.astro';
+import LocalFirst from '../components/LocalFirst.astro';
+import QuickStart from '../components/QuickStart.astro';
+import OpenSource from '../components/OpenSource.astro';
+import Footer from '../components/Footer.astro';
 
-const showcase = [
-  { name: 'IOC Search', text: 'Every source keeps its own records and dates. You see who reported what, and which sources failed.', shot: 'investigation/ioc-search-domain', alt: 'IOC Search with provider records for a domain', href: 'investigation/#ioc-search' },
-  { name: 'Infra Search', text: 'Related hosts, each with the value that connects it to your starting point.', shot: 'investigation/infra-search-overview', alt: 'Overview of an Infra Search investigation', href: 'investigation/#infra-search' },
-  { name: 'Case Manager', text: 'Indicators, samples and evidence of an investigation, up to the finished report.', shot: 'investigation/case-manager', alt: 'Evidence of a case in Case Manager', href: 'case-management/#cases' },
-  { name: 'Malware Analysis', text: 'A static analysis with functions, strings and a report. IDA Pro and Ghidra are supported.', shot: 'malware-analysis/new-analysis', alt: 'New malware analysis with the list of steps', href: 'malware-analysis/#analysis' },
-  { name: 'Malware Similarity', text: 'Compare a sample with your own families and open the matching functions and strings.', shot: 'malware-analysis/similarity-overview', alt: 'Malware families and recent comparisons', href: 'malware-analysis/#similarity' },
-  { name: 'Threat Intelligence', text: 'Reports, incidents and actors for a country or an industry, each with its source.', shot: 'threat-intelligence/country-threat-landscape', alt: 'Threat landscape of a country', href: 'threat-intelligence/#country-threat-landscape' },
-  { name: 'Exposure Management', text: 'Vulnerabilities and leaks that concern your own assets. The company in the picture is invented.', shot: 'exposure-management/dashboard', alt: 'Exposure Management dashboard', href: 'exposure-management/' },
-  { name: 'Visualization', text: 'Diagrams, maps and charts for the report, drawn in the browser.', shot: 'visualization/diagram', alt: 'Diagram editor', href: 'visualization/' },
-];
-
-const steps = [
-  { title: 'Investigate', text: 'Start with an indicator, a sample or a question.' },
-  { title: 'Enrich', text: 'Ask the sources that you select, and follow what they return.' },
-  { title: 'Assess', text: 'Compare the evidence and note what is missing.' },
-  { title: 'Organize evidence', text: 'Add what matters to a case, with source and date.' },
-  { title: 'Report', text: 'Edit the report and export it as Markdown or PDF.' },
-];
-
-const providers = [
-  { group: 'Without a key', names: 'crt.sh, RIPEstat, SANS ISC, OpenPhish, ORKL, MISP Galaxy, OSV, CISA KEV, NVD, RansomLook, Internet Archive, reputation feeds' },
-  { group: 'Reputation and malware', names: 'VirusTotal, abuse.ch, AlienVault OTX, AbuseIPDB, GreyNoise, Pulsedive, Hybrid Analysis, Triage, MalShare' },
-  { group: 'Infrastructure', names: 'Shodan, Censys, FOFA, ZoomEye, Netlas, Silent Push, Validin, Driftnet, URLScan.io, SecurityTrails' },
-  { group: 'Exposure', names: 'GitGuardian, Intruder, Snusbase, LeakRadar, HackCheck, GrayhatWarfare' },
-  { group: 'Commercial intelligence', names: 'Google Threat Intelligence, CrowdStrike, Recorded Future, Kaspersky TIP' },
-  { group: 'Analysis tools', names: 'IDA Pro, Ghidra, ILSpyCmd, GoReSym' },
-  { group: 'Your own servers', names: 'MISP, MWDB' },
+const title = 'MANTIS — Open-Source Threat Intelligence Workbench';
+const description = 'MANTIS — Multi-source Analysis & Threat Intelligence Search — is an open-source threat intelligence workbench for IOC and infrastructure research, daily intelligence, exposure management, SIGMA and YARA engineering, malware analysis, case management, and optional AI.';
+const problems = [
+  { icon: Blocks, title: 'Fragmented Intelligence', text: 'Indicators and supporting evidence are distributed across multiple platforms.' },
+  { icon: Layers, title: 'Manual Investigation', text: 'Researchers repeatedly switch tools to research actors, monitor ransomware, compare samples, and validate YARA rules.' },
+  { icon: GitCompareArrows, title: 'Disconnected Findings', text: 'Connecting actors, malware, samples, rules, and threat activity requires additional analysis and correlation.' },
 ];
 ---
 
-<BaseLayout title="MANTIS: Open-Source Threat Intelligence and Investigation Workbench" description="MANTIS is an open-source workbench to look up indicators, research threats, analyze malware, write detections and keep the evidence in cases. It runs on your own computer or server.">
-  <section class="hero container">
-    <div class="hero-text">
-      <h1><span class="wordmark">MANTIS</span> An Open-Source Threat Intelligence and Investigation Workbench</h1>
-      <p class="lead">Look up indicators, follow infrastructure, analyze malware, write detections and keep the evidence in cases. MANTIS runs on your own computer or on a server of your team.</p>
-      <div class="actions">
-        <a class="btn btn-primary" href={guide('getting-started/installation.md')}>Get Started</a>
-        <a class="btn" href={repo}>View on GitHub</a>
+<BaseLayout {title} {description}>
+  <Navbar />
+  <main>
+    <Hero />
+
+    <section class="section problem-section" id="problem">
+      <div class="container">
+        <span class="section-label">The challenge</span>
+        <h2 class="section-title">Threat Intelligence Is Fragmented.</h2>
+        <p class="section-copy">Investigating a threat often means moving between knowledge bases, ransomware feeds, malware repositories, YARA tools, disassemblers, and reporting workflows.</p>
+        <div class="problem-grid">
+          {problems.map(({ icon: Icon, title, text }, index) => <article><span class="problem-icon"><Icon size={19} /></span><span class="problem-number">0{index + 1}</span><h3>{title}</h3><p>{text}</p></article>)}
+        </div>
+        <p class="problem-statement"><span>MANTIS</span> brings these workflows together.</p>
       </div>
-    </div>
-    <Shot name="investigation/ioc-search-results" alt="IOC Search in MANTIS with the results of several intelligence providers" sizes="(max-width: 1200px) 94vw, 1160px" priority caption="IOC Search. The screenshots on this website show the real application with invented data, except for public datasets." />
-  </section>
+    </section>
 
-  <section class="section" id="features">
-    <div class="container">
-      <h2>What you can do with it</h2>
-      <ul class="capabilities">
-        {categories.map((category) => (
-          <li>
-            <h3><a href={`${base}features/${category.slug}/`}>{category.title}</a></h3>
-            <p>{category.summary}</p>
-          </li>
-        ))}
-      </ul>
-    </div>
-  </section>
+    <FeatureGrid />
+    <Comparison />
+    <Workflow />
+    <ScreenshotGallery />
+    <Integrations />
+    <LocalFirst />
+    <QuickStart />
+    <OpenSource />
 
-  <section class="section" id="showcase">
-    <div class="container">
-      <h2>A look inside</h2>
-      <div class="showcase">
-        {showcase.map((item) => (
-          <article>
-            <Shot name={item.shot} alt={item.alt} sizes="(max-width: 800px) 94vw, 560px" />
-            <h3><a href={`${base}features/${item.href}`}>{item.name}</a></h3>
-            <p>{item.text}</p>
-          </article>
-        ))}
+    <section class="section cta-section">
+      <div class="grid-overlay"></div>
+      <div class="container cta-inner">
+        <span class="section-label">Begin an investigation</span>
+        <h2>Start Investigating with <span class="gradient-text cta-wordmark">MANTIS</span></h2>
+        <p class="cta-acronym"><b>M</b>ulti-source <b>A</b>nalysis <b>&amp;</b> <b>T</b>hreat <b>I</b>ntelligence <b>S</b>earch</p>
+        <p>Explore the source code, set up your investigation environment, and start connecting intelligence across multiple sources.</p>
+        <div class="cta-actions">
+          <a class="btn btn-primary" href="https://github.com/fareedfauzi/MANTIS" target="_blank" rel="noreferrer">View on GitHub <ArrowRight size={16} /></a>
+          <a class="btn btn-secondary" href="https://github.com/fareedfauzi/MANTIS/tree/main/docs" target="_blank" rel="noreferrer">Read Documentation</a>
+        </div>
       </div>
-    </div>
-  </section>
-
-  <section class="section" id="workflow">
-    <div class="container">
-      <h2>How an investigation runs</h2>
-      <p class="lead">You make every step and every decision. MANTIS keeps the sources and the evidence together.</p>
-      <ol class="steps">
-        {steps.map((step) => <li><h3>{step.title}</h3><p>{step.text}</p></li>)}
-      </ol>
-      <a class="text-link" href={guide('workflows/investigation.md')}>Read the workflows</a>
-    </div>
-  </section>
-
-  <section class="section" id="integrations">
-    <div class="container">
-      <h2>Integrations</h2>
-      <p class="lead">Many sources work without a key. For the others you use your own accounts, and their terms apply. None of them is required.</p>
-      <dl class="providers">
-        {providers.map(({ group, names }) => <div><dt>{group}</dt><dd>{names}</dd></div>)}
-      </dl>
-      <p class="note">Commercial and exposure providers were tested with invented answers, not with real accounts. MANTIS includes no subscription.</p>
-      <p class="more"><a class="text-link" href={guide('integrations/api-providers.md')}>All providers and how to set them up</a></p>
-    </div>
-  </section>
-
-  <section class="section" id="deployment">
-    <div class="container">
-      <h2>Deployment</h2>
-      <div class="modes">
-        <article>
-          <h3>Workstation</h3>
-          <p>For one analyst. MANTIS runs on your computer, is reachable only from there, and needs no sign-in.</p>
-          <a class="text-link" href={guide('deployment/workstation.md')}>Workstation guide</a>
-        </article>
-        <article>
-          <h3>Team Server</h3>
-          <p>For a small team on an internal server, with accounts, roles, shared cases and separate API keys for each analyst.</p>
-          <a class="text-link" href={guide('deployment/team-server.md')}>Team Server guide</a>
-        </article>
-      </div>
-      <p class="requirements">Windows or Linux with Python 3.10 or newer. macOS is not verified, and Docker is not supported.</p>
-    </div>
-  </section>
-
-  <section class="section" id="open-source">
-    <div class="container split">
-      <div>
-        <h2>Open source</h2>
-        <p class="lead">MANTIS is published under the MIT license. Read the code, report a problem or suggest a change.</p>
-      </div>
-      <ul class="links">
-        <li><a href={repo}>Source code</a></li>
-        <li><a href={`${repo}/issues`}>Issues</a></li>
-        <li><a href={`${repo}/releases`}>Releases</a></li>
-        <li><a href={`${repo}/blob/main/CHANGELOG.md`}>Changelog</a></li>
-        <li><a href={`${repo}/blob/main/LICENSE`}>License</a></li>
-      </ul>
-    </div>
-  </section>
-
-  <section class="section">
-    <div class="container">
-      <h2>Try it with your next indicator</h2>
-      <p class="lead">The installation takes a few commands, and you need no API key to start.</p>
-      <div class="actions">
-        <a class="btn btn-primary" href={guide('getting-started/installation.md')}>Get Started</a>
-        <a class="btn" href={`${base}docs/`}>Documentation</a>
-      </div>
-    </div>
-  </section>
+    </section>
+  </main>
+  <Footer />
 </BaseLayout>
 
 <style>
-  .hero { padding-block: clamp(3rem, 6vw, 5rem); }
-  .hero-text { max-width: 760px; margin-bottom: clamp(2.2rem, 4vw, 3.4rem); }
-  .wordmark { display: block; margin-bottom: 1.1rem; color: var(--yellow); font: 400 clamp(1.4rem, 2.6vw, 1.8rem)/1 var(--font-brand); letter-spacing: 0; }
-  .capabilities { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2.2rem 2.5rem; margin: 2.4rem 0 0; padding: 0; list-style: none; }
-  .capabilities p, .showcase p, .steps p, .modes p { margin: .4rem 0 0; color: var(--muted); font-size: .95rem; }
-  h3 a:hover { color: var(--yellow); }
-  .showcase { display: grid; grid-template-columns: repeat(2, 1fr); gap: 3rem 2.5rem; margin-top: 2.4rem; }
-  .showcase :global(img) { aspect-ratio: 16 / 10; object-fit: cover; object-position: top left; background: var(--surface); }
-  .showcase h3 { margin-top: 1rem; }
-  .steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1.6rem; margin: 2.4rem 0 1.8rem; padding: 0; list-style: none; counter-reset: step; }
-  .steps li { padding-top: 1rem; border-top: 1px solid #3a3d44; counter-increment: step; }
-  .steps h3::before { content: counter(step) ". "; color: var(--yellow); }
-  .providers { margin: 2.2rem 0 0; border-top: 1px solid var(--border); }
-  .providers div { display: grid; grid-template-columns: 230px 1fr; gap: 1.5rem; padding-block: .9rem; border-bottom: 1px solid var(--border); }
-  dt { font-weight: 500; }
-  dd { margin: 0; color: var(--muted); }
-  .more { margin: 1.4rem 0 0; }
-  .modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 2.5rem; margin-top: 2rem; }
-  .modes article { padding-top: 1.1rem; border-top: 1px solid #3a3d44; }
-  .modes .text-link { display: inline-block; margin-top: .8rem; }
-  .requirements { margin: 2rem 0 0; color: var(--dim); font-size: .92rem; }
-  .split { display: grid; grid-template-columns: 1.4fr 1fr; gap: 3rem; }
-  .links { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--border); }
-  .links a { display: block; padding: .75rem 0; border-bottom: 1px solid var(--border); }
-  .links a:hover { color: var(--yellow); }
-  @media (max-width: 1000px) { .capabilities { grid-template-columns: repeat(2, 1fr); } .steps { grid-template-columns: repeat(2, 1fr); } }
-  @media (max-width: 760px) {
-    .showcase, .modes, .split { grid-template-columns: 1fr; }
-    .providers div { grid-template-columns: 1fr; gap: .2rem; }
-  }
-  @media (max-width: 560px) { .capabilities, .steps { grid-template-columns: 1fr; gap: 1.5rem; } }
+  .problem-section { background: #0c0c0c; }
+  .problem-grid { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 3.2rem; border-top: 1px solid var(--border); border-left: 1px solid var(--border); }
+  .problem-grid article { position: relative; min-height: 260px; padding: 1.5rem; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+  .problem-icon { display: grid; place-items: center; width: 40px; height: 40px; color: var(--yellow); background: rgba(255,229,0,.055); border: 1px solid rgba(255,229,0,.16); border-radius: .55rem; }
+  .problem-number { position: absolute; top: 1.6rem; right: 1.5rem; color: #4a4a4a; font: .65rem/1 var(--font-mono); }
+  .problem-grid h3 { margin: 3.3rem 0 .7rem; font-size: 1rem; }
+  .problem-grid p { max-width: 310px; margin: 0; color: #858585; font-size: .83rem; line-height: 1.7; }
+  .problem-statement { margin: 2.6rem 0 0; text-align: center; color: #b8b8b8; font-size: clamp(1.05rem, 2vw, 1.35rem); }
+  .problem-statement span { color: var(--yellow); font-weight: 700; }
+  .cta-section { position: relative; overflow: hidden; padding: clamp(6rem, 12vw, 10rem) 0; background: #0c0c0c; text-align: center; }
+  .cta-inner { position: relative; }
+  .cta-section .section-label::before { display: none; }
+  .cta-section h2 { max-width: 880px; margin: 0 auto; font-size: clamp(2.8rem, 7vw, 6.4rem); line-height: .95; letter-spacing: -.065em; font-weight: 630; }
+  .cta-wordmark { display: inline-block; font-family: var(--font-brand); font-size: .78em; font-weight: 400; letter-spacing: .035em; transform: translateY(-.035em); }
+  .cta-acronym { margin: 1.5rem auto 0; color: #9a9a9a; font: 500 .78rem/1.5 var(--font-mono); letter-spacing: .04em; }
+  .cta-acronym b { color: var(--yellow); font-weight: 700; }
+  .cta-section p { max-width: 630px; margin: 1.5rem auto 0; color: #929292; line-height: 1.7; }
+  .cta-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: .7rem; margin-top: 2rem; }
+  @media (max-width: 700px) { .problem-grid { grid-template-columns: 1fr; } }
+  @media (max-width: 500px) { .cta-actions { flex-direction: column; } }
 </style>

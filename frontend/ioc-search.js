@@ -172,19 +172,10 @@
     }
 
     // ---- Provider identity ----
-    const LOGOS = {
-        virustotal: 'virustotal.svg', malwarebazaar: 'malwarebazaar.svg', alienvault: 'otx.png', triage: 'triage.png', 'hybrid-analysis': 'hybridanalysis.png',
-        tip: 'kaspersky.svg', dnsdumpster: 'dnsdumpster.png', urlscan: 'urlscan.png', threatbook: 'threatbook.png', orkl: 'orkl.png', shodan: 'shodan.png',
-        censys: 'censys.png', silentpush: 'silentpush.png', driftnet: 'driftnet.png', netlas: 'netlas.png', zoomeye: 'zoomeye.png', pulsedive: 'pulsedive.png',
-        etugen: 'etugen.png', archive: 'internetarchive.svg', abuseipdb: 'abuseipdb.png', threatcluster: 'threatcluster.png', ransomlook: 'ransomlook.png',
-        rwlive: 'ransomwarelive.png', misp: 'misp.png', misp_galaxy: 'misp.png', x_monitor: 'x.svg', twitter: 'x.svg', github: 'github.svg',
-        github_repos: 'github.svg', malware_news: 'malwarenews.png', greynoise: 'greynoise.png', ripe: 'ripestat.png', phishstats: 'phishstats.png',
-        commoncrawl: 'commoncrawl.png', sans: 'sansisc.png', netapi: 'netapi.png'
+    const providerIcon = (id, fallback = 'public') => {
+        const src = window.MantisLogoSrc(id);
+        return `<span class="ioc-provider-logo">${src ? `<img src="${src}" alt="" loading="lazy">` : icon(fallback)}</span>`;
     };
-    const DARK_LOGOS = new Set(['x.svg', 'github.svg']);
-    const providerIcon = (id, fallback = 'public') => LOGOS[id]
-        ? `<span class="ioc-provider-logo${DARK_LOGOS.has(LOGOS[id]) ? ' is-dark' : ''}"><img src="assets/provider-logos/${LOGOS[id]}" alt="" loading="lazy"></span>`
-        : `<span class="ioc-provider-logo">${icon(fallback)}</span>`;
 
     // ---- Lookup summary ----
     const TYPE_LABELS = { ip: 'IP address', domain: 'Domain', url: 'URL', hash: 'Hash', keyword: 'Keyword', infra: 'Infrastructure' };

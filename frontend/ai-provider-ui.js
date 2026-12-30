@@ -28,36 +28,12 @@
         cli: 'terminal',
         account: 'admin_panel_settings',
     };
-    const AI_LOGO_BASE = 'assets/provider-logos/';
-    const AI_PROVIDER_LOGOS = {
-        openai: 'openai.png',
-        anthropic: 'anthropic.svg',
-        gemini: 'gemini.svg',
-        deepseek: 'deepseek.svg',
-        openrouter: 'openrouter.svg',
-        groq: 'groq.png',
-        together: 'together.png',
-        mistral: 'mistral.svg',
-        xai: 'xai.svg',
-        azure_openai: 'azure.png',
-        openai_compatible: null,
-        ollama: 'ollama.svg',
-        lmstudio: 'lmstudio.png',
-        litellm: 'litellm.png',
-        claude_code: 'claude.svg',
-        codex_cli: 'openai.png',
-        antigravity: null,
-        copilot_cli: 'githubcopilot.svg',
-        opencode: null,
-        chatgpt_oauth: 'openai.png',
-    };
 
     function renderAiProviderLogo(pid, label, imgId) {
-        const file = AI_PROVIDER_LOGOS[pid];
-        if (!file) {
+        const src = window.MantisLogoSrc(pid);
+        if (!src) {
             return `<span class="ak-logo-box ak-logo-fallback ai-provider-logo-box" id="${esc(imgId)}" aria-hidden="true"><span class="material-symbols-outlined">psychology</span></span>`;
         }
-        const src = `${AI_LOGO_BASE}${file}`;
         return `<span class="ak-logo-box ai-provider-logo-box"><img class="ak-logo-img" id="${esc(imgId)}" src="${esc(src)}" alt="${esc(label)} logo" loading="lazy" decoding="async" onerror="window.MantisFallbackLogo ? window.MantisFallbackLogo(this,'psychology') : (this.style.display='none')"></span>`;
     }
 

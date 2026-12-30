@@ -1507,7 +1507,6 @@ body {
 }
 
 /* Enterprise Intelligence */
-.eti-logo { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 36px; height: 36px; border: 1px solid var(--st-border); border-radius: 8px; color: var(--st-text-sec); }
 .eti-message { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12.5px; line-height: 19px; color: var(--st-text-sec); }
 .eti-message .material-symbols-outlined { flex: none; font-size: 17px; line-height: 19px; }
 .eti-message { align-items: center; flex-wrap: wrap; margin: 0; }
@@ -1580,3 +1579,8 @@ details > .eti-form { margin-top: 10px; }
 #settings-agentic-ai-mount .ag-list { grid-template-columns: minmax(0, 1fr); }
 #settings-agentic-ai-mount .ag-list li strong { display: inline; }
 .ag-side { display: flex; flex: none; align-items: center; gap: 10px; }
+
+/* A provider name with its small logo, on any page */
+.provider-with-logo { display: inline-flex; align-items: center; gap: 8px; }
+.provider-with-logo .ak-logo-box, .provider-with-logo .ak-logo-img { width: 20px; height: 20px; flex: 0 0 20px; border-radius: 4px; }
+.provider-with-logo .ak-logo-box.ak-logo-fallback .material-symbols-outlined { font-size: 14px; }
